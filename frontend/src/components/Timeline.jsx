@@ -4,9 +4,12 @@
  */
 
 import { useRef, useState } from 'react';
+import { CUT_KINDS } from '../lib/roughCut';
 
 export default function Timeline({
   captions = [],
+  cuts = [],
+  waveform,
   currentTime = 0,
   duration = 0,
   selectedCaptionId,
@@ -40,6 +43,7 @@ export default function Timeline({
             <span className="w-2 h-2 rounded-full bg-emerald-400" /> Captions
             <span className="w-2 h-2 rounded-full bg-indigo-400" /> Video
             <span className="w-2 h-2 rounded-full bg-cyan-400" /> Audio
+            <span className="w-2 h-2 rounded-full bg-orange-500" /> Cut out
           </div>
         </div>
 
@@ -98,7 +102,7 @@ export default function Timeline({
         <div
           ref={timelineRef}
           onClick={handleTimelineClick}
-          className="h-full relative cursor-crosshair p-2 space-y-1.5"
+          className="h-full relative cursor-crosshair py-2 space-y-1.5"
           style={{ width: `${zoomLevel * 100}%`, minWidth: '100%' }}
         >
           {/* Interactive Playhead Vertical Marker */}
@@ -108,6 +112,19 @@ export default function Timeline({
           >
             <div className="w-3.5 h-3.5 bg-emerald-400 -translate-x-1.5 rotate-45 rounded-sm shadow-md" />
           </div>
+
+          {/* What the rough cut removes */}
+          {duration > 0 && cuts.filter((c) => c.enabled !== false).map((c) => (
+            <div
+              key={`${c.id}-${c.start}`}
+              className="absolute top-[42px] bottom-2 z-10 pointer-events-none opacity-60"
+              style={{
+                left: `${(c.start / duration) * 100}%`,
+                width: `${((c.end - c.start) / duration) * 100}%`,
+                backgroundColor: CUT_KINDS[c.kind]?.color,
+              }}
+            />
+          ))}
 
           {/* Track 1: Captions Track */}
           <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center">
@@ -146,34 +163,19 @@ export default function Timeline({
             })}
           </div>
 
-          {/* Track 2: Video 1 Track */}
-          <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center px-2">
-            <div className="text-[10px] font-bold text-indigo-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
-              VIDEO 1
-            </div>
-            <div className="flex-1 h-5 bg-indigo-500/20 border border-indigo-500/40 rounded flex items-center justify-between px-2 text-[10px] text-indigo-300 font-mono">
-              <span>📹 Video Track</span>
-              <span>{formatTime(duration)}</span>
-            </div>
+          {/* Track 2: Video */}
+          <div className="h-7 bg-indigo-500/20 border-y border-indigo-500/40 relative flex items-center">
+            <span className="text-[10px] font-bold text-indigo-300 px-2 sticky left-0 z-[11]">VIDEO</span>
           </div>
 
-          {/* Track 3: Audio 1 Track (Simulated Waveform) */}
-          <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center px-2">
-            <div className="text-[10px] font-bold text-cyan-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
-              AUDIO 1
-            </div>
-            <div className="flex-1 h-5 bg-cyan-500/10 border border-cyan-500/30 rounded flex items-center overflow-hidden px-1">
-              {/* Waveform graphic bars */}
-              <div className="w-full h-full flex items-center gap-0.5 opacity-60">
-                {Array.from({ length: 80 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="flex-1 bg-cyan-400 rounded-full"
-                    style={{ height: `${20 + (i % 7) * 12}%` }}
-                  />
-                ))}
-              </div>
-            </div>
+          {/* Track 3: Audio, real loudness of the recording */}
+          <div className="h-9 bg-cyan-500/10 border-y border-cyan-500/30 relative">
+            {waveform?.length > 0 && (
+              <svg className="absolute inset-0 w-full h-full" viewBox={`0 0 ${waveform.length} 100`} preserveAspectRatio="none" aria-hidden="true">
+                <path className="fill-cyan-400/70" d={waveform.map((v, i) => `M${i} ${50 - v / 2}h.8v${v}h-.8z`).join('')} />
+              </svg>
+            )}
+            <span className="text-[10px] font-bold text-cyan-300 px-2 sticky left-0 relative z-[11]">AUDIO</span>
           </div>
         </div>
       </div>

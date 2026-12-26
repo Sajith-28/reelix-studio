@@ -8,4 +8,5 @@ Pillow
 numpy
 opencv-python-headless
 certifi
+mediapipe
 pytest

@@ -4,11 +4,8 @@ from dotenv import load_dotenv
 from groq import Groq
 
 
-def get_groq_api_key() -> str:
-    """
-    Retrieves and sanitizes the GROQ_API_KEY.
-    Strips leading/trailing whitespace, newlines (\\r, \\n), and any surrounding quotes.
-    """
+def load_env() -> None:
+    """Loads the first .env found (project root, backend/, cwd) so key edits apply without a restart."""
     for env_path in [
         os.path.join(os.path.dirname(__file__), "..", "..", ".env"),
         os.path.join(os.path.dirname(__file__), "..", ".env"),
@@ -18,10 +15,14 @@ def get_groq_api_key() -> str:
             load_dotenv(env_path, override=True)
             break
 
-    raw = os.getenv("GROQ_API_KEY", "")
-    if not raw:
-        return ""
-    return raw.strip().strip("'\"").strip()
+
+def get_groq_api_key() -> str:
+    """
+    Retrieves and sanitizes the GROQ_API_KEY.
+    Strips leading/trailing whitespace, newlines (\\r, \\n), and any surrounding quotes.
+    """
+    load_env()
+    return os.getenv("GROQ_API_KEY", "").strip().strip("'\"").strip()
 
 
 def get_groq_client(timeout: float = 120.0) -> Groq:

@@ -20,6 +20,7 @@ import math
 import os
 import re
 import subprocess
+import unicodedata
 import uuid
 
 import numpy as np
@@ -301,6 +302,17 @@ def sweep_band(frame, timing, params):
 # ────────────────────────────── Layout ──────────────────────────────
 
 
+def graphemes(text):
+    """Base character + combining marks: Tamil vowel signs animate with their letter."""
+    out = []
+    for ch in text:
+        if out and unicodedata.category(ch)[0] == "M":
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
 def layout_caption(words, style, video_w, video_h, measure, metrics):
     scale = ref_scale(video_w, video_h)
     per_line = max(1, int(_num(style.get("maxWordsPerLine"), 3) or 3))
@@ -332,7 +344,7 @@ def layout_caption(words, style, video_w, video_h, measure, metrics):
                 chars = []
                 prefix = ""
                 cx = 0.0
-                for ch in text:
+                for ch in graphemes(text):
                     before = measure(prefix, font_px) if prefix else 0.0
                     prefix += ch
                     after = measure(prefix, font_px)

@@ -15,26 +15,41 @@ Existing video editing tools force creators into complex timelines, manual keyfr
 
 ## ✨ 2. Key Features
 
-- 🎙️ **AI Speech-to-Text**: Powered by Groq Whisper Large-V3 for sub-second accurate transcription.
-- 🌐 **Code-Switching & Translation**: Contextual LLM translation (Llama) converting mixed South Asian speech (Tamil/Tanglish/Hindi + English) into natural, idiomatic English subtitle cards.
-- 🔤 **Custom Phonetic Dictionary**: Integrated 300+ word dictionary (`tamil_dict.json`) enforcing exact transliterations (e.g., `வணக்கம்` -> `vanakkam`, `நான்` -> `naan`, `வேற லெவல்` -> `vera level`).
-- ⚡ **Group-Based Word Movement**: Move a selected word **AND all words before/after it** cleanly to adjacent caption timestamps while maintaining word timing metadata and undo/redo stacks.
-- 🎨 **True Inverted Pixel Blend (Difference Mode)**: Dynamic frame-by-frame color inversion that flips subtitle text contrast against any video background.
-- 🎬 **Kinetic Transitions**: **Fade In + Slide Up**, **Pop Up**, **Zoom Kinetic** and **Fade In** entry animations, played identically in the live preview and in both MP4 export engines (LibASS `\t` scale ramps, pixel compositor tile scaling).
-- 📐 **Snap Grid & Safe Area**: Drag captions against centre / rule-of-thirds guides and the Shorts / Reels safe area (snap lines light up; hold Shift for free placement). The preview overlay is scaled exactly like the exporter, so text lands in the output where it sat in the editor.
-- ☁️ **Supabase Cloud Sync & Auto-Save**: Debounced auto-save hook persisting project state to Supabase PostgreSQL and local storage.
+**Rough cut**
+- Trims every silence of 5 frames or more (adjustable). The threshold adapts to each clip's own background noise.
+- Cuts broken words ("vi- video"), accidental repeats, fillers and earlier takes of a repeated line, and keeps the last good take.
+- Uncertain finds are listed as **Check this** instead of being cut. Every cut can be switched off, and you can add your own.
+- Natural Tamil repetition (chinna chinna, romba romba) is left alone.
+
+**Captions**
+- Tanglish is spelled word for word from the Tamil speech, never translated through English, so each word keeps its real timing.
+- Switch between Tanglish, Tamil script and English without uploading again. Each language keeps its own edits.
+- Font pairing for punch words, word-by-word reveal, karaoke boxes, Negative Nano, 35 font families including Tamil script.
+- **Roto text**: put all lines, or only the ones you pick, behind the person. Live in the preview and in the export.
+
+**Export**
+- Finished MP4, or an SRT timed to the cut.
+- **Premiere Pro / DaVinci Resolve package**: the rough cut as an editable timeline (XML) plus matching captions.
+- **Transparent captions**: ProRes 4444 `.mov` to lay over your own edit.
 
 ---
 
-## 🏗️ 3. Tech Stack
+## 🏗️ 3. How It Works
 
-| Layer | Technologies Used |
-| :--- | :--- |
-| **Frontend UI** | React 19, Vite, Vanilla CSS, HTML5 Canvas / Video API |
-| **Backend API** | Python, FastAPI, Uvicorn, Pydantic, HTTPX |
-| **AI Models** | Groq Whisper Large-V3 (STT), Groq Llama (Translation & Keyword Extraction) |
-| **Media Processing** | OpenCV (`cv2`), Pillow (`PIL`), FFmpeg (`rawvideo` pipe & `.ass` filters) |
-| **Cloud & Database** | Supabase PostgreSQL, Row Level Security (RLS), Supabase Storage |
+| Step | File (`backend/services/`) | What happens |
+| :--- | :--- | :--- |
+| Speech | `stt.py` | `gemini-transcribe-1` in verbatim mode, or Groq `whisper-large-v3`. Real word timestamps, original language. |
+| Rough cut | `roughcut.py` | Loudness analysis for silence, rules for stammers and repeats, an AI pass for reworded retakes. |
+| Captions | `captions.py`, `tamil.py` | One-to-one Tanglish spelling with an offline fallback; sentence-level translation for English. |
+| Cut maths | `timeline.py` | One frame-accurate mapping used by video, SRT, XML and captions. `frontend/src/lib/roughCut.js` mirrors it for the preview. |
+| Render | `rendering.py`, `negative_text.py`, `roto.py`, `export.py` | LibASS and pixel compositors, MediaPipe person matte, click-free audio joins. |
+
+Frontend: React 19, Vite, Tailwind. Backend: FastAPI, FFmpeg, OpenCV, Pillow, MediaPipe. Optional sync: Supabase.
+
+Notes
+- On the free Gemini tier, Google may use submitted audio to improve its products. Use only `GROQ_API_KEY`, or a paid Gemini key, for confidential client work.
+- Run a single backend worker: job progress is kept in memory.
+- Memory for a 1080×1920 export, measured: FFmpeg peaks near 580 MB, and roto adds about 330 MB. Render's free plan has 512 MB, so run exports on your own computer or a larger plan.
 
 ---
 
@@ -94,7 +109,7 @@ Sample renders over bright, dark, mid-gray and moving synthetic footage: `cd bac
 
 ### 🔴 Bug 1: The Groq Whisper 896-Character Prompt Limit Error
 - **The Issue**: When instructed to bias Whisper speech recognition with our custom 300-word Tamil dictionary, the AI generated code that dumped the entire JSON dictionary into Whisper's `prompt` parameter. This resulted in a 1,425-character prompt string. Groq's API immediately crashed with a `400 Invalid Request Error`: *"prompt length must be 896 characters or fewer"*. The AI tried to fix it by truncating randomly, which broke the prompt formatting.
-- **The Fix**: I diagnosed the API constraint, restructured `backend/services/transcription.py` to create a concise 439-character base prompt with a strict 750-character hard cap, and delegated full vocabulary dictionary matching to the LLM translation layer where token limits are much larger.
+- **The Fix**: I diagnosed the API constraint, restructured the transcription service to create a concise 439-character base prompt with a strict 750-character hard cap, and delegated full vocabulary dictionary matching to the LLM translation layer where token limits are much larger.
 
 ### 🔴 Bug 2: Windows `Popen` Stderr Buffer Deadlock
 - **The Issue**: When spawning the OpenCV rawvideo pipeline to FFmpeg, the AI set `stderr=subprocess.PIPE`. On Windows, when streaming high-resolution 1080p frames, FFmpeg filled the OS `stderr` pipe buffer, causing `proc.stdin.write()` to block indefinitely and freeze the render process.
@@ -117,13 +132,13 @@ cd reelix-studio
 # Copy environment template
 cp .env.example .env
 ```
-*Add your `GROQ_API_KEY` to `.env`.*
+*Add `GEMINI_API_KEY` (from [AI Studio](https://aistudio.google.com/apikey)) and, as a backup, `GROQ_API_KEY` (from [Groq](https://console.groq.com/keys)) to `.env`. One is enough.*
 
 ### 2. Start Backend Server
 ```bash
 cd backend
 pip install -r requirements.txt
-python -m uvicorn main:app --reload --port 8000
+python -m uvicorn main:app --reload --port 8001
 ```
 
 ### 3. Start Frontend Development Client

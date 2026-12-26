@@ -3,16 +3,18 @@
  * AI Video Captioning, Translation & Studio Editor
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import UploadScreen from './components/UploadScreen';
 import EditorHeader from './components/EditorHeader';
 import CaptionsPanel from './components/CaptionsPanel';
+import RoughCutPanel, { DEFAULT_CUT_OPTIONS } from './components/RoughCutPanel';
 import VideoPreview from './components/VideoPreview';
 import Timeline from './components/Timeline';
 import StyleInspector from './components/StyleInspector';
 import RenderingProgressModal from './components/RenderingProgressModal';
-import { TEMPLATE_PRESETS, templateToStyle } from './lib/captionStyle';
-import { apiUrl, apiFetch, resolveMediaUrl } from './lib/api';
+import { TEMPLATE_PRESETS, cleanWord, templateToStyle } from './lib/captionStyle';
+import { apiFetch, postJson, resolveMediaUrl, runJob, saveBlob } from './lib/api';
+import { editedDuration, keepRanges, mergeCuts, retimeWords, visibleCaptions } from './lib/roughCut';
 import './App.css';
 
 const DEFAULT_STYLE = { ...templateToStyle(TEMPLATE_PRESETS[0]), templateId: TEMPLATE_PRESETS[0].id };
@@ -25,6 +27,8 @@ export default function App() {
       if (!saved) return null;
       const parsed = JSON.parse(saved);
       if (parsed && Array.isArray(parsed.captions) && parsed.captions.length > 0) {
+        // Blob URLs die with the page; after a reload play the server's copy.
+        if (parsed.video_url?.startsWith('blob:')) parsed.video_url = resolveMediaUrl(parsed.server_video_url || '');
         return parsed;
       }
       // Clear corrupt or empty saved state
@@ -85,9 +89,24 @@ export default function App() {
   // Upload Processing & Export States
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
   const [uploadStage, setUploadStage] = useState('');
+  const [uploadPercent, setUploadPercent] = useState(0);
   const [uploadError, setUploadError] = useState(null);
   const [isExportingVideo, setIsExportingVideo] = useState(false);
   const [exportedVideoUrl, setExportedVideoUrl] = useState(null);
+  const [exportJob, setExportJob] = useState({ percent: 0, stage: '' });
+
+  // Rough cut
+  const [leftTab, setLeftTab] = useState('captions');
+  const [cutOptions, setCutOptions] = useState(DEFAULT_CUT_OPTIONS);
+  const [cutStatus, setCutStatus] = useState({ busy: false, error: '' });
+  const [isTranslating, setIsTranslating] = useState(false);
+  const recutTimer = useRef(null);
+  const recutSeq = useRef(0);
+  const cuts = useMemo(() => project?.cuts || [], [project?.cuts]);
+  const fps = project?.fps || 30;
+  const keeps = useMemo(() => keepRanges(cuts, duration, fps), [cuts, duration, fps]);
+  // What the viewer sees: captions without the words that were cut.
+  const shownCaptions = useMemo(() => visibleCaptions(project?.captions || [], cuts), [project?.captions, cuts]);
 
   // Playback Rate / Speed
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -154,9 +173,9 @@ export default function App() {
 
 
   // Save State Snapshot to History
-  const pushHistory = (newCaptions) => {
+  const pushHistory = (newCaptions, newCuts = project?.cuts || []) => {
     const updatedHistory = history.slice(0, historyIdx + 1);
-    updatedHistory.push(JSON.stringify(newCaptions));
+    updatedHistory.push(JSON.stringify({ captions: newCaptions, cuts: newCuts }));
     setHistory(updatedHistory);
     setHistoryIdx(updatedHistory.length - 1);
   };
@@ -226,45 +245,36 @@ export default function App() {
   }, [historyIdx, history, currentTime, duration, selectedCaptionId, project]);
 
   // Handle Video File Upload to Backend API
-  const handleUploadStart = async (file, spokenLang, targetLang) => {
+  const handleUploadStart = async (file, spokenLang, targetLang, vocabulary) => {
     setIsProcessingUpload(true);
     setUploadError(null);
-    setUploadStage('Extracting audio from video...');
+    setUploadPercent(0);
+    setUploadStage('Uploading video');
 
     try {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('spoken_language', spokenLang);
       formData.append('target_language', targetLang);
+      formData.append('vocabulary', vocabulary || '');
+      formData.append('cut_options', JSON.stringify(DEFAULT_CUT_OPTIONS));
 
-      setUploadStage('Transcribing speech with Whisper Large-V3...');
-      let res;
+      let data;
       try {
-        res = await apiFetch('/api/process-video', {
-          method: 'POST',
-          body: formData,
+        data = await runJob('/api/process-video', { body: formData }, (job) => {
+          setUploadPercent(job.percent);
+          setUploadStage(job.stage);
         });
-      } catch (netErr) {
-        throw new Error(
-          `Unable to connect to Python backend (${netErr.message || 'Network error'}). ` +
-          `If using the Vercel app, configure your Backend Server URL via "Backend Settings" or run locally at http://localhost:5173.`
-        );
-      }
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        if (res.status === 405) {
+      } catch (err) {
+        if (err.status === 405 || err instanceof TypeError) {
           throw new Error(
-            'Backend server not found (405 Method Not Allowed). ' +
-            'Vercel hosts the static frontend. The Python/FFmpeg backend must be connected. ' +
-            'Use the "Backend Settings" button to set your backend URL or run locally at http://localhost:5173.'
+            'Could not reach the Python backend. Start it with run-backend.bat, or set its address in Backend Settings.',
+            { cause: err }
           );
         }
-        throw new Error(errData.detail || `Server error (${res.status})`);
+        throw err;
       }
-
-      setUploadStage('Translating into Instagram Reels format...');
-      const data = await res.json();
+      setCutOptions(DEFAULT_CUT_OPTIONS);
 
       const rawCaptions = Array.isArray(data?.captions) ? data.captions : [];
       const sanitizedCaptions = rawCaptions.map((c, idx) => ({
@@ -275,6 +285,7 @@ export default function App() {
         translated_text: typeof c?.translated_text === 'string' ? c.translated_text : (c?.text || ''),
         keywords: Array.isArray(c?.keywords) ? c.keywords.filter((k) => typeof k === 'string') : [],
         words: Array.isArray(c?.words) ? c.words : [],
+        estimated: !!c?.estimated,
       }));
 
       let localBlobUrl = '';
@@ -293,12 +304,15 @@ export default function App() {
         video_filename: data?.video_filename || file.name,
         duration: typeof data?.duration === 'number' ? data.duration : 0,
         captions: sanitizedCaptions,
+        cuts: Array.isArray(data?.cuts) ? data.cuts : [],
       };
 
+      setLeftTab('captions');
       setProject(sanitizedProject);
       setDuration(sanitizedProject.duration || 0);
       setProjectName(file.name.replace(/\.[^/.]+$/, '') + ' - EDIT');
-      pushHistory(sanitizedCaptions);
+      setHistory([JSON.stringify({ captions: sanitizedCaptions, cuts: sanitizedProject.cuts })]);
+      setHistoryIdx(0);
 
       if (sanitizedCaptions.length > 0) {
         setSelectedCaptionId(sanitizedCaptions[0].id);
@@ -311,26 +325,11 @@ export default function App() {
     }
   };
 
-  // Update Caption Text
-  // When text is edited we must clear the word-level timestamps (words[]) that
-  // Whisper produced — they are keyed to the original words and will be stale
-  // after any edit. Clearing them forces both the DOM overlay and the
-  // NegativeTextCanvas to re-split the new translated_text directly.
+  // Edited words keep their spoken timings, so karaoke and cuts stay in sync.
   const handleUpdateCaptionText = (id, newText) => {
     if (!project) return;
-    const updatedCaptions = project.captions.map((c) => {
-      if (c.id !== id) return c;
-      // Check if the word count changed — if so, discard stale word timestamps
-      const newWords = newText.trim().split(/\s+/).filter(Boolean);
-      const oldWords = (c.words || []);
-      const wordsStale = oldWords.length !== newWords.length;
-      return {
-        ...c,
-        translated_text: newText,
-        // Clear stale Whisper word timestamps when the text changes
-        words: wordsStale ? [] : oldWords,
-      };
-    });
+    const updatedCaptions = project.captions.map((c) =>
+      c.id === id ? { ...c, translated_text: newText, ...retimeWords(c, newText) } : c);
     setProject({ ...project, captions: updatedCaptions });
     pushHistory(updatedCaptions);
   };
@@ -363,15 +362,20 @@ export default function App() {
     const words = (targetCap.translated_text || '').split(/\s+/).filter(Boolean);
     const totalDuration = targetCap.end - targetCap.start;
     const ratio = totalDuration > 0 ? (splitTime - targetCap.start) / totalDuration : 0.5;
-    const splitIndex = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+    const spoken = targetCap.words?.length === words.length
+      ? targetCap.words.filter((w) => (w.start + w.end) / 2 < splitTime).length
+      : Math.round(words.length * ratio);
+    const splitIndex = Math.max(1, Math.min(words.length - 1, spoken));
 
     const text1 = words.slice(0, splitIndex).join(' ') || targetCap.translated_text;
     const text2 = words.slice(splitIndex).join(' ') || '...';
 
+    const timed = targetCap.words?.length === words.length ? targetCap.words : [];
     const cap1 = {
       ...targetCap,
       end: splitTime,
       translated_text: text1,
+      words: timed.slice(0, splitIndex),
     };
 
     const cap2 = {
@@ -381,7 +385,9 @@ export default function App() {
       source_text: '',
       translated_text: text2,
       keywords: targetCap.keywords || [],
-      words: [],
+      words: timed.slice(splitIndex),
+      estimated: targetCap.estimated,
+      roto: targetCap.roto,
     };
 
     const newCaps = [];
@@ -435,14 +441,13 @@ export default function App() {
   // Toggle Keyword Highlight on Word Click
   const handleToggleKeyword = (id, word) => {
     if (!project) return;
-    const cleanWord = word.replace(/[^\w]/g, '');
+    const clean = cleanWord(word);
     const updatedCaptions = project.captions.map((c) => {
       if (c.id !== id) return c;
       const currentKeywords = c.keywords || [];
-      const hasKw = currentKeywords.includes(cleanWord);
-      const newKws = hasKw
-        ? currentKeywords.filter((k) => k !== cleanWord)
-        : [...currentKeywords, cleanWord];
+      const newKws = currentKeywords.some((k) => cleanWord(k) === clean)
+        ? currentKeywords.filter((k) => cleanWord(k) !== clean)
+        : [...currentKeywords, clean];
       return { ...c, keywords: newKws };
     });
     setProject({ ...project, captions: updatedCaptions });
@@ -511,6 +516,7 @@ export default function App() {
       if (i === currIdx) {
         return {
           ...c,
+          ...spanOf(newCurrentWordObjs, newCurrentWords.length, c),
           translated_text: newCurrentText,
           words: newCurrentWordObjs,
         };
@@ -518,6 +524,7 @@ export default function App() {
       if (i === targetIdx) {
         return {
           ...c,
+          ...spanOf(newTargetWordObjs, newTargetWords.length, c),
           translated_text: newTargetText,
           words: newTargetWordObjs,
         };
@@ -582,7 +589,7 @@ export default function App() {
   const handleAutoHighlightAll = () => {
     if (!project) return;
     const updated = project.captions.map((c) => {
-      const words = (c.translated_text || '').split(/\s+/).map((w) => w.replace(/[^\w]/g, '')).filter(Boolean);
+      const words = (c.translated_text || '').split(/\s+/).map(cleanWord).filter(Boolean);
       if (!words.length) return c;
       const longest = words.reduce((a, b) => (a.length >= b.length ? a : b), words[0]);
       return { ...c, keywords: [longest] };
@@ -599,10 +606,12 @@ export default function App() {
       const words = (c.translated_text || '').split(/\s+/).filter(Boolean);
       if (words.length > 3) {
         const mid = Math.ceil(words.length / 2);
-        const midTime = roundTwo((c.start + c.end) / 2);
+        const timed = c.words?.length === words.length ? c.words : [];
+        const midTime = timed.length ? timed[mid].start : roundTwo((c.start + c.end) / 2);
         newCaptions.push({
           ...c,
           end: midTime,
+          words: timed.slice(0, mid),
           translated_text: words.slice(0, mid).join(' '),
         });
         newCaptions.push({
@@ -612,7 +621,9 @@ export default function App() {
           source_text: '',
           translated_text: words.slice(mid).join(' '),
           keywords: c.keywords || [],
-          words: [],
+          words: timed.slice(mid),
+          estimated: c.estimated,
+          roto: c.roto,
         });
       } else {
         newCaptions.push(c);
@@ -631,6 +642,7 @@ export default function App() {
     const updated = project.captions.map((c) => ({
       ...c,
       translated_text: (c.translated_text || '').toUpperCase(),
+      words: (c.words || []).map((w) => ({ ...w, word: (w.word || '').toUpperCase() })),
     }));
     setProject({ ...project, captions: updated });
     pushHistory(updated);
@@ -639,16 +651,14 @@ export default function App() {
   // Undo / Redo Actions
   const handleUndo = () => {
     if (historyIdx > 0) {
-      const prevCaptions = JSON.parse(history[historyIdx - 1]);
-      setProject({ ...project, captions: prevCaptions });
+      setProject({ ...project, ...JSON.parse(history[historyIdx - 1]) });
       setHistoryIdx(historyIdx - 1);
     }
   };
 
   const handleRedo = () => {
     if (historyIdx < history.length - 1) {
-      const nextCaptions = JSON.parse(history[historyIdx + 1]);
-      setProject({ ...project, captions: nextCaptions });
+      setProject({ ...project, ...JSON.parse(history[historyIdx + 1]) });
       setHistoryIdx(historyIdx + 1);
     }
   };
@@ -657,19 +667,10 @@ export default function App() {
   const handleExportSrt = async () => {
     if (!project) return;
     try {
-      const res = await apiFetch('/api/export-srt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ captions: project.captions }),
-      });
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${projectName}.srt`;
-      a.click();
+      const res = await postJson('/api/export-srt', { captions: project.captions, cuts, duration, fps });
+      saveBlob(await res.blob(), `${projectName}.srt`);
     } catch (err) {
-      alert('Failed to download SRT file.');
+      alert(`Could not export the SRT file. ${err.message}`);
     }
   };
 
@@ -677,34 +678,99 @@ export default function App() {
   const [exportedResolution, setExportedResolution] = useState('original');
   const handleExportVideo = async (resolution = 'original') => {
     if (!project) return;
+    const overlay = resolution === 'overlay';
     setIsExportingVideo(true);
     setExportedVideoUrl(null);
     setExportedResolution(resolution);
+    setExportJob({ percent: 0, stage: 'Starting' });
 
     try {
-      const res = await apiFetch('/api/export-video', {
-        method: 'POST',
+      const data = await runJob(overlay ? '/api/export-overlay' : '/api/export-video', {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           video_url: project.server_video_url || project.video_url,
           captions: project.captions,
           style: styleConfig,
-          resolution: resolution,
+          cuts,
+          resolution: overlay ? 'original' : resolution,
         }),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Video export failed.');
-      }
-
-      const data = await res.json();
+      }, setExportJob);
       setExportedVideoUrl(resolveMediaUrl(data.export_url));
     } catch (err) {
       alert(err.message || 'Video export failed.');
     } finally {
       setIsExportingVideo(false);
     }
+  };
+
+  const handleExportPremiere = async () => {
+    try {
+      const res = await postJson('/api/export-premiere', {
+        video_url: project.server_video_url || project.video_url,
+        filename: project.video_filename || project.filename || 'video.mp4',
+        name: projectName,
+        captions: project.captions,
+        cuts,
+      });
+      saveBlob(await res.blob(), `${projectName} - Premiere.zip`);
+    } catch (err) {
+      alert(`Could not build the Premiere package. ${err.message}`);
+    }
+  };
+
+  // ── Rough cut ──
+  const updateCuts = (next) => {
+    setProject((prev) => ({ ...prev, cuts: next }));
+    pushHistory(project.captions, next);
+  };
+
+  const handleCutOptions = (options) => {
+    setCutOptions(options);
+    clearTimeout(recutTimer.current);
+    const seq = ++recutSeq.current;
+    recutTimer.current = setTimeout(async () => {
+      setCutStatus({ busy: true, error: '' });
+      try {
+        const res = await postJson(`/api/projects/${project.id}/recut`, { options });
+        const { cuts: fresh } = await res.json();
+        if (seq !== recutSeq.current) return; // a newer setting is on its way
+        setProject((prev) => ({ ...prev, cuts: mergeCuts(prev.cuts, fresh) }));
+        setCutStatus({ busy: false, error: '' });
+      } catch (err) {
+        if (seq === recutSeq.current) setCutStatus({ busy: false, error: err.message });
+      }
+    }, 350);
+  };
+
+  // ── Caption language: each language keeps its own edits ──
+  const handleChangeLanguage = async (language) => {
+    if (!project || isTranslating || language === project.target_language) return;
+    const saved = { ...project.captionsByLanguage, [project.target_language]: project.captions };
+    const apply = (captions) => {
+      setProject((prev) => ({ ...prev, captions, target_language: language, captionsByLanguage: saved }));
+      setSelectedWord(null);
+      setHistory([JSON.stringify({ captions, cuts })]); // undo never mixes two languages
+      setHistoryIdx(0);
+    };
+    if (saved[language]) { apply(saved[language]); return; }
+    setIsTranslating(true);
+    try {
+      const res = await postJson(`/api/projects/${project.id}/captions`, { target_language: language, cuts });
+      const data = await res.json();
+      apply(data.captions);
+      setProject((prev) => ({ ...prev, notices: data.notices }));
+    } catch (err) {
+      alert(`Could not switch to ${language}. ${err.message}`);
+    } finally {
+      setIsTranslating(false);
+    }
+  };
+
+  const handleToggleRoto = (id) => {
+    const updated = project.captions.map((c) => (c.id === id ? { ...c, roto: !c.roto } : c));
+    setProject({ ...project, captions: updated });
+    pushHistory(updated);
+    if (styleConfig.rotoMode !== 'picked') setStyleConfig((prev) => ({ ...prev, rotoMode: 'picked' }));
   };
 
   // Find active caption matching current video playback time
@@ -721,6 +787,7 @@ export default function App() {
         onUploadStart={handleUploadStart}
         isProcessing={isProcessingUpload}
         currentStage={uploadStage}
+        percent={uploadPercent}
         error={uploadError}
       />
     );
@@ -738,6 +805,7 @@ export default function App() {
         onRedo={handleRedo}
         onExportSrt={handleExportSrt}
         onExportVideo={handleExportVideo}
+        onExportPremiere={handleExportPremiere}
         isExportingVideo={isExportingVideo}
         onSaveProject={handleSaveProject}
         saveStatus={saveStatus}
@@ -766,9 +834,48 @@ export default function App() {
 
       {/* Main Studio 3-Column Workspace */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* Left Column: Captions List Panel */}
+        {/* Left Column: Captions / Rough Cut */}
+        <div className="w-80 sm:w-96 shrink-0 flex flex-col bg-slate-900 border-r border-slate-800 min-h-0">
+          <div className="flex border-b border-slate-800" role="tablist">
+            {[['captions', 'Captions'], ['cuts', `Rough Cut (${cuts.filter((c) => c.enabled !== false).length})`]].map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={leftTab === id} onClick={() => setLeftTab(id)}
+                className={`flex-1 py-2.5 text-xs font-bold cursor-pointer border-b-2 ${leftTab === id ? 'border-emerald-400 text-emerald-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {project.notices?.length > 0 && (
+            <div className="px-3 py-2 text-[11px] text-amber-200 bg-amber-500/10 border-b border-amber-500/20 flex gap-2">
+              <span className="flex-1 break-words">{project.notices.join(' ')}</span>
+              <button className="cursor-pointer text-amber-300" aria-label="Dismiss" onClick={() => setProject({ ...project, notices: [] })}>✕</button>
+            </div>
+          )}
+          {leftTab === 'cuts' ? (
+            <RoughCutPanel
+              cuts={cuts}
+              options={cutOptions}
+              onOptionsChange={handleCutOptions}
+              isUpdating={cutStatus.busy}
+              error={cutStatus.error}
+              duration={duration}
+              newDuration={editedDuration(keeps, fps)}
+              currentTime={currentTime}
+              onToggleCut={(id) => updateCuts(cuts.map((c) => (c.id === id ? { ...c, enabled: c.enabled === false, touched: true } : c)))}
+              onToggleKind={(kind, on) => updateCuts(cuts.map((c) => (c.kind === kind ? { ...c, enabled: on, touched: true } : c)))}
+              onAddManualCut={(start, end) => updateCuts([...cuts, { start: roundTwo(start), end: roundTwo(end), kind: 'manual', enabled: true, reason: 'Cut by you', text: '' }]
+                .sort((a, b) => a.start - b.start).map((c, i) => ({ ...c, id: i + 1 })))}
+              onDeleteCut={(id) => updateCuts(cuts.filter((c) => c.id !== id))}
+              onPreviewCut={(c) => { setCurrentTime(Math.max(0, c.start - 1)); setIsPlaying(true); }}
+            />
+          ) : (
         <CaptionsPanel
           captions={project.captions}
+          cuts={cuts}
+          language={project.target_language}
+          onChangeLanguage={handleChangeLanguage}
+          isTranslating={isTranslating}
+          rotoMode={styleConfig.rotoMode || 'off'}
+          onToggleRoto={handleToggleRoto}
           selectedCaptionId={selectedCaptionId}
           selectedWord={selectedWord}
           onSelectWord={setSelectedWord}
@@ -787,6 +894,8 @@ export default function App() {
           onTrimStart={handleTrimStart}
           onTrimEnd={handleTrimEnd}
         />
+          )}
+        </div>
 
         {/* Center Column: Video Player & Controls */}
         <VideoPreview
@@ -798,9 +907,9 @@ export default function App() {
           volume={volume}
           isMuted={isMuted}
           styleConfig={styleConfig}
-          currentCaption={currentCaption}
-          captions={project.captions}
-          fps={project.fps || 30}
+          captions={shownCaptions}
+          keeps={keeps}
+          fps={fps}
           onTimeUpdate={setCurrentTime}
           onLoadedMetadata={(dur) => setDuration(dur || project.duration || 0)}
           onTogglePlay={() => setIsPlaying(!isPlaying)}
@@ -830,7 +939,9 @@ export default function App() {
 
       {/* Bottom Panel: Multi-Track Timeline */}
       <Timeline
-        captions={project.captions}
+        captions={shownCaptions}
+        cuts={cuts}
+        waveform={project.waveform}
         currentTime={currentTime}
         duration={duration}
         selectedCaptionId={selectedCaptionId}
@@ -916,6 +1027,8 @@ export default function App() {
         <RenderingProgressModal
           isDifferenceMode={styleConfig.mixBlendMode === 'difference' || styleConfig.renderer === 'negative'}
           resolution={exportedResolution}
+          percent={exportJob.percent}
+          stage={exportJob.stage}
         />
       )}
 
@@ -928,10 +1041,9 @@ export default function App() {
             </div>
             <h3 className="text-xl font-bold text-slate-100">Export Complete!</h3>
             <p className="text-xs text-slate-400">
-              Your video with burned-in AI captions is ready for download in{' '}
-              <span className="text-emerald-400 font-bold uppercase font-mono">
-                {exportedResolution === 'original' ? 'Highest Resolution (1080p/4K)' : `${exportedResolution} HD`}
-              </span>.
+              {exportedResolution === 'overlay'
+                ? 'Transparent captions are ready. Put the .mov on the track above your edit in Premiere Pro or Resolve.'
+                : `Your video is ready (${exportedResolution === 'original' ? 'original resolution' : exportedResolution}).`}
             </p>
             <div className="flex gap-2 pt-2">
               <a
@@ -939,7 +1051,7 @@ export default function App() {
                 download
                 className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs tracking-wider uppercase transition-all"
               >
-                Download MP4 Video
+                Download {exportedResolution === 'overlay' ? 'MOV' : 'MP4'}
               </a>
               <button
                 onClick={() => setExportedVideoUrl(null)}
@@ -953,6 +1065,12 @@ export default function App() {
       )}
     </div>
   );
+}
+
+/** Card start/end that follow its words after words moved between cards. */
+function spanOf(words, count, card) {
+  if (!count || words.length !== count) return { start: card.start, end: card.end };
+  return { start: words[0].start, end: words[words.length - 1].end };
 }
 
 function roundTwo(val) {
