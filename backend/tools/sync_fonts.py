@@ -70,6 +70,19 @@ SOURCES = [
     ("Unbounded", [{"var": GF + "unbounded/Unbounded[wght].ttf", "weight": w} for w in (700, 800, 900)]),
     ("Bodoni Moda", [{"var": GF + "bodonimoda/BodoniModa[opsz,wght].ttf", "weight": 700, "axes": {"opsz": 28}},
                      {"var": GF + "bodonimoda/BodoniModa-Italic[opsz,wght].ttf", "weight": 600, "italic": True, "axes": {"opsz": 28}}]),
+    # Accent faces for font pairing: italic serifs and handwriting for the emphasised word.
+    ("Playfair Display", [{"var": GF + "playfairdisplay/PlayfairDisplay-Italic[wght].ttf", "weight": 700, "italic": True}]),
+    ("Caveat", [{"var": GF + "caveat/Caveat[wght].ttf", "weight": 700}]),
+    ("Permanent Marker", [{"src": GF.replace("/ofl/", "/apache/") + "permanentmarker/PermanentMarker-Regular.ttf", "weight": 400}]),
+    ("Manrope", [{"var": GF + "manrope/Manrope[wght].ttf", "weight": w} for w in (600, 800)]),
+    ("Bricolage Grotesque", [{"var": GF + "bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf", "weight": 800, "axes": {"opsz": 48, "wdth": 100}}]),
+    ("Barlow Condensed", [{"src": GF + "barlowcondensed/BarlowCondensed-ExtraBold.ttf", "weight": 800},
+                          {"src": GF + "barlowcondensed/BarlowCondensed-ExtraBoldItalic.ttf", "weight": 800, "italic": True}]),
+    # Tamil script (TAMIL_FAMILIES in services/rendering.py and lib/captionStyle.js).
+    ("Anek Tamil", [{"var": GF + "anektamil/AnekTamil[wdth,wght].ttf", "weight": w, "axes": {"wdth": 100}} for w in (600, 800)]),
+    ("Baloo Thambi 2", [{"var": GF + "baloothambi2/BalooThambi2[wght].ttf", "weight": 800}]),
+    ("Mukta Malar", [{"src": GF + "muktamalar/MuktaMalar-ExtraBold.ttf", "weight": 800}]),
+    ("Noto Serif Tamil", [{"var": GF + "notoseriftamil/NotoSerifTamil[wdth,wght].ttf", "weight": 800, "axes": {"wdth": 100}}]),
 ]
 
 # Picker metadata. Families found on disk but not listed here fall into "clean".
@@ -100,8 +113,17 @@ LIBRARY = {
     "Cormorant Garamond": ("editorial", "Whisper serif"),
     "Bodoni Moda": ("editorial", "Vogue serif"),
     "Italiana": ("editorial", "Thin couture"),
+    "Caveat": ("editorial", "Handwritten accent"),
+    "Permanent Marker": ("impact", "Marker scribble"),
+    "Manrope": ("clean", "Clean creator"),
+    "Bricolage Grotesque": ("impact", "Big quirky hook"),
+    "Barlow Condensed": ("impact", "Documentary caps"),
+    "Anek Tamil": ("tamil", "தமிழ் bold"),
+    "Baloo Thambi 2": ("tamil", "தமிழ் rounded"),
+    "Mukta Malar": ("tamil", "தமிழ் clean"),
+    "Noto Serif Tamil": ("tamil", "தமிழ் serif"),
 }
-CATEGORY_LABELS = {"impact": "Impact & Viral", "clean": "Clean & Modern", "editorial": "Aesthetic & Editorial"}
+CATEGORY_LABELS = {"impact": "Impact & Viral", "clean": "Clean & Modern", "editorial": "Aesthetic & Editorial", "tamil": "Tamil Script"}
 
 
 def fetch(src):
@@ -244,7 +266,7 @@ def write_outputs(faces):
         weights = sorted(set(e["weights"]))
         out.append({"family": fam, "category": cat, "tagline": tag, "weights": weights,
                     "italics": sorted(set(e["italics"])), "defaultWeight": max(weights) if weights else 400})
-    order = {"impact": 0, "clean": 1, "editorial": 2}
+    order = {"impact": 0, "clean": 1, "editorial": 2, "tamil": 3}
     out.sort(key=lambda x: (order.get(x["category"], 9), x["family"].lower()))
     import json
     with open(LIB_OUT, "w", encoding="utf-8", newline="\n") as fh:

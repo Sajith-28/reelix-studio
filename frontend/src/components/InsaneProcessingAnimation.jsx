@@ -1,101 +1,41 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const PIPELINE_STAGES = [
-  {
-    id: 'audio',
-    title: 'Audio Demux & Spectral Decomposition',
-    subtitle: 'FFmpeg 16kHz PCM mono stream extraction',
-    tag: 'FFmpeg 4.4',
-    icon: '🎵',
-    targetPercent: 25,
-  },
-  {
-    id: 'whisper',
-    title: 'Whisper Large-V3 Neural Transcription',
-    subtitle: 'Groq LPU accelerated acoustic inference (word timestamps)',
-    tag: 'Groq Whisper V3',
-    icon: '🧠',
-    targetPercent: 65,
-  },
-  {
-    id: 'align',
-    title: 'Phoneme Alignment & Sentence Slicing',
-    subtitle: 'Syntactic boundary mapping & kinetic word segmentation',
-    tag: 'Reelix Engine',
-    icon: '⚡',
-    targetPercent: 85,
-  },
-  {
-    id: 'enrich',
-    title: 'LLM Kinetic Enrichment & Reel Synthesis',
-    subtitle: 'Llama 3.3 punchword extraction & studio timeline assembly',
-    tag: 'Llama 3.3',
-    icon: '✨',
-    targetPercent: 98,
-  },
+  { id: 'audio', title: 'Upload and audio', subtitle: 'Reads the video and measures loudness', tag: 'FFmpeg', icon: '🎵', targetPercent: 15 },
+  { id: 'speech', title: 'Transcription', subtitle: 'Every word with its own start and end time', tag: 'Speech AI', icon: '🧠', targetPercent: 55 },
+  { id: 'cut', title: 'Rough cut', subtitle: 'Silence, stammers, retakes and fillers', tag: 'Reelix', icon: '✂️', targetPercent: 70 },
+  { id: 'captions', title: 'Captions', subtitle: 'Spelling, emphasis words and timing', tag: 'Text AI', icon: '✨', targetPercent: 98 },
 ];
 
-const LOG_MESSAGES = [
-  { time: '+0.12s', text: '[AUDIO.CORE] Initializing FFmpeg demuxer pipeline...' },
-  { time: '+0.34s', text: '[AUDIO.CORE] Stream 0:1 mapped -> 16,000 Hz, 16-bit PCM mono' },
-  { time: '+0.88s', text: '[GROQ.LPU] Dispatching acoustic stream to Whisper Large-V3...' },
-  { time: '+1.45s', text: '[AI.NEURAL] 80-channel log-Mel filterbank extraction active' },
-  { time: '+2.10s', text: '[AI.NEURAL] Beam search decoding with temperature fallback (t=0.0)' },
-  { time: '+2.85s', text: '[TIMECODE] Aligning sub-second word timestamps & confidence scores' },
-  { time: '+3.40s', text: '[LLM.AGENT] Llama 3.3 detecting viral kinetic punchwords...' },
-  { time: '+4.10s', text: '[STUDIO.GEN] Compiling ASS subtitle timeline & visual keyframes...' },
-  { time: '+4.75s', text: '[COMPLETION] Finalizing studio timeline buffer...' },
-];
-
-export default function InsaneProcessingAnimation({ currentStage, videoName }) {
+export default function InsaneProcessingAnimation({ currentStage, videoName, percent = 0 }) {
   const canvasRef = useRef(null);
-  const [progress, setProgress] = useState(3.5);
+  const [progress, setProgress] = useState(1);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [activeStageIdx, setActiveStageIdx] = useState(0);
   const [logs, setLogs] = useState([]);
   const logsEndRef = useRef(null);
+  const activeStageIdx = percent < 15 ? 0 : percent < 55 ? 1 : percent < 70 ? 2 : 3;
 
-  // Progressive real-time ticker & timer
+  // Eases towards the backend's real progress, drifting slightly within the current stage.
   useEffect(() => {
-    const startTime = Date.now();
-    let logIdx = 0;
-
+    const ceiling = PIPELINE_STAGES[activeStageIdx].targetPercent - 1;
     const timer = setInterval(() => {
-      const now = Date.now();
-      const elapsed = now - startTime;
-      setElapsedMs(elapsed);
-
-      // Smooth progress curve (fast at start, asymptotic approaching 98% until backend completes)
-      setProgress((prev) => {
-        if (prev >= 98.5) return 98.5;
-        // Asymptotic velocity
-        const remaining = 99 - prev;
-        const delta = Math.max(0.08, remaining * 0.035 + (Math.random() * 0.15));
-        return parseFloat(Math.min(98.8, prev + delta).toFixed(1));
-      });
+      setProgress((prev) => (prev < percent ? prev + Math.max(0.3, (percent - prev) * 0.15) : prev + Math.max(0, ceiling - prev) * 0.004));
     }, 50);
+    return () => clearInterval(timer);
+  }, [percent, activeStageIdx]);
 
-    // Stream live logs
-    const logInterval = setInterval(() => {
-      if (logIdx < LOG_MESSAGES.length) {
-        setLogs((prev) => [...prev, LOG_MESSAGES[logIdx]]);
-        logIdx++;
-      }
-    }, 600);
-
-    return () => {
-      clearInterval(timer);
-      clearInterval(logInterval);
-    };
+  const startRef = useRef(0);
+  useEffect(() => {
+    startRef.current = Date.now();
+    const timer = setInterval(() => setElapsedMs(Date.now() - startRef.current), 100);
+    return () => clearInterval(timer);
   }, []);
 
-  // Update active stage based on progress
   useEffect(() => {
-    if (progress < 28) setActiveStageIdx(0);
-    else if (progress < 68) setActiveStageIdx(1);
-    else if (progress < 88) setActiveStageIdx(2);
-    else setActiveStageIdx(3);
-  }, [progress]);
+    if (!currentStage) return;
+    const time = `+${((Date.now() - startRef.current) / 1000).toFixed(1)}s`;
+    setLogs((prev) => (prev[prev.length - 1]?.text === currentStage ? prev : [...prev, { time, text: currentStage }]));
+  }, [currentStage]);
 
   // Scroll logs to bottom
   useEffect(() => {

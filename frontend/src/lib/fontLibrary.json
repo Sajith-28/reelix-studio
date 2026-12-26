@@ -2,7 +2,8 @@
   "categories": {
     "impact": "Impact & Viral",
     "clean": "Clean & Modern",
-    "editorial": "Aesthetic & Editorial"
+    "editorial": "Aesthetic & Editorial",
+    "tamil": "Tamil Script"
   },
   "fonts": [
     {
@@ -26,6 +27,18 @@
       "defaultWeight": 400
     },
     {
+      "family": "Barlow Condensed",
+      "category": "impact",
+      "tagline": "Documentary caps",
+      "weights": [
+        800
+      ],
+      "italics": [
+        800
+      ],
+      "defaultWeight": 800
+    },
+    {
       "family": "Bebas Neue",
       "category": "impact",
       "tagline": "Tall condensed",
@@ -34,6 +47,16 @@
       ],
       "italics": [],
       "defaultWeight": 400
+    },
+    {
+      "family": "Bricolage Grotesque",
+      "category": "impact",
+      "tagline": "Big quirky hook",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
     },
     {
       "family": "Dela Gothic One",
@@ -90,6 +113,16 @@
       "defaultWeight": 700
     },
     {
+      "family": "Permanent Marker",
+      "category": "impact",
+      "tagline": "Marker scribble",
+      "weights": [
+        400
+      ],
+      "italics": [],
+      "defaultWeight": 400
+    },
+    {
       "family": "Unbounded",
       "category": "impact",
       "tagline": "Future wide",
@@ -112,6 +145,17 @@
       ],
       "italics": [],
       "defaultWeight": 900
+    },
+    {
+      "family": "Manrope",
+      "category": "clean",
+      "tagline": "Clean creator",
+      "weights": [
+        600,
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
     },
     {
       "family": "Montserrat",
@@ -221,6 +265,16 @@
       "defaultWeight": 700
     },
     {
+      "family": "Caveat",
+      "category": "editorial",
+      "tagline": "Handwritten accent",
+      "weights": [
+        700
+      ],
+      "italics": [],
+      "defaultWeight": 700
+    },
+    {
       "family": "Clash Display",
       "category": "editorial",
       "tagline": "Fashion display",
@@ -286,7 +340,9 @@
       "weights": [
         900
       ],
-      "italics": [],
+      "italics": [
+        700
+      ],
       "defaultWeight": 900
     },
     {
@@ -295,6 +351,47 @@
       "tagline": "Edgy creator",
       "weights": [
         700,
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Anek Tamil",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd bold",
+      "weights": [
+        600,
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Baloo Thambi 2",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd rounded",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Mukta Malar",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd clean",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Noto Serif Tamil",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd serif",
+      "weights": [
         800
       ],
       "italics": [],

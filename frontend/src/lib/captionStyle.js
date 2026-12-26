@@ -39,7 +39,49 @@ export function captionFontString(style, px) {
   return `${style.italic ? 'italic ' : ''}${weight} ${Math.max(1, Math.floor(px))}px "${style.fontFamily || 'Montserrat'}"`;
 }
 
+/** Letters, digits and combining marks, lowercased: how words are compared (Tamil-safe). */
+export function cleanWord(text) {
+  return (text || '').normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]/gu, '').toLowerCase();
+}
+
+export function isKeyword(word, keywords) {
+  const clean = cleanWord(word);
+  return !!clean && Array.isArray(keywords) && keywords.some((k) => typeof k === 'string' && cleanWord(k) === clean);
+}
+
+// Latin display fonts have no Tamil glyphs, so Tamil captions swap to a bundled
+// Tamil face of the same character. Mirrors tamil_safe_style() in rendering.py.
+const TAMIL_FAMILIES = new Set(['Anek Tamil', 'Baloo Thambi 2', 'Mukta Malar', 'Noto Serif Tamil']);
+const TAMIL_SERIF_FOR = new Set(['Playfair Display', 'Instrument Serif', 'DM Serif Display', 'Cormorant Garamond', 'Bodoni Moda', 'Italiana']);
+
+export function tamilSafeStyle(style, captions) {
+  if (TAMIL_FAMILIES.has(style.fontFamily)
+    || !(captions || []).some((c) => /[\u0B80-\u0BFF]/.test(c.translated_text || c.source_text || ''))) return style;
+  return {
+    ...style,
+    fontFamily: TAMIL_SERIF_FOR.has(style.fontFamily) ? 'Noto Serif Tamil' : 'Anek Tamil',
+    fontWeight: 800,
+    accentFontFamily: null,
+    italic: false,
+    letterSpacing: 0,
+    lineHeight: Math.max(1.25, Number(style.lineHeight) || 1.05),
+  };
+}
+
+/** Font of an emphasised word in a font pairing: { family, italic, weight, scale } or null. */
+export function accentFont(style) {
+  const family = style.accentFontFamily;
+  if (!family || (family === style.fontFamily && !style.accentItalic)) return null;
+  return {
+    family,
+    italic: style.accentItalic ?? !!style.italic,
+    weight: style.accentFontWeight || style.fontWeight || 900,
+    scale: Number(style.accentScale) || 1,
+  };
+}
+
 export const TEMPLATE_CATEGORIES = [
+  { id: 'premiere', label: 'Premiere Looks', hint: 'Editor-style type: bold sans with a serif or handwritten punch word, word-by-word reveals, roto headlines' },
   { id: 'premium', label: 'Premium Reels', hint: 'Instagram-grade type: heavy grotesks, true Black weights and editorial serifs' },
   { id: 'karaoke', label: 'Kalakar Karaoke', hint: 'Word-by-word box highlight that follows the voice' },
   { id: 'viral', label: 'Viral Reels', hint: 'High-contrast punch styles built for IG / TikTok' },
@@ -77,9 +119,169 @@ const BASE = {
   bgPadding: 0,
   bgRadius: 0,
   transition: 'Fade In + Slide Up',
+  wordReveal: false,       // words appear as they are spoken
+  accentFontFamily: null,  // second family for the emphasised word
+  accentItalic: null,
+  accentFontWeight: null,
+  accentScale: 1,
+};
+
+// Shared by the Premiere looks: clean fill, soft shadow, no outline.
+const EDITOR = {
+  ...BASE,
+  category: 'premiere',
+  fontWeight: 800,
+  fontSize: 30,
+  yPercent: 70,
+  position: 'custom',
+  textTransform: 'none',
+  strokeWidth: 0,
+  shadowType: 'cinematic',
+  shadowBlur: 14,
+  shadowOpacity: 0.6,
+  shadowDistance: 3,
+  karaoke: false,
+  activeScale: 1,
+  letterSpacing: -0.5,
+  transition: 'None',
 };
 
 export const TEMPLATE_PRESETS = [
+  // ──────────────────────────── Premiere Looks ────────────────────────────
+  {
+    ...EDITOR,
+    id: 'pr_editorial_mix',
+    name: 'Editorial Mix',
+    fontFamily: 'Manrope',
+    accentFontFamily: 'Instrument Serif',
+    accentItalic: true,
+    accentFontWeight: 400,
+    accentScale: 1.35,
+    highlightColor: '#ffe14d',
+    wordReveal: true,
+  },
+  {
+    ...EDITOR,
+    id: 'pr_luxe_mix',
+    name: 'Luxe Serif Punch',
+    fontFamily: 'Poppins',
+    accentFontFamily: 'Playfair Display',
+    accentItalic: true,
+    accentFontWeight: 700,
+    accentScale: 1.25,
+    highlightColor: '#f5c97a',
+    transition: 'Fade In + Slide Up',
+  },
+  {
+    ...EDITOR,
+    id: 'pr_marker_note',
+    name: 'Handwritten Punch',
+    fontFamily: 'Montserrat',
+    fontWeight: 900,
+    accentFontFamily: 'Caveat',
+    accentItalic: false,
+    accentFontWeight: 700,
+    accentScale: 1.55,
+    highlightColor: '#7ef0c1',
+    wordReveal: true,
+  },
+  {
+    ...EDITOR,
+    id: 'pr_word_reveal',
+    name: 'Clean Word Reveal',
+    fontFamily: 'Manrope',
+    fontSize: 28,
+    highlightMode: 'none',
+    maxWordsPerLine: 4,
+    wordReveal: true,
+  },
+  {
+    ...EDITOR,
+    id: 'pr_big_hook',
+    name: 'Big Stacked Hook',
+    fontFamily: 'Bricolage Grotesque',
+    fontSize: 46,
+    highlightColor: '#ff5a36',
+    maxWordsPerLine: 1,
+    lineHeight: 0.95,
+    letterSpacing: -1,
+    yPercent: 62,
+    wordReveal: true,
+  },
+  {
+    ...EDITOR,
+    id: 'pr_documentary',
+    name: 'Documentary Caps',
+    fontFamily: 'Barlow Condensed',
+    italic: true,
+    fontSize: 36,
+    textTransform: 'uppercase',
+    highlightColor: '#ffd21f',
+    letterSpacing: 0.5,
+    maxWordsPerLine: 4,
+    transition: 'Fade In',
+  },
+  {
+    ...EDITOR,
+    id: 'pr_marker_shout',
+    name: 'Marker Shout',
+    fontFamily: 'Anton',
+    fontWeight: 400,
+    fontSize: 34,
+    textTransform: 'uppercase',
+    accentFontFamily: 'Permanent Marker',
+    accentItalic: false,
+    accentFontWeight: 400,
+    accentScale: 1.1,
+    highlightColor: '#ff4d6d',
+    letterSpacing: 0.5,
+    transition: 'Pop Up',
+  },
+  {
+    ...EDITOR,
+    id: 'pr_roto_headline',
+    name: 'Roto Headline (behind person)',
+    fontFamily: 'Anton',
+    fontWeight: 400,
+    fontSize: 40,
+    textTransform: 'uppercase',
+    highlightColor: '#ffe14d',
+    letterSpacing: 0,
+    transition: 'Fade In',
+    rotoMode: 'all',
+    rotoYPercent: 24,
+    rotoScale: 1.8,
+    rotoWordsPerLine: 2,
+  },
+  {
+    ...EDITOR,
+    id: 'pr_tamil_bold',
+    name: 'தமிழ் Bold',
+    fontFamily: 'Anek Tamil',
+    highlightColor: '#ffd21f',
+    letterSpacing: 0,
+    lineHeight: 1.25,
+    strokeWidth: 2.5,
+    karaoke: true,
+    activeScale: 1.08,
+    transition: 'Pop Up',
+  },
+  {
+    ...EDITOR,
+    id: 'pr_tamil_round',
+    name: 'தமிழ் Rounded Box',
+    fontFamily: 'Baloo Thambi 2',
+    highlightMode: 'box',
+    highlightBg: '#ffd60a',
+    highlightTextColor: '#0b0b0b',
+    letterSpacing: 0,
+    lineHeight: 1.3,
+    bgRadius: 8,
+    karaoke: true,
+    activeScale: 1.05,
+    transition: 'Pop Up',
+  },
+
   // ───────────────────────────── Premium Reels ─────────────────────────────
   {
     ...BASE,
@@ -1093,7 +1295,7 @@ export function buildShadowFilter(style) {
  * CSS for one word span. `isActive` is the karaoke word currently being spoken,
  * `isKeyword` is a manually pinned emphasis word.
  */
-export function buildWordStyle(style, { isActive = false, isKeyword = false } = {}) {
+export function buildWordStyle(style, { isActive = false, isKeyword = false, isHidden = false } = {}) {
   const mode = style.highlightMode || 'color';
   const emphasised = (isActive && style.karaoke !== false) || isKeyword;
   const strokeWidth = style.strokeWidth ?? 3.5;
@@ -1113,9 +1315,15 @@ export function buildWordStyle(style, { isActive = false, isKeyword = false } = 
 
   // A font pairing swaps the family on the emphasised word. CSS keeps mixed
   // families on the shared line baseline, so only the glyphs change.
-  if (emphasised && style.accentFontFamily && style.accentFontFamily !== style.fontFamily) {
-    css.fontFamily = style.accentFontFamily;
+  const accent = emphasised ? accentFont(style) : null;
+  if (accent) {
+    css.fontFamily = `"${accent.family}"`;
+    css.fontStyle = accent.italic ? 'italic' : 'normal';
+    css.fontWeight = accent.weight;
+    css.fontSize = `${accent.scale}em`;
   }
+  // Word reveal keeps the space of words still to come, so the line never shifts.
+  if (isHidden) css.opacity = 0;
 
   if (!emphasised || mode === 'none') return css;
 
@@ -1146,18 +1354,21 @@ let _measureCtx = null;
  * wraps or clips: a caption too wide for the frame is scaled down as one unit.
  * Mirrors fit_shrink() in rendering.py, so the export lands on the same size.
  */
-export function fitFontSize(words, style, limitPx) {
+export function fitFontSize(words, style, limitPx, keywords = []) {
   const fontSize = Number(style.fontSize) || 28;
   if (!limitPx || !words?.length || typeof document === 'undefined') return fontSize;
   if (!_measureCtx) _measureCtx = document.createElement('canvas').getContext('2d');
   const ctx = _measureCtx;
-  ctx.font = captionFontString(style, fontSize);
+  const baseFont = captionFontString(style, fontSize);
+  const accent = accentFont(style);
+  const accentSpec = accent && `${accent.italic ? 'italic ' : ''}${accent.weight} ${Math.round(fontSize * accent.scale)}px "${accent.family}"`;
   const spacing = Number(style.letterSpacing) || 0;
   let widest = 0;
   for (const line of groupWordsIntoLines(words, style.maxWordsPerLine)) {
     let width = 0;
     for (const w of line) {
       const text = applyTextTransform(typeof w === 'string' ? w : w?.word || '', style.textTransform);
+      ctx.font = accentSpec && isKeyword(text, keywords) ? accentSpec : baseFont;
       width += ctx.measureText(text).width + spacing * text.length;
     }
     width += 0.26 * fontSize * Math.max(0, line.length - 1);

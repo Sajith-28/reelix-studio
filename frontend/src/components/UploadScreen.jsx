@@ -9,26 +9,15 @@ import ErrorBoundary from './ErrorBoundary';
 import BackendSettingsModal from './BackendSettingsModal';
 import { checkBackendHealth, getApiBase } from '../lib/api';
 
-const TARGET_LANGUAGES = [
-  'English',
-  'Tamil',
-  'Hindi',
-  'Malayalam',
-  'Telugu',
-  'Kannada',
-  'Bengali',
-  'Arabic',
-  'French',
-  'Spanish',
-  'German',
-  'Japanese',
-  'Chinese',
+const MORE_LANGUAGES = [
+  'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali', 'Arabic', 'French', 'Spanish', 'German', 'Japanese', 'Chinese',
 ];
 
-export default function UploadScreen({ onUploadStart, isProcessing, currentStage, error }) {
+export default function UploadScreen({ onUploadStart, isProcessing, currentStage, percent, error }) {
   const [selectedFile, setSelectedFile] = useState(null);
-  const [spokenLang, setSpokenLang] = useState('Auto Detect');
-  const [targetLang, setTargetLang] = useState('English');
+  const [spokenLang, setSpokenLang] = useState('Tanglish');
+  const [targetLang, setTargetLang] = useState('Tanglish');
+  const [vocabulary, setVocabulary] = useState(() => localStorage.getItem('reelix_vocabulary') || '');
   const [dragActive, setDragActive] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [backendStatus, setBackendStatus] = useState('checking'); // 'checking' | 'online' | 'offline'
@@ -68,7 +57,8 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
 
   const handleSubmit = () => {
     if (selectedFile) {
-      onUploadStart(selectedFile, spokenLang, targetLang);
+      localStorage.setItem('reelix_vocabulary', vocabulary);
+      onUploadStart(selectedFile, spokenLang, targetLang, vocabulary);
     }
   };
 
@@ -86,7 +76,7 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
             <span>REELIX STUDIO AI PIPELINE</span>
             <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/30">
-              GROQ LPU &bull; SUPABASE
+              GEMINI &bull; GROQ
             </span>
           </div>
 
@@ -122,7 +112,7 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
           REELIX <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400">STUDIO</span>
         </h1>
         <p className="text-slate-400 text-sm sm:text-base mt-2 max-w-lg mx-auto leading-relaxed">
-          Upload any video to extract speech, translate captions into 13+ languages, edit in real-time, and export broadcast-quality video or SRT subtitles.
+          Upload a talking video. Get a rough cut without silence and stammers, plus Tanglish, Tamil or English captions, ready to post or finish in Premiere Pro.
         </p>
       </div>
 
@@ -153,7 +143,7 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
               <input
                 id="video-input"
                 type="file"
-                accept="video/mp4,video/mov,video/webm,video/mkv"
+                accept="video/*,.mkv,.mov"
                 className="hidden"
                 onChange={handleFileChange}
               />
@@ -197,28 +187,46 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
                   onChange={(e) => setSpokenLang(e.target.value)}
                   className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all font-medium"
                 >
-                  <option value="Auto Detect">Auto Detect</option>
-                  {TARGET_LANGUAGES.map((l) => (
-                    <option key={l} value={l}>{l}</option>
-                  ))}
+                  <option value="Tanglish">Tamil + English mixed</option>
+                  <option value="Tamil">Tamil</option>
+                  <option value="English">English</option>
+                  <option value="Auto Detect">Auto detect</option>
+                  <optgroup label="More languages">
+                    {MORE_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                  </optgroup>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Target Language
+                  Caption Language
                 </label>
                 <select
                   value={targetLang}
                   onChange={(e) => setTargetLang(e.target.value)}
                   className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all font-medium"
                 >
-                  {TARGET_LANGUAGES.map((l) => (
-                    <option key={l} value={l}>{l}</option>
-                  ))}
+                  <option value="Tanglish">Tanglish (naan sonnen)</option>
+                  <option value="Tamil">Tamil (நான் சொன்னேன்)</option>
+                  <option value="English">English (translated)</option>
+                  <optgroup label="More languages">
+                    {MORE_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                  </optgroup>
                 </select>
               </div>
             </div>
+
+            <label className="block mt-4">
+              <span className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Names and brands (optional)</span>
+              <input
+                type="text"
+                value={vocabulary}
+                onChange={(e) => setVocabulary(e.target.value)}
+                placeholder="Sajith, Reelix, Premiere Pro"
+                className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
+              <span className="block text-[11px] text-slate-400 mt-1.5">Words the AI should spell right, separated by commas.</span>
+            </label>
 
             {/* Error Message with Contextual Fix Action */}
             {error && (
@@ -255,9 +263,9 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
             <button
               onClick={handleSubmit}
               disabled={!selectedFile}
-              className="w-full mt-6 py-4 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 hover:from-emerald-400 hover:to-teal-300 disabled:from-slate-800 disabled:to-slate-800 disabled:text-slate-600 text-slate-950 font-black rounded-xl text-sm transition-all duration-200 cursor-pointer disabled:cursor-not-allowed shadow-[0_0_25px_rgba(16,185,129,0.3)] hover:shadow-[0_0_35px_rgba(16,185,129,0.5)] uppercase tracking-wider active:scale-[0.99]"
+              className="w-full mt-6 py-4 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 hover:from-emerald-400 hover:to-teal-300 disabled:from-slate-800 disabled:via-slate-800 disabled:to-slate-800 disabled:text-slate-500 disabled:shadow-none text-slate-950 font-black rounded-xl text-sm transition-all duration-200 cursor-pointer disabled:cursor-not-allowed shadow-[0_0_25px_rgba(16,185,129,0.3)] hover:shadow-[0_0_35px_rgba(16,185,129,0.5)] uppercase tracking-wider active:scale-[0.99]"
             >
-              Generate AI Captions
+              Cut and Caption
             </button>
           </>
         ) : (
@@ -270,7 +278,7 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
                   {currentStage || 'Processing AI Captions...'}
                 </div>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  Extracting audio, transcribing with Whisper Large-V3, and formatting kinetic reels...
+                  This usually takes less time than the video is long.
                 </p>
               </div>
             }
@@ -278,6 +286,7 @@ export default function UploadScreen({ onUploadStart, isProcessing, currentStage
             <InsaneProcessingAnimation
               currentStage={currentStage}
               videoName={selectedFile?.name}
+              percent={percent}
             />
           </ErrorBoundary>
         )}

@@ -4,9 +4,19 @@
  */
 
 import { useState } from 'react';
+import { cleanWord as clean, isKeyword as matchesKeyword } from '../lib/captionStyle';
+import { wordIsCut } from '../lib/roughCut';
+
+const LANGUAGES = [['Tanglish', 'Tanglish'], ['Tamil', 'தமிழ்'], ['English', 'English']];
 
 export default function CaptionsPanel({
   captions = [],
+  cuts = [],
+  language,
+  onChangeLanguage,
+  isTranslating,
+  rotoMode = 'off',
+  onToggleRoto,
   selectedCaptionId,
   selectedWord,
   onSelectWord,
@@ -33,7 +43,7 @@ export default function CaptionsPanel({
   );
 
   return (
-    <aside className="w-80 sm:w-96 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 overflow-hidden">
+    <aside className="flex-1 min-h-0 flex flex-col overflow-hidden">
       {/* Panel Header */}
       <div className="p-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-950/40">
         <div className="flex items-center gap-2">
@@ -61,6 +71,23 @@ export default function CaptionsPanel({
             <span>+</span> Add Line
           </button>
         </div>
+      </div>
+
+      {/* Caption language: switches from the saved transcript, no new upload */}
+      <div className="p-2.5 border-b border-slate-800/80 flex items-center gap-1.5">
+        {LANGUAGES.map(([id, label]) => (
+          <button
+            key={id}
+            disabled={isTranslating}
+            onClick={() => onChangeLanguage(id)}
+            className={`flex-1 py-1.5 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50 ${
+              language === id ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        {isTranslating && <span className="text-[11px] text-slate-400">Writing…</span>}
       </div>
 
       {/* Search Input */}
@@ -167,6 +194,21 @@ export default function CaptionsPanel({
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
+                      onToggleRoto(cap.id);
+                    }}
+                    aria-pressed={rotoMode === 'all' || (rotoMode === 'picked' && !!cap.roto)}
+                    title="Place this line behind the person (roto text)"
+                    className={`px-1.5 py-0.5 rounded font-sans font-semibold text-[10px] cursor-pointer border ${
+                      rotoMode === 'all' || (rotoMode === 'picked' && cap.roto)
+                        ? 'bg-violet-500/25 text-violet-200 border-violet-400/60'
+                        : 'text-slate-500 border-transparent hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                  >
+                    Behind
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
                       onDeleteCaptionLine(cap.id);
                     }}
                     title="Delete caption line"
@@ -220,9 +262,11 @@ export default function CaptionsPanel({
               <div className="mt-2.5 flex flex-wrap gap-1.5 items-center">
                 <span className="text-[10px] uppercase font-bold text-slate-500 mr-1">Words:</span>
                 {(cap?.translated_text || '').split(/\s+/).filter(Boolean).map((word, wIdx) => {
-                  const cleanWord = word.replace(/[^\w]/g, '');
+                  const cleanWord = clean(word);
+                  const wordObj = cap.words?.length === cap.translated_text.split(/\s+/).filter(Boolean).length && !cap.estimated ? cap.words[wIdx] : null;
+                  const isCut = wordIsCut(wordObj, cuts);
                   if (!cleanWord) return null;
-                  const isKeyword = Array.isArray(cap?.keywords) && cap.keywords.includes(cleanWord);
+                  const isKeyword = matchesKeyword(word, cap?.keywords);
                   const isWordSelected = selectedWord?.captionId === cap.id && selectedWord?.wordIndex === wIdx;
                   const capIndex = safeCaptions.findIndex((c) => c.id === cap.id);
                   const isFirstCaption = capIndex === 0;
@@ -269,7 +313,8 @@ export default function CaptionsPanel({
                             onSelectWord({ captionId: cap.id, wordIndex: wIdx, wordText: word });
                           }
                         }}
-                        className={`text-[10px] px-2 py-0.5 rounded font-bold transition-all cursor-pointer border ${
+                        title={isCut ? 'Removed by the rough cut' : undefined}
+                        className={`text-[10px] px-2 py-0.5 rounded font-bold transition-all cursor-pointer border ${isCut ? 'line-through opacity-50 ' : ''}${
                           isWordSelected
                             ? 'bg-emerald-400 text-slate-950 border-emerald-300 ring-2 ring-emerald-400/50 shadow-md scale-105 z-10'
                             : isKeyword

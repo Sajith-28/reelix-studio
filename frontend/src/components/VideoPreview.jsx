@@ -3,7 +3,7 @@
  * Center panel with video player, live styled caption overlay with kinetic word highlight, and transport controls
  */
 
-import { useRef, useEffect, useState } from 'react';
+import { lazy, Suspense, useRef, useEffect, useMemo, useState } from 'react';
 import {
   buildShadowFilter,
   buildWordStyle,
@@ -11,9 +11,14 @@ import {
   groupWordsIntoLines,
   fitFontSize,
   nearestFontWeight,
+  isKeyword as matchesKeyword,
+  tamilSafeStyle,
 } from '../lib/captionStyle';
+import { isBehindPerson, rotoStyle, skipTarget } from '../lib/roughCut';
 import NegativeTextCanvas from './NegativeTextCanvas';
 import { refScale } from '../lib/negativeText';
+
+const RotoCanvas = lazy(() => import('./RotoCanvas')); // 14 MB of WASM: only for people who use roto
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
 const TRANSITIONS = {
@@ -46,9 +51,9 @@ export default function VideoPreview({
   playbackRate = 1,
   volume,
   isMuted,
-  styleConfig,
-  currentCaption,
+  styleConfig: baseStyle,
   captions = [],
+  keeps = [],
   fps = 30,
   onTimeUpdate,
   onLoadedMetadata,
@@ -61,10 +66,34 @@ export default function VideoPreview({
   onTrimStart,
   onTrimEnd,
   onOpenShortcuts,
-  onUpdateStyle,
-  onUpdateStyleBatch,
+  onUpdateStyle: onUpdateBaseStyle,
+  onUpdateStyleBatch: onUpdateBaseBatch,
 }) {
   const videoRef = useRef(null);
+  const headTopRef = useRef(null);
+
+  // The parent hears about time ~4×/s; captions need every frame.
+  const [liveTime, setLiveTime] = useState(currentTime);
+  const captionTime = isPlaying ? liveTime : currentTime;
+  const currentCaption = captions.find((c) => captionTime >= c.start && captionTime < c.end) || null;
+
+  // Captions behind the person use their own height, size and line width.
+  const behind = !!currentCaption && isBehindPerson(currentCaption, baseStyle);
+  const group = useMemo(() => captions.filter((c) => isBehindPerson(c, baseStyle) === behind), [captions, baseStyle, behind]);
+  const styleConfig = useMemo(
+    () => tamilSafeStyle(behind ? rotoStyle(baseStyle) : baseStyle, group),
+    [baseStyle, behind, group],
+  );
+  // Dragging or resizing a roto caption edits the roto settings, not the normal ones.
+  const onUpdateStyleBatch = (updates) => {
+    if (!behind) { onUpdateBaseBatch?.(updates); return; }
+    const { yPercent, fontSize, maxWordsPerLine, position: _position, ...rest } = updates;
+    if (yPercent != null) rest.rotoYPercent = yPercent;
+    if (fontSize != null) rest.rotoScale = fontSize / (Number(baseStyle.fontSize) || 32);
+    if (maxWordsPerLine != null) rest.rotoWordsPerLine = maxWordsPerLine;
+    onUpdateBaseBatch?.(rest);
+  };
+  const onUpdateStyle = (key, value) => (behind ? onUpdateStyleBatch({ [key]: value }) : onUpdateBaseStyle?.(key, value));
   const containerRef = useRef(null);
   const [videoDimensions, setVideoDimensions] = useState({ width: 0, height: 0, aspect: '' });
   const [isDragging, setIsDragging] = useState(false);
@@ -134,6 +163,41 @@ export default function VideoPreview({
       v.currentTime = currentTime;
     }
   }, [currentTime, isPlaying]);
+
+  // Frame loop while playing: drives karaoke and jumps over everything the rough cut removed.
+  const togglePlayRef = useRef(onTogglePlay);
+  const timeUpdateRef = useRef(onTimeUpdate);
+  useEffect(() => { togglePlayRef.current = onTogglePlay; timeUpdateRef.current = onTimeUpdate; });
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    let raf = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      if (v && !v.seeking) {
+        const target = keeps.length ? skipTarget(v.currentTime, keeps, fps) : null;
+        if (target === Infinity) {
+          v.pause();
+          togglePlayRef.current?.();
+          return;
+        }
+        if (target != null) v.currentTime = target;
+        setLiveTime(target ?? v.currentTime);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (videoRef.current) timeUpdateRef.current?.(videoRef.current.currentTime); // pause on the exact frame
+    };
+  }, [isPlaying, keeps, fps]);
+
+  // <video> has no volume attribute, so React cannot set it for us.
+  useEffect(() => {
+    if (!videoRef.current) return;
+    videoRef.current.volume = volume;
+    videoRef.current.muted = !!isMuted;
+  }, [volume, isMuted]);
 
   // Sync Playback Rate
   useEffect(() => {
@@ -377,7 +441,7 @@ export default function VideoPreview({
             onTimeUpdate={() => onTimeUpdate(videoRef.current?.currentTime || 0)}
             onLoadedMetadata={handleLoadedMetadata}
             onClick={onTogglePlay}
-            volume={isMuted ? 0 : volume}
+            onEnded={() => { if (isPlaying) onTogglePlay(); }}
             playsInline
             className="w-full h-full object-contain cursor-pointer block"
           />
@@ -385,7 +449,7 @@ export default function VideoPreview({
           {effectiveNegative && (
             <NegativeTextCanvas
               videoRef={videoRef}
-              captions={captions}
+              captions={group}
               styleConfig={styleConfig}
               fps={fps}
               currentTime={currentTime}
@@ -398,9 +462,10 @@ export default function VideoPreview({
 
           {/* Real-time Interactive & Draggable Reels Subtitle Overlay */}
           {currentCaption && (() => {
-            const elapsed = Math.max(0, currentTime - currentCaption.start);
+            const elapsed = Math.max(0, captionTime - currentCaption.start);
             const plan = TRANSITIONS[styleConfig.transition] || TRANSITIONS['Fade In + Slide Up'];
-            const progress = plan.seconds > 0 ? Math.min(1, elapsed / plan.seconds) : 1;
+            // Paused means styling: show the settled caption, not the first frame of its fade.
+            const progress = isPlaying && plan.seconds > 0 ? Math.min(1, elapsed / plan.seconds) : 1;
             const opacity = plan.fade ? progress : 1;
             const slideY = plan.slide ? (1 - progress) * SLIDE_UP_PIXELS : 0;
             const scale = plan.scaleFrom + (1 - plan.scaleFrom) * progress;
@@ -408,7 +473,7 @@ export default function VideoPreview({
             // Fit the widest line to the 85% caption box (measured in unscaled
             // CSS px, since the box is scaled by k afterwards).
             const fittedSize = displaySize.width
-              ? fitFontSize(wordsList, styleConfig, (0.85 * displaySize.width) / k)
+              ? fitFontSize(wordsList, styleConfig, (0.85 * displaySize.width) / k, currentCaption.keywords)
               : styleConfig.fontSize || 28;
             // A fitted caption scales as a whole — letter spacing shrinks with the size.
             const fitScale = fittedSize / (styleConfig.fontSize || 28);
@@ -498,6 +563,17 @@ export default function VideoPreview({
                       className="w-6 h-5 bg-slate-800 hover:bg-emerald-500/20 hover:text-emerald-300 text-slate-300 rounded flex items-center justify-center text-[10px] cursor-pointer transition-colors"
                     >A+</button>
                   </div>
+
+                  {behind && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (headTopRef.current != null) onUpdateStyleBatch({ yPercent: Math.round(Math.max(8, Math.min(70, headTopRef.current + 2))) });
+                      }}
+                      title="Line the text up with the top of the head"
+                      className="px-1.5 py-0.5 bg-violet-500/25 text-violet-200 border border-violet-400/50 rounded text-[10px] cursor-pointer"
+                    >Place at head</button>
+                  )}
 
                   {/* Position presets */}
                   <div className="flex items-center gap-0.5 border-l border-slate-700 pl-1">
@@ -662,31 +738,26 @@ export default function VideoPreview({
                       return (
                       <div
                         key={lineIdx}
-                        className="flex flex-nowrap items-center gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
+                        className="flex flex-nowrap items-baseline gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
                         style={{ justifyContent: justify }}
                       >
                         {line.map((wObj, i) => {
                           const rawWord = (typeof wObj === 'string' ? wObj : wObj?.word) || '';
                           if (!rawWord) return null;
-                          const cleanWord = rawWord.replace(/[^\w]/g, '');
 
                           const isActive =
                             wObj?.start != null &&
                             wObj?.end != null &&
-                            currentTime >= wObj.start &&
-                            currentTime <= wObj.end;
+                            captionTime >= wObj.start &&
+                            captionTime < wObj.end;
+                          const isHidden = isPlaying && !!styleConfig.wordReveal && wObj?.start != null && captionTime < wObj.start - 0.5 / fps;
 
-                          const isKeyword =
-                            Array.isArray(currentCaption?.keywords) &&
-                            cleanWord.length > 0 &&
-                            currentCaption.keywords.some(
-                              (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
-                            );
+                          const isKeyword = matchesKeyword(rawWord, currentCaption.keywords);
 
                           return (
                             <span
                               key={lineIdx * perLine + i}
-                              style={buildWordStyle(fitStyle, { isActive, isKeyword })}
+                              style={buildWordStyle(fitStyle, { isActive, isKeyword, isHidden })}
                             >
                               {applyTextTransform(rawWord, styleConfig.textTransform)}
                             </span>
@@ -701,6 +772,19 @@ export default function VideoPreview({
             </div>
           );
         })()}
+
+          {behind && (
+            <Suspense fallback={null}>
+              <RotoCanvas
+                videoRef={videoRef}
+                isPlaying={isPlaying}
+                currentTime={currentTime}
+                displaySize={displaySize}
+                faded={isDragging || isResizing}
+                headTopRef={headTopRef}
+              />
+            </Suspense>
+          )}
 
           <AlignmentGuides
             visible={isDragging || showGrid}

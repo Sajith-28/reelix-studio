@@ -372,7 +372,7 @@ export function layoutCaption(words, style, videoW, videoH, measure, metrics) {
         const chars = [];
         let prefix = '';
         let cx = 0;
-        for (const ch of Array.from(text)) {
+        for (const ch of text.match(/\P{M}\p{M}*|\p{M}+/gu) || []) { // graphemes: Tamil vowel signs stay with their letter
           const before = prefix ? measure(prefix, fontPx) : 0;
           prefix += ch;
           const after = measure(prefix, fontPx);

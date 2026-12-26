@@ -19,6 +19,8 @@ backend/uploads/*.mov
 backend/exports/*.mp4
 backend/exports/*.ass
 backend/temp/*
+backend/uploads/*
+backend/exports/*
 *.mp4
 *.wav
 *.ass

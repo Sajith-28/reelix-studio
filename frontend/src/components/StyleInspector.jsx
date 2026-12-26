@@ -16,6 +16,7 @@ import {
   buildShadowFilter,
   buildWordStyle,
   applyTextTransform,
+  accentFont,
 } from '../lib/captionStyle';
 import {
   NEGATIVE_VARIANTS,
@@ -46,7 +47,7 @@ export default function StyleInspector({
   onAutoSplitLong,
   onUppercaseAll,
 }) {
-  const [activeTab, setActiveTab] = useState('Text'); // Text, VFX & Shadow, Negative, Templates, Transitions, AI Magic
+  const [activeTab, setActiveTab] = useState('Templates');
   const [templateCategory, setTemplateCategory] = useState('all');
   const [magicNotice, setMagicNotice] = useState(null);
 
@@ -61,7 +62,7 @@ export default function StyleInspector({
     const preset = isNegative ? transitionToPreset(id) : null;
     updateMany(preset ? { transition: id, inPreset: preset } : { transition: id });
   };
-  const tabs = ['Text', 'VFX & Shadow', ...(isNegative ? ['Negative'] : []), 'Templates', 'Transitions', 'AI Magic'];
+  const tabs = ['Templates', 'Text', 'Roto Text', 'VFX & Shadow', ...(isNegative ? ['Negative'] : []), 'Transitions', 'AI Magic'];
 
   const visibleTemplates =
     templateCategory === 'all'
@@ -99,6 +100,8 @@ export default function StyleInspector({
           <>
             {/* Font picker: every family on disk, drawn in its own face, with the weights it really ships */}
             <FontPicker styleConfig={styleConfig} onUpdateStyle={onUpdateStyle} updateMany={updateMany} />
+
+            <PunchWord styleConfig={styleConfig} updateMany={updateMany} />
 
             {/* Font Size Slider */}
             <div>
@@ -367,6 +370,8 @@ export default function StyleInspector({
           </>
         )}
 
+        {activeTab === 'Roto Text' && <RotoPanel styleConfig={styleConfig} updateMany={updateMany} />}
+
         {activeTab === 'VFX & Shadow' && (
           <div className="space-y-5">
             {/* Stroke / Outline Section */}
@@ -582,7 +587,12 @@ export default function StyleInspector({
               return (
                 <div
                   key={tpl.id}
-                  onClick={() => onApplyTemplate({ ...templateToStyle(tpl), templateId: tpl.id })}
+                  onClick={() => onApplyTemplate({
+                    ...templateToStyle(tpl),
+                    // Leaving a roto template also leaves roto, unless it was switched on by hand.
+                    ...(!tpl.rotoMode && TEMPLATE_PRESETS.find((t) => t.id === styleConfig.templateId)?.rotoMode ? { rotoMode: 'off' } : {}),
+                    templateId: tpl.id,
+                  })}
                   className={`p-2.5 bg-slate-800/70 hover:bg-slate-800 border rounded-xl transition-all cursor-pointer group ${
                     isSelectedTpl
                       ? 'border-emerald-500 ring-1 ring-emerald-500/40 shadow-md'
@@ -650,7 +660,7 @@ export default function StyleInspector({
                   ✨ Auto-Highlight Viral Keywords
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Scans all lines and tags high-impact emphasis words for neon kinetic highlight.
+                  Marks the longest word of every line. The AI already picked punch words when the captions were made; this replaces them.
                 </p>
                 <button
                   onClick={() => {
@@ -717,7 +727,8 @@ export default function StyleInspector({
  * so karaoke boxes and highlight colours are visible before you apply it.
  */
 function TemplateThumbnail({ tpl }) {
-  const words = ['MAKE', 'IT', 'VIRAL'];
+  const words = /Tamil|Thambi|Mukta/.test(tpl.fontFamily) ? ['வேற', 'லெவல்', 'வீடியோ'] : ['Intha', 'reel', 'semma'];
+  const punch = tpl.karaoke ? 1 : 2;
   const hasCard = tpl.borderStyle === 3 && tpl.backgroundColor && tpl.backgroundColor !== 'transparent';
 
   return (
@@ -742,14 +753,14 @@ function TemplateThumbnail({ tpl }) {
           filter: buildShadowFilter({ ...tpl, shadowBlur: (tpl.shadowBlur ?? 14) * 0.45, shadowDistance: (tpl.shadowDistance ?? 4) * 0.45 }),
         }}
       >
-        <div className="flex flex-wrap justify-center items-center gap-x-1 gap-y-0.5">
+        <div className="flex flex-wrap justify-center items-baseline gap-x-1 gap-y-0.5">
           {words.map((w, i) => (
             <span
               key={w}
               style={{
-                ...buildWordStyle(tpl, { isActive: i === 1 }),
+                ...buildWordStyle(tpl, { isActive: i === punch, isKeyword: i === punch }),
                 WebkitTextStroke:
-                  (tpl.strokeWidth ?? 0) > 0 && !(i === 1 && tpl.highlightMode === 'box')
+                  (tpl.strokeWidth ?? 0) > 0 && !(i === punch && tpl.highlightMode === 'box')
                     ? `${Math.max(0.5, (tpl.strokeWidth ?? 0) * 0.45)}px ${tpl.strokeColor || '#000000'}`
                     : '0',
               }}
@@ -927,6 +938,83 @@ const CHIP_ACTIVE = {
  * files), each drawn in its own face; the weight row only offers weights the
  * family really ships, so the export always finds the identical file.
  */
+const ACCENTS = [
+  { label: 'Same font', accentFontFamily: null, accentItalic: null, accentFontWeight: null, accentScale: 1 },
+  { label: 'Instrument', accentFontFamily: 'Instrument Serif', accentItalic: true, accentFontWeight: 400, accentScale: 1.35 },
+  { label: 'Playfair', accentFontFamily: 'Playfair Display', accentItalic: true, accentFontWeight: 700, accentScale: 1.25 },
+  { label: 'DM Serif', accentFontFamily: 'DM Serif Display', accentItalic: true, accentFontWeight: 400, accentScale: 1.2 },
+  { label: 'Caveat', accentFontFamily: 'Caveat', accentItalic: false, accentFontWeight: 700, accentScale: 1.55 },
+  { label: 'Marker', accentFontFamily: 'Permanent Marker', accentItalic: false, accentFontWeight: 400, accentScale: 1.1 },
+];
+
+/** Font pairing and word-by-word reveal. */
+function PunchWord({ styleConfig, updateMany }) {
+  const current = accentFont(styleConfig)?.family || null;
+  return (
+    <div className="space-y-2">
+      <span className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Punch word font</span>
+      <div className="grid grid-cols-3 gap-1.5">
+        {ACCENTS.map(({ label, ...accent }) => (
+          <button
+            key={label}
+            onClick={() => updateMany(accent)}
+            className={`py-1.5 rounded-lg border text-sm truncate cursor-pointer ${
+              current === accent.accentFontFamily ? 'bg-emerald-500/15 border-emerald-500 text-emerald-100' : 'bg-slate-800/70 border-slate-700/60 text-slate-200 hover:border-emerald-500/60'
+            }`}
+            style={accent.accentFontFamily ? { fontFamily: `"${accent.accentFontFamily}"`, fontStyle: accent.accentItalic ? 'italic' : 'normal', fontWeight: accent.accentFontWeight } : undefined}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+        <input type="checkbox" className="accent-emerald-400" checked={!!styleConfig.wordReveal} onChange={(e) => updateMany({ wordReveal: e.target.checked })} />
+        Show each word as it is spoken
+      </label>
+    </div>
+  );
+}
+
+/** Text behind the person. */
+function RotoPanel({ styleConfig, updateMany }) {
+  const mode = styleConfig.rotoMode || 'off';
+  const sliders = [
+    ['Height on screen', 'rotoYPercent', 5, 80, 1, styleConfig.rotoYPercent ?? 30, '%'],
+    ['Size', 'rotoScale', 0.8, 3, 0.1, styleConfig.rotoScale ?? 1.5, '×'],
+    ['Words per line', 'rotoWordsPerLine', 1, 6, 1, styleConfig.rotoWordsPerLine ?? 2, ''],
+  ];
+  return (
+    <div className="space-y-4 text-xs text-slate-300">
+      <p className="leading-relaxed">Puts captions behind the person, so the head and shoulders cover part of the text. No masking needed.</p>
+      <div className="space-y-1.5">
+        {[['off', 'Off'], ['picked', 'Only lines I pick', 'Press "Behind" on a caption line'], ['all', 'All lines']].map(([id, label, hint]) => (
+          <button
+            key={id}
+            aria-pressed={mode === id}
+            onClick={() => updateMany({ rotoMode: id })}
+            className={`w-full text-left px-3 py-2 rounded-lg border font-semibold cursor-pointer ${mode === id ? 'bg-emerald-500/15 border-emerald-500 text-emerald-100' : 'bg-slate-800 border-slate-700/60 hover:border-slate-500'}`}
+          >
+            {label}
+            {hint && <span className="block font-normal text-[11px] text-slate-400">{hint}</span>}
+          </button>
+        ))}
+      </div>
+      {mode !== 'off' && sliders.map(([label, key, min, max, step, value, unit]) => (
+        <label key={key} className="block">
+          <span className="flex justify-between"><span>{label}</span><span className="font-mono text-emerald-400">{value}{unit}</span></span>
+          <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => updateMany({ [key]: Number(e.target.value) })}
+            className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-400" />
+        </label>
+      ))}
+      {mode !== 'off' && (
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Works best with one person, waist up, and two or three large words around head height. Drag the text on the video to place it.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function FontPicker({ styleConfig, onUpdateStyle, updateMany }) {
   const current = fontInfo(styleConfig.fontFamily);
   const [category, setCategory] = useState(current?.category || FONT_CATEGORIES[0]?.id);
