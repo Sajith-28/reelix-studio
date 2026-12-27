@@ -19,7 +19,7 @@ import RoughCutPanel from './components/RoughCutPanel';
 import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
 import FilmScene from './components/FilmScene';
-import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
+import { cleanWord, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
 import './App.css';
@@ -593,6 +593,14 @@ export default function App() {
     pushHistory(updatedCaptions);
   };
 
+  // One word of a caption: its own place, size, angle and font, or another text
+  const handleWord = (id, index, change) => {
+    if (!project) return;
+    const updated = project.captions.map((c) => (c.id !== id ? c : change.text !== undefined ? withWord(c, index, change.text) : withLook(c, index, change.look)));
+    setProject({ ...project, captions: updated });
+    pushHistory(updated);
+  };
+
   // Update Caption Timestamps directly
   const handleUpdateCaptionTiming = (id, field, value) => {
     if (!project) return;
@@ -1100,6 +1108,7 @@ export default function App() {
           onTrimStart={handleTrimStart}
           onTrimEnd={handleTrimEnd}
           onOpenShortcuts={() => setShowShortcutsModal(true)}
+          onWord={handleWord}
           onUpdateStyle={(key, val) => setStyleConfig((prev) => ({ ...prev, [key]: val }))}
           onUpdateStyleBatch={(updates) => setStyleConfig((prev) => ({ ...prev, ...updates }))}
         />

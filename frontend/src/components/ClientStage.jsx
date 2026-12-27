@@ -447,7 +447,8 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
 
       {outline && <div className="absolute border border-sky-300/80 rounded-sm pointer-events-none" style={box(outline)} />}
 
-      {pose && !isPlaying && (
+      {pose && !isPlaying && root.current && createPortal(
+        <div className="fixed z-[35] pointer-events-none" style={(({ left, top }) => ({ left, top, width, height }))(root.current.getBoundingClientRect())}>
         <div data-selected={chosen.id} className="absolute border-[1.5px] border-sky-400 pointer-events-none" style={box(pose)}>
           {pose.kind === 'free' && [[0, 0], [1, 0], [0, 1], [1, 1]].map(([cx, cy]) => (
             <Handle key={`${cx}${cy}`} name={`corner-${cx}${cy}`} label="Resize" style={{ left: `${cx * 100}%`, top: `${cy * 100}%`, cursor: (cx === cy) === (Math.abs(((pose.rot % 180) + 180) % 180 - 90) > 45) ? 'nwse-resize' : 'nesw-resize' }}
@@ -467,7 +468,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
             </Handle>
           )}
         </div>
-      )}
+        </div>, document.body)}
 
       {moving && (
         <div className="absolute px-2 py-1 rounded-md bg-slate-950/90 text-white text-xs font-semibold tabular-nums whitespace-pre pointer-events-none"
@@ -475,7 +476,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
       )}
 
       {pose && !isPlaying && !moving && (
-        <Tools width={width} height={height} pose={pose} k={k} beside={editing === 'font' ? root : null}>
+        <Tools root={root} pose={pose} k={k} beside={editing === 'font' && window.innerWidth > 900}>
           {editing === 'text' && canType(chosen.e) && (
             <div className="p-2 w-56 space-y-1.5">
               {(part !== undefined && part !== 'hands' ? [part] : linesOf(chosen.e)).map((key, i) => (
@@ -541,31 +542,31 @@ function Handle({ name, label, style, onPointerDown, children }) {
 }
 
 /** The small bar beside the selection: under it when there is room, else above, always inside the picture. */
-function Tools({ width, height, pose, k, beside, children }) {
+function Tools({ root, pose, k, beside, children }) {
   const el = useRef(null);
   const [size, setSize] = useState([200, 40]);
   useEffect(() => {
     const { offsetWidth: w, offsetHeight: h } = el.current;
     setSize((s) => (s[0] === w && s[1] === h ? s : [w, h]));
   });
+  // Measured on the screen, not in the picture: a narrow video must not cut the buttons off
+  const r = root.current.getBoundingClientRect();
+  const [W, H] = [window.innerWidth, window.innerHeight];
   const [, ry] = reach(pose);
   const turnBelow = pose.kind === 'free' && pose.y - pose.h / 2 < 40 / k;
-  const under = (pose.y + ry) * k + (turnBelow ? 44 : 14);
-  const over = (pose.y - ry) * k - size[1] - (turnBelow ? 14 : 44);
-  const top = under + size[1] < height - 4 ? under : over > 4 ? over : height - size[1] - 6;
-  if (beside?.current) { // a long list goes next to the video, so the title stays in view while fonts are tried
-    const r = beside.current.getBoundingClientRect();
-    const right = window.innerWidth - r.right > r.left ? r.right + 12 : r.left - size[0] - 12;
-    return createPortal(
-      <div ref={el} data-tools className="fixed z-50 rounded-lg bg-slate-900 border border-slate-600 shadow-xl" style={{ left: clamp(right, 8, window.innerWidth - size[0] - 8), top: clamp(r.top + pose.y * k - size[1] / 2, 8, window.innerHeight - size[1] - 8) }}>
-        {children}
-      </div>, document.body);
+  const under = r.top + (pose.y + ry) * k + (turnBelow ? 44 : 14);
+  const over = r.top + (pose.y - ry) * k - size[1] - (turnBelow ? 14 : 44);
+  let left = r.left + pose.x * k - size[0] / 2;
+  let top = under + size[1] < r.bottom + 60 ? under : over > 60 ? over : r.bottom - size[1] - 6;
+  if (beside) { // a long list goes next to the video, so the title stays in view while fonts are tried
+    left = W - r.right > r.left ? r.right + 12 : r.left - size[0] - 12;
+    top = r.top + pose.y * k - size[1] / 2;
   }
-  return (
-    <div ref={el} data-tools className="absolute rounded-lg bg-slate-900 border border-slate-600 shadow-xl" style={{ cursor: 'default', left: clamp(pose.x * k - size[0] / 2, 4, Math.max(4, width - size[0] - 4)), top }}>
+  return createPortal(
+    <div ref={el} data-tools className="fixed z-[45] panel-3d rounded-xl" style={{ cursor: 'default', left: clamp(left, 6, Math.max(6, W - size[0] - 6)), top: clamp(top, 6, Math.max(6, H - size[1] - 6)) }}
+      onPointerDown={(ev) => ev.stopPropagation()}>
       {children}
-    </div>
-  );
+    </div>, document.body);
 }
 
 function Tool({ label, path, on, onClick }) {

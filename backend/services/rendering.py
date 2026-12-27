@@ -7,6 +7,7 @@ Two engines share one style contract with the browser preview:
     ASS renderer cannot express.
 """
 
+import math
 import os
 import re
 import subprocess
@@ -155,6 +156,25 @@ def transform_text(text: str, mode: str) -> str:
     return t.upper()
 
 
+def word_look(word):
+    """
+    {dx, dy, size, rot, font} of a word the editor moved or restyled on its own, or None when it stands where the line puts it.
+    dx and dy are shares of the video's width and height, away from its place in the line. Mirrors lookOf() in captionText.js.
+    """
+    q = word.get("look") if isinstance(word, dict) else None
+    if not isinstance(q, dict):
+        return None
+
+    def num(key, usual, lo, hi):
+        try:
+            return max(lo, min(hi, float(q[key])))
+        except (KeyError, TypeError, ValueError):
+            return usual
+    out = {"dx": num("dx", 0.0, -1.5, 1.5), "dy": num("dy", 0.0, -1.5, 1.5), "size": num("size", 1.0, 0.2, 5.0), "rot": num("rot", 0.0, -360.0, 360.0),
+           "font": q.get("font") if isinstance(q.get("font"), str) else None}
+    return out if out["font"] or (out["dx"], out["dy"], out["size"], out["rot"]) != (0.0, 0.0, 1.0, 0.0) else None
+
+
 def caption_words(caption: dict, style: dict) -> list:
     """
     Returns the caption's words as [{text, start, end}], preferring Whisper word
@@ -172,7 +192,8 @@ def caption_words(caption: dict, style: dict) -> list:
             else:
                 text, start, end = str(w).strip(), None, None
             if text:
-                out.append({"text": transform_text(text, transform), "start": start, "end": end})
+                out.append({"text": transform_text(text, transform), "start": start, "end": end,
+                            **({"look": look} if (look := word_look(w)) else {})})
 
     if not out:
         source = (caption.get("translated_text") or caption.get("source_text") or "").strip()
@@ -975,7 +996,56 @@ def _render_captions(
             x += w + gap
         return out, total
 
-    def rounded_box(cx, cy, dx, w, h, r, color, first):
+    HIDDEN = "\\alpha&HFF&"  # keeps its place in the line, so the other words stay where they are
+
+    def own_word(when, word, cx, cy, own_face, size, own_spacing, colour, first, active=False, boxed=False, under=False):
+        """
+        A word with a look of its own, drawn apart from its line. (cx, cy) is the middle of its CSS box in the line; like the
+        browser's transform it grows and turns around that middle and is then moved.
+        """
+        q = word["look"]
+        flip = -1 if style_config.get("flipH") else 1
+        f = own_face
+        if q["font"] and (q["font"] in TAMIL_FONTS or not re.search(r"[\u0B80-\u0BFF]", word["text"])):
+            f = resolve_face(q["font"], style_config.get("fontWeight"), False)
+        size, own_spacing, turn = size * q["size"], own_spacing * q["size"], math.radians(q["rot"] * flip)
+        x, y = cx + q["dx"] * vid_w * flip, cy + q["dy"] * vid_h
+        pil = ImageFont.truetype(f["path"], 200)
+        asc, desc = (m * size / 200 for m in pil.getmetrics())
+        pct = active_pct if active else 100
+        # from the middle of the CSS box to the middle of LibASS's win-metric box, turned along with the word
+        nudge = ((asc - desc) / 2 - (f["win_asc"] - f["win_desc"]) * size / f["upem"] / 2) * pct / 100
+        px, py = x - math.sin(turn) * nudge, y + math.cos(turn) * nudge
+        middle, ms = vid_h * y_pct / 100.0, int(round(plan["seconds"] * 1000))
+        look = (f"\\fn{f['ass_family']}\\fs{max(8.0, size * f['size_ratio']):.1f}\\b{1 if f['bold'] else 0}\\i{1 if f['italic'] else 0}\\fsp{own_spacing:.1f}"
+                f"\\frz{-math.degrees(turn):.2f}" + ("\\fry180" if flip < 0 else "") + (f"\\fax{ITALIC_SHEAR}" if f["synth_italic"] else ""))
+
+        def put(layer, style_name, dy=0, extra=""):
+            if first and plan["animates"]:
+                k, rise = plan["scale_from"], slide_start_y - pos_y if plan["slide"] else 0
+                move = f"\\move({pos_x + (px - pos_x) * k:.1f},{middle + (py - middle) * k + rise + dy:.1f},{px:.1f},{py + dy:.1f},0,{ms})" + (f"\\fad({ms},0)" if plan["fade"] else "")
+            else:
+                move = f"\\pos({px:.1f},{py + dy:.1f})"
+            scaled = scale_ramp_tags(plan, pct, first) if pct != 100 or (first and plan["pops"]) else ""
+            ass_lines.append(f"Dialogue: {layer},{when},{style_name},,0,0,0,,{{\\an5\\q2{move}{look}{scaled}{extra}}}{word['text']}")
+
+        edge = f"\\bord{ass_stroke * q['size']:.1f}"
+        if is_soft:
+            for k, sp in enumerate(soft_passes):
+                put(20 + k, "ShadowSoft", sp["dy"], f"{edge}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&")
+        elif is_glow:
+            put(20, "GlowOuter", 0, f"\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&")
+            put(21, "GlowInner", 0, f"\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&")
+        if boxed:
+            wide = (measure.textlength(word["text"], font=pil) * size / 200 + own_spacing * len(word["text"]) + 0.26 * size) * pct / 100
+            ass_lines.append(f"Dialogue: 22,{when},HiBox,,0,0,0,," + rounded_box(
+                pos_x, y, x - pos_x, wide, (line_height + 0.04) * size * pct / 100, float(style_config.get("bgRadius", 8) or 0) * scale * q["size"],
+                box_color, first, f"\\frz{-math.degrees(turn):.2f}"))
+            put(23, "HiBox")
+        else:
+            put(23, "Default", 0, f"{edge}\\c{colour}" + ("\\u1" if under else ""))
+
+    def rounded_box(cx, cy, dx, w, h, r, color, first, turned=""):
         """Vector rounded rectangle centred at (cx + dx, cy), playing the caption's entry animation."""
         r = max(0.0, min(r, h / 2, w / 2))
         k = r * 0.4477
@@ -983,7 +1053,7 @@ def _render_captions(
                 f"l {w:.1f} {h - r:.1f} b {w:.1f} {h - k:.1f} {w - k:.1f} {h:.1f} {w - r:.1f} {h:.1f} "
                 f"l {r:.1f} {h:.1f} b {k:.1f} {h:.1f} 0 {h - k:.1f} 0 {h - r:.1f} "
                 f"l 0 {r:.1f} b 0 {k:.1f} {k:.1f} 0 {r:.1f} 0")
-        tag = f"\\an5\\bord0\\shad0\\1c{color}"
+        tag = f"\\an5\\bord0\\shad0\\1c{color}{turned}"
         ms = int(round(plan["seconds"] * 1000))
         if first and plan["animates"]:
             rise = slide_start_y - pos_y if plan["slide"] else 0
@@ -1020,7 +1090,7 @@ def _render_captions(
             widths = [measure.textlength(w["text"], font=pil) * size / 200 + own_spacing * len(w["text"]) for w in line]
             asc, desc = (m * size / 200 for m in pil.getmetrics())
             shapes.append({
-                "line": line, "start": start, "lower": lower, "face": f, "size": size, "high": line_height * size,
+                "widths": widths, "step": gap * size, "line": line, "start": start, "lower": lower, "face": f, "size": size, "high": line_height * size,
                 "wide": sum(widths) + gap * size * (len(line) - 1), "spacing": own_spacing,
                 "gap": gap * size - measure.textlength(" ", font=pil) * size / 200,
                 # from the middle of the CSS row to the middle of LibASS's win-metric box, both on the same baseline
@@ -1040,37 +1110,49 @@ def _render_captions(
                 top -= pull
             side = {"left": -1, "right": 1}.get(align, 0) * flip
             x = int(round(pos_x + side * (block_w - s["wide"]) / 2))
-            y = top + s["high"] / 2 + s["nudge"]
+            row_y = top + s["high"] / 2
+            y = row_y + s["nudge"]
             top += s["high"]
             f, colour = s["face"], highlight_color if s["lower"] else text_color
             look = (f"\\fn{f['ass_family']}\\fs{max(12, int(round(s['size'] * f['size_ratio'])))}\\b{1 if f['bold'] else 0}"
                     f"\\i{1 if f['italic'] else 0}\\fsp{s['spacing']:.1f}")
             turn = ("\\fry180" if flip < 0 else "") + (f"\\fax{ITALIC_SHEAR}" if f["synth_italic"] else "")
             spoken = [style_config.get("karaoke", True) and s["start"] + j == seg["active"] for j in range(len(s["line"]))]
+            left = -s["wide"] / 2
+            for word, w, on in zip(s["line"], s["widths"], spoken):
+                if word.get("look"):
+                    own_word(when, word, x + flip * (left + w / 2), row_y, f, s["size"], s["spacing"], highlight_color if on else colour, first, on)
+                left += w + s["step"]
+            if all(w.get("look") for w in s["line"]):
+                continue
+            spoken = [on and not w.get("look") for on, w in zip(spoken, s["line"])]
             if any(spoken) and active_pct != 100:  # a popped word makes the line taller: hold the baseline
                 y -= (f["win_asc"] - f["win_desc"]) * s["size"] / f["upem"] / 2 * (active_pct / 100 - 1)
 
-            def text(coloured):
+            def text(coloured, seen="00"):
                 out = []
                 for word, on in zip(s["line"], spoken):
+                    if word.get("look"):
+                        out.append(f"{{{HIDDEN}}}{word['text']}{{\\alpha&H{seen}&}}")
+                        continue
                     grow = [scale_ramp_tags(plan, p, first) for p in (active_pct, 100)] if on and active_pct != 100 else ["", ""]
                     tint = [f"\\c{highlight_color}", f"\\c{colour}"] if on and coloured else ["", ""]
                     a, b = (g + t for g, t in zip(grow, tint))
                     out.append(f"{{{a}}}{word['text']}{{{b}}}" if a or b else word["text"])
                 return f"{{\\fsp{s['gap']:.1f}}} {{\\fsp{s['spacing']:.1f}}}".join(out)
 
-            def put(layer, style_name, dy=0, extra="", coloured=False):
+            def put(layer, style_name, dy=0, extra="", coloured=False, seen="00"):
                 at_y = int(round(y + dy))
                 tags = entry_motion_tags(plan, x, at_y, at_y + slide_start_y - pos_y, turn, first)
-                ass_lines.append(f"Dialogue: {layer},{when},{style_name},,0,0,0,,{{{tags}{look}{extra}}}{text(coloured)}")
+                ass_lines.append(f"Dialogue: {layer},{when},{style_name},,0,0,0,,{{{tags}{look}{extra}}}{text(coloured, seen)}")
 
             base = 1 + 3 * i  # the lower line, shadow and all, lies over the one above
             if is_soft:
                 for k, sp in enumerate(soft_passes):
-                    put(base + k, "ShadowSoft", sp["dy"], f"\\blur{sp['blur']}\\alpha&H{sp['alpha']}&")
+                    put(base + k, "ShadowSoft", sp["dy"], f"\\blur{sp['blur']}\\alpha&H{sp['alpha']}&", seen=sp["alpha"])
             elif is_glow:
-                put(base, "GlowOuter", 0, f"\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&")
-                put(base + 1, "GlowInner", 0, f"\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&")
+                put(base, "GlowOuter", 0, f"\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&", seen=outer_alpha_hex)
+                put(base + 1, "GlowInner", 0, f"\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&", seen=inner_alpha_hex)
             put(base + 2, "Default", 0, f"\\c{colour}", True)
 
     for c in captions:
@@ -1102,6 +1184,13 @@ def _render_captions(
                 for wi, word in enumerate(line):
                     text = word["text"]
                     active = style_config.get("karaoke", True) and li * per_line + wi == seg["active"]
+                    if word.get("look"):  # stays in the line unseen and at rest; drawn below by own_word()
+                        strong = active or is_keyword(text, keywords)
+                        marks[-1].append((False, strong))
+                        on, off = (accent_on, accent_off) if strong else ("", "")
+                        parts.append(f"{{{on}{HIDDEN}}}{text}{{{off}\\alpha&H00&}}")
+                        glow_parts.append(f"{{{on}{HIDDEN}}}{text}{{{off}\\alpha&H@@&}}")
+                        continue
                     marks[-1].append((active, active or is_keyword(text, keywords)))
                     if marks[-1][-1][1]:
                         open_tag, close_tag = emphasis_tags(active, seg_idx == 0, fonts)
@@ -1148,19 +1237,30 @@ def _render_captions(
                 def at(dy=0):
                     return entry_motion_tags(plan, line_x, line_y + dy, slide_start_y - pos_y + line_y + dy, flip_tag, first) + fs_tag
 
+                line_words = words[li * per_line:(li + 1) * per_line]
+                for wi, (word, (left, width), (_, strong)) in enumerate(zip(line_words, offsets, marks[li])):
+                    if word.get("look"):
+                        paired = strong and accent_face is not None
+                        own_word(f"{t_start},{t_end}", word, line_x + (-1 if style_config.get("flipH") else 1) * (left + width / 2), vid_h * y_pct / 100.0 + step,
+                                 accent_face if paired else face, em_px * shrink * (accent_scale if paired else 1.0), spacing * shrink,
+                                 highlight_color if strong and highlight_mode not in ("none", "box") else text_color, first,
+                                 style_config.get("karaoke", True) and li * per_line + wi == seg["active"], strong and highlight_mode == "box", strong and highlight_mode == "underline")
+                if all(w.get("look") for w in line_words):
+                    continue
+
                 def event(layer, style_name, tags, text):
                     ass_lines.append(f"Dialogue: {layer},{t_start},{t_end},{style_name},,0,0,0,,{tags}{text}")
 
                 if is_soft:
                     # Blurred copies underneath, offset straight down like drop-shadow(0 dist blur).
                     for layer, sp in enumerate(soft_passes):
-                        event(layer, "ShadowSoft", f"{{{at(sp['dy'])}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&}}", glow_lines[li])
+                        event(layer, "ShadowSoft", f"{{{at(sp['dy'])}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&}}", glow_lines[li].replace("@@", sp["alpha"]))
                 elif is_glow:
-                    event(0, "GlowOuter", f"{{{at()}\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&}}", glow_lines[li])
-                    event(1, "GlowInner", f"{{{at()}\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&}}", glow_lines[li])
+                    event(0, "GlowOuter", f"{{{at()}\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&}}", glow_lines[li].replace("@@", outer_alpha_hex))
+                    event(1, "GlowInner", f"{{{at()}\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&}}", glow_lines[li].replace("@@", inner_alpha_hex))
                 if highlight_mode == "box":
-                    for (left, width), (active, emphasised) in zip(offsets, marks[li]):
-                        if emphasised:
+                    for word, (left, width), (active, emphasised) in zip(line_words, offsets, marks[li]):
+                        if emphasised and not word.get("look"):
                             event(2, "HiBox", "", highlight_box(line_x, base_y, left, width, shrink, active_pct / 100 if active else 1.0, first))
                 event(3, "Default", f"{{{at()}}}", body)
 

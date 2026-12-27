@@ -4,7 +4,7 @@
  */
 
 import { useRef, useEffect, useMemo, useState } from 'react';
-import {
+import { TAMIL_FONTS,
   buildShadowFilter,
   buildWordStyle,
   applyTextTransform,
@@ -14,6 +14,8 @@ import {
   nearestFontWeight,
   tamilSafeStyle,
 } from '../lib/captionStyle';
+import { lookOf } from '../lib/captionText';
+import CaptionTools from './CaptionTools';
 import NegativeTextCanvas from './NegativeTextCanvas';
 import RotoCanvas from './RotoCanvas';
 import { heroStyle, toRotoUpdates } from '../lib/roto';
@@ -69,6 +71,7 @@ export default function VideoPreview({
   onTrimEnd,
   onOpenShortcuts,
   onUpdateStyle: updateBase,
+  onWord,
   onUpdateStyleBatch: updateBaseBatch,
 }) {
   const videoRef = useRef(null);
@@ -103,6 +106,15 @@ export default function VideoPreview({
   const [isResizing, setIsResizing] = useState(false);
   const [isStretching, setIsStretching] = useState(false);
   const [isSelected, setIsSelected] = useState(false);
+  const [moved, setMoved] = useState(false); // the drag has really begun
+  const [level, setLevel] = useState('word'); // a click takes hold of one word, or of the whole text
+  const [picked, setPicked] = useState(null); // { id, i }: the chosen word and its caption
+  const [liveLook, showLook] = useState(null); // that word's look while it is being dragged
+  const lookRef = useRef(null);
+  const setLiveLook = (look) => { lookRef.current = look; showLook(look); };
+  const [turning, setTurning] = useState(false);
+  const turnRef = useRef(null);
+  const settled = useRef(0); // when the last drag ended: the click that follows it is not a click
   const [showGrid, setShowGrid] = useState(false);
   const [snapGuides, setSnapGuides] = useState({ x: null, y: null });
   const [displaySize, setDisplaySize] = useState({ width: 0, height: 0 });
@@ -113,6 +125,7 @@ export default function VideoPreview({
   const resizeRef = useRef(null);
   const stretchRef = useRef(null);
   const captionRef = useRef(null);
+  const areaRef = useRef(null);
 
   const dismissTip = () => {
     setShowTip(false);
@@ -140,6 +153,9 @@ export default function VideoPreview({
   const isNegative = styleConfig.renderer === 'negative';
   const [negativeFallback, setNegativeFallback] = useState(false);
   const effectiveNegative = isNegative && !negativeFallback;
+  // Blend and negative styles are drawn as one picture, so their words cannot leave the line
+  const canWords = !isNegative && (styleConfig.mixBlendMode || 'normal') === 'normal';
+  const word = canWords && level === 'word' && picked && picked.id === currentCaption?.id ? picked.i : null;
 
   useEffect(() => {
     setNegativeFallback(false);
@@ -218,8 +234,13 @@ export default function VideoPreview({
 
   // Drag position handlers
   const handleMouseDownDrag = (e) => {
+    if (e.button) return;
     e.stopPropagation();
     if (!containerRef.current) return;
+    if (isPlaying) onTogglePlay(); // the text under the pointer must not run away
+    setMoved(false);
+    const i = canWords && level === 'word' ? wordAt(e.clientX, e.clientY) : null;
+    if (i !== null) setPicked({ id: currentCaption.id, i });
     const rect = containerRef.current.getBoundingClientRect();
     setIsDragging(true);
     setIsSelected(true);
@@ -230,7 +251,40 @@ export default function VideoPreview({
       containerHeight: rect.height,
       initialX: xPercent,
       initialY: yPercent,
+      ...(i === null ? {} : { word: i, look: lookFor(i), middle: middleOf(i, rect) }),
     };
+  };
+
+  // ── single words ──
+  const spanOf = (i) => captionRef.current?.querySelector(`[data-word="${i}"]`);
+  /** The word under the pointer, else the closest one: letters are thin, and rows overlap. */
+  const wordAt = (x, y) => {
+    const list = [...(captionRef.current?.querySelectorAll('[data-word]') || [])].map((el) => {
+      const b = el.getBoundingClientRect();
+      const out = Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom));
+      return { i: Number(el.dataset.word), d: out * 10 + Math.hypot((x - b.left - b.width / 2) / Math.max(1, b.width), (y - b.top - b.height / 2) / Math.max(1, b.height)) };
+    });
+    return list.length ? list.sort((a, b) => a.d - b.d)[0].i : null;
+  };
+  const lookFor = (i) => ({ dx: 0, dy: 0, size: 1, rot: 0, font: null, ...lookOf(currentCaption?.words?.[i]) });
+  const middleOf = (i, rect) => {
+    const b = spanOf(i)?.getBoundingClientRect();
+    return b ? [(b.left + b.width / 2 - rect.left) / rect.width, (b.top + b.height / 2 - rect.top) / rect.height] : [0.5, 0.5];
+  };
+  const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { font: q.font } : {}) });
+  const giveLook = (change) => { if (word !== null) onWord?.(currentCaption.id, word, { look: tidyLook({ ...lookFor(word), ...change }) }); };
+  const centerWord = () => {
+    const rect = containerRef.current.getBoundingClientRect();
+    giveLook({ dx: lookFor(word).dx + (0.5 - middleOf(word, rect)[0]) * (styleConfig.flipH ? -1 : 1) });
+  };
+  const handleTurn = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const b = spanOf(word)?.getBoundingClientRect();
+    if (!b) return;
+    const [cx, cy] = [b.left + b.width / 2, b.top + b.height / 2];
+    turnRef.current = { cx, cy, from: Math.atan2(e.clientY - cy, e.clientX - cx), look: lookFor(word) };
+    setTurning(true);
   };
 
   // Resize corner handle handler. The text scales with the distance between the
@@ -239,7 +293,7 @@ export default function VideoPreview({
   const handleMouseDownResize = (e) => {
     e.stopPropagation();
     e.preventDefault();
-    const box = captionRef.current?.getBoundingClientRect();
+    const box = (word === null ? captionRef.current : spanOf(word))?.getBoundingClientRect();
     const cx = box ? box.left + box.width / 2 : e.clientX;
     const cy = box ? box.top + box.height / 2 : e.clientY - 40;
     setIsResizing(true);
@@ -249,6 +303,7 @@ export default function VideoPreview({
       cy,
       startDist: Math.max(8, Math.hypot(e.clientX - cx, e.clientY - cy)),
       initialSize: styleConfig.fontSize || 28,
+      ...(word === null ? {} : { word, look: lookFor(word) }),
     };
   };
 
@@ -283,9 +338,26 @@ export default function VideoPreview({
   // Window mouse move listener for smooth drag, resize & side-stretching
   useEffect(() => {
     const handleMouseMove = (e) => {
-      if (isDragging && dragRef.current) {
+      if (dragRef.current) {
         const deltaX = e.clientX - dragRef.current.startX;
         const deltaY = e.clientY - dragRef.current.startY;
+        if (!dragRef.current.on && Math.hypot(deltaX, deltaY) < 4) return; // a click with a slightly shaky hand moves nothing
+        dragRef.current.on = true;
+        setMoved(true);
+        if (dragRef.current.word !== undefined) {
+          const { look, middle, containerWidth, containerHeight } = dragRef.current;
+          const [w, h] = [deltaX / containerWidth, deltaY / containerHeight];
+          let [mx, my] = [Math.max(0, Math.min(1, middle[0] + w)), Math.max(0, Math.min(1, middle[1] + h))]; // never out of reach
+          const [homeX, homeY] = [middle[0] - look.dx * (styleConfig.flipH ? -1 : 1), middle[1] - look.dy];
+          let guide = null;
+          if (!e.shiftKey) {
+            if (Math.abs(mx - 0.5) < 0.018) { mx = 0.5; guide = 50; }
+            if (Math.hypot(mx - homeX, my - homeY) < 0.018) { mx = homeX; my = homeY; guide = null; } // back in its line
+          }
+          setSnapGuides({ x: guide, y: null });
+          setLiveLook(tidyLook({ ...look, dx: (mx - homeX) * (styleConfig.flipH ? -1 : 1), dy: my - homeY }));
+          return;
+        }
         const deltaXPct = (deltaX / dragRef.current.containerWidth) * 100;
         const deltaYPct = (deltaY / dragRef.current.containerHeight) * 100;
         const rawX = Math.max(5, Math.min(95, dragRef.current.initialX + deltaXPct));
@@ -309,14 +381,25 @@ export default function VideoPreview({
           onUpdateStyle('xPercent', newX);
           onUpdateStyle('yPercent', newY);
         }
-      } else if (isResizing && resizeRef.current) {
+      } else if (resizeRef.current) {
         const { cx, cy, startDist, initialSize } = resizeRef.current;
         const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+        if (resizeRef.current.word !== undefined) {
+          const size = Math.max(0.2, Math.min(5, resizeRef.current.look.size * (dist / startDist)));
+          setLiveLook(tidyLook({ ...resizeRef.current.look, size: Math.abs(size - 1) < 0.03 ? 1 : size }));
+          return;
+        }
         const newSize = clampSize(initialSize * (dist / startDist));
         if (newSize !== (styleConfig.fontSize || 28) && onUpdateStyle) {
           onUpdateStyle('fontSize', newSize);
         }
-      } else if (isStretching && stretchRef.current) {
+      } else if (turnRef.current) {
+        const { cx, cy, from, look } = turnRef.current;
+        const rot = look.rot + ((Math.atan2(e.clientY - cy, e.clientX - cx) - from) * 180) / Math.PI;
+        const step = e.shiftKey ? 15 : 45;
+        const round = Math.round(rot / step) * step;
+        setLiveLook(tidyLook({ ...look, rot: e.shiftKey || Math.abs(rot - round) < 4 ? round : rot }));
+      } else if (stretchRef.current) {
         const { side, startX, initialWords } = stretchRef.current;
         const deltaX = e.clientX - startX;
         if (Math.abs(deltaX) > 4) {
@@ -333,35 +416,55 @@ export default function VideoPreview({
       }
     };
 
+    // The refs are set the moment the pointer goes down, so even the quickest click is seen to end
     const handleMouseUp = () => {
-      if (isDragging) {
-        setIsDragging(false);
-        setSnapGuides({ x: null, y: null });
-      }
-      if (isResizing) setIsResizing(false);
-      if (isStretching) {
-        // Quick click on side arrow without significant drag triggers text alignment toggle
-        if (stretchRef.current && !stretchRef.current.hasMoved) {
-          const side = stretchRef.current.side;
-          if (side === 'left') {
-            onUpdateStyle?.('textAlign', 'left');
-          } else if (side === 'right') {
-            onUpdateStyle?.('textAlign', 'right');
-          }
-        }
-        setIsStretching(false);
-      }
+      if (!dragRef.current && !resizeRef.current && !stretchRef.current && !turnRef.current) return;
+      settled.current = performance.now();
+      const held = dragRef.current?.word ?? resizeRef.current?.word ?? word;
+      if (lookRef.current && held !== null && currentCaption) onWord?.(currentCaption.id, held, { look: lookRef.current });
+      // Quick click on a side arrow: align to that side; the same arrow again brings the text back to the center
+      const stretch = stretchRef.current;
+      if (stretch && !stretch.hasMoved) onUpdateStyle?.('textAlign', (styleConfig.textAlign || 'center') === stretch.side ? 'center' : stretch.side);
+      dragRef.current = null;
+      resizeRef.current = null;
+      stretchRef.current = null;
+      turnRef.current = null;
+      setLiveLook(null);
+      setSnapGuides({ x: null, y: null });
+      setIsDragging(false);
+      setIsResizing(false);
+      setIsStretching(false);
+      setTurning(false);
     };
 
-    if (isDragging || isResizing || isStretching) {
-      window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
-      return () => {
-        window.removeEventListener('mousemove', handleMouseMove);
-        window.removeEventListener('mouseup', handleMouseUp);
-      };
-    }
-  }, [isDragging, isResizing, isStretching, onUpdateStyle, onUpdateStyleBatch, styleConfig.fontSize, styleConfig.maxWordsPerLine]);
+    window.addEventListener('pointermove', handleMouseMove);
+    window.addEventListener('pointerup', handleMouseUp);
+    window.addEventListener('pointercancel', handleMouseUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMouseMove);
+      window.removeEventListener('pointerup', handleMouseUp);
+      window.removeEventListener('pointercancel', handleMouseUp);
+    };
+  });
+
+  // Esc closes the options; the arrow keys move the chosen text (Shift: further) instead of the playhead
+  const chosenKeys = useRef(null);
+  chosenKeys.current = (e) => {
+    if (!isSelected || isPlaying || !currentCaption || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const step = e.shiftKey ? 5 : 1;
+    const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] || [0, 0];
+    if (e.key === 'Escape') setIsSelected(false);
+    else if ((dx || dy) && word !== null) giveLook({ dx: lookFor(word).dx + (dx / 200) * (styleConfig.flipH ? -1 : 1), dy: lookFor(word).dy + dy / 200 });
+    else if (dx || dy) onUpdateStyleBatch({ xPercent: Math.max(5, Math.min(95, Math.round(xPercent + dx))), yPercent: Math.max(8, Math.min(92, Math.round(yPercent + dy))), position: 'custom' });
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  useEffect(() => {
+    const on = (e) => chosenKeys.current(e);
+    window.addEventListener('keydown', on, true);
+    return () => window.removeEventListener('keydown', on, true);
+  }, []);
 
   // Extract active word list for the current caption.
   // IMPORTANT: When the user edits translated_text in the CaptionsPanel, the
@@ -393,16 +496,15 @@ export default function VideoPreview({
       {/* First-run tip */}
       {showTip && currentCaption && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-lg:hidden w-max max-w-[92%] flex items-center gap-3 bg-slate-900/95 border border-emerald-500/40 text-slate-100 text-xs font-semibold px-4 py-2 rounded-2xl shadow-xl">
-          <span>Click a caption to select it. Drag to move it, pull a corner to resize it.</span>
+          <span>Click the text on the video to change it. Drag to move it.</span>
           <button onClick={dismissTip} className="text-slate-400 hover:text-slate-100 font-bold cursor-pointer" title="Dismiss" aria-label="Dismiss">✕</button>
         </div>
       )}
 
       {/* Video Container Area with True Video Aspect Ratio */}
-      <div className="flex-1 w-full flex items-center justify-center p-3 sm:p-5 relative overflow-hidden min-h-0">
+      <div ref={areaRef} onClick={() => { if (performance.now() - settled.current > 250) setIsSelected(false); }} className="flex-1 w-full flex items-center justify-center p-3 sm:p-5 relative overflow-hidden min-h-0">
         <div
           ref={containerRef}
-          onClick={() => setIsSelected(false)}
           className="relative max-h-full max-w-full flex items-center justify-center rounded-2xl overflow-hidden shadow-2xl border border-slate-800/90 bg-black group transition-all duration-150"
           style={{
             aspectRatio: videoDimensions.aspect || 'auto',
@@ -419,7 +521,7 @@ export default function VideoPreview({
               onTimeUpdate(reportedRef.current);
             }}
             onLoadedMetadata={handleLoadedMetadata}
-            onClick={onTogglePlay}
+            onClick={() => { if (!isSelected && performance.now() - settled.current > 250) onTogglePlay(); }} // with options open, a click beside the text only closes them
             onEnded={() => isPlaying && onTogglePlay()}
             onError={(e) => videoUrl && onVideoError?.(e.currentTarget.error?.code || 0)}
             playsInline
@@ -463,16 +565,12 @@ export default function VideoPreview({
             return (
               <div
                 ref={captionRef}
-                onMouseDown={handleMouseDownDrag}
+                onPointerDown={handleMouseDownDrag}
                 onClick={(e) => {
                   e.stopPropagation();
                   setIsSelected(true);
                 }}
-                className={`absolute transition-shadow duration-100 z-30 group/caption cursor-grab active:cursor-grabbing select-none ${
-                  isSelected || isDragging || isResizing
-                    ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-black/80 shadow-[0_0_20px_rgba(16,185,129,0.4)]'
-                    : 'hover:ring-1 hover:ring-emerald-400/50'
-                }`}
+                className={`absolute z-30 cursor-grab active:cursor-grabbing select-none touch-none ${isSelected ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
                 style={{
                   left: `${xPercent}%`,
                   top: `${yPercent}%`,
@@ -496,194 +594,7 @@ export default function VideoPreview({
                   mixBlendMode: effectiveNegative ? 'normal' : (isNegative ? 'difference' : (styleConfig.mixBlendMode || 'normal')),
                   willChange: 'transform, opacity',
                 }}
-                title="Click and drag to move subtitle anywhere on video!"
               >
-              {/* ── Floating Control Panel (hover / selected) ───────────────── */}
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className={`absolute left-1/2 -translate-x-1/2 flex flex-col gap-1 z-40 transition-opacity pointer-events-auto ${
-                  isSelected || isDragging || isResizing ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                style={{
-                  bottom: '100%',
-                  marginBottom: `${6 / k}px`,
-                  transform: `translateX(-50%) scale(${1 / k})`,
-                  transformOrigin: 'bottom center',
-                }}
-              >
-                {/* ── Row 1: position info | grid | zoom | position presets ── */}
-                <div className="flex items-center gap-1 bg-slate-900/95 border border-slate-700/80 rounded-xl px-2 py-1 shadow-2xl text-[11px] font-sans font-bold whitespace-nowrap">
-                  <span className="text-emerald-400 font-mono text-[10px] pr-1 border-r border-slate-700">
-                    {xPercent}%,{yPercent}% · {styleConfig.fontSize || 28}px
-                  </span>
-
-                  {/* Grid toggle */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setShowGrid((v) => !v); }}
-                    title="Show alignment grid & safe area"
-                    className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer border ${
-                      showGrid ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-transparent'
-                    }`}
-                  >
-                    ⊞
-                  </button>
-
-                  {/* Zoom A- / A+ */}
-                  <div className="flex items-center gap-0.5 border-l border-slate-700 pl-1">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('fontSize', clampSize((styleConfig.fontSize || 28) - 2)); }}
-                      title="Shrink text (Ctrl+Scroll down)"
-                      className="w-6 h-5 bg-slate-800 hover:bg-emerald-500/20 hover:text-emerald-300 text-slate-300 rounded flex items-center justify-center text-[10px] cursor-pointer transition-colors"
-                    >A−</button>
-                    <span className="text-[10px] text-slate-400 font-mono px-0.5">{styleConfig.fontSize || 28}</span>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('fontSize', clampSize((styleConfig.fontSize || 28) + 2)); }}
-                      title="Grow text (Ctrl+Scroll up)"
-                      className="w-6 h-5 bg-slate-800 hover:bg-emerald-500/20 hover:text-emerald-300 text-slate-300 rounded flex items-center justify-center text-[10px] cursor-pointer transition-colors"
-                    >A+</button>
-                  </div>
-
-                  {/* Position presets */}
-                  <div className="flex items-center gap-0.5 border-l border-slate-700 pl-1">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyleBatch?.({ xPercent: 50, yPercent: 15, position: 'top' }); }}
-                      title="Top (15%)"
-                      className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[10px] cursor-pointer"
-                    >⬆</button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyleBatch?.({ xPercent: 50, yPercent: 50, position: 'center' }); }}
-                      title="Center (50%)"
-                      className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[10px] cursor-pointer"
-                    >🎯</button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyleBatch?.({ xPercent: 50, yPercent: 82, position: 'bottom' }); }}
-                      title="Reels Safe Zone (82%)"
-                      className="px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded text-[10px] cursor-pointer"
-                    >⬇</button>
-                  </div>
-                </div>
-
-                {/* ── Row 2: alignment | words/line | line-height ── */}
-                <div className="flex items-center gap-1 bg-slate-950/95 border border-slate-700/60 rounded-xl px-2 py-1 shadow-xl text-[11px] font-sans font-bold whitespace-nowrap">
-
-                  {/* Text Alignment */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="text-[9px] text-slate-500 uppercase tracking-wider mr-0.5">Align</span>
-                    {[['left','←'],['center','⎯'],['right','→']].map(([align, icon]) => (
-                      <button
-                        key={align}
-                        onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('textAlign', align); }}
-                        title={`Align ${align}`}
-                        className={`w-6 h-5 rounded flex items-center justify-center text-[11px] cursor-pointer transition-colors border ${
-                          (styleConfig.textAlign || 'center') === align
-                            ? 'bg-emerald-500/25 text-emerald-300 border-emerald-500/60'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border-transparent'
-                        }`}
-                      >{icon}</button>
-                    ))}
-                  </div>
-
-                  <div className="w-px h-4 bg-slate-700" />
-
-                  {/* Words per line — controls line-break width */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="text-[9px] text-slate-500 uppercase tracking-wider mr-0.5">Width</span>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('maxWordsPerLine', Math.max(1, (styleConfig.maxWordsPerLine ?? 3) - 1)); }}
-                      title="Fewer words per line (narrower)"
-                      className="w-6 h-5 bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 text-slate-300 rounded flex items-center justify-center text-[12px] cursor-pointer transition-colors border border-transparent hover:border-amber-500/40"
-                    >←</button>
-                    <span className="text-[10px] text-amber-400 font-mono min-w-[14px] text-center">{styleConfig.maxWordsPerLine ?? 3}</span>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('maxWordsPerLine', Math.min(10, (styleConfig.maxWordsPerLine ?? 3) + 1)); }}
-                      title="More words per line (wider)"
-                      className="w-6 h-5 bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 text-slate-300 rounded flex items-center justify-center text-[12px] cursor-pointer transition-colors border border-transparent hover:border-amber-500/40"
-                    >→</button>
-                  </div>
-
-                  <div className="w-px h-4 bg-slate-700" />
-
-                  {/* Line Height */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="text-[9px] text-slate-500 uppercase tracking-wider mr-0.5">↕</span>
-                    {[[1.0,'Tight'],[1.05,'Normal'],[1.3,'Loose'],[1.6,'Airy']].map(([lh, label]) => (
-                      <button
-                        key={lh}
-                        onClick={(e) => { e.stopPropagation(); onUpdateStyle?.('lineHeight', lh); }}
-                        title={`Line height: ${label}`}
-                        className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer transition-colors border ${
-                          Math.abs((styleConfig.lineHeight ?? 1.05) - lh) < 0.04
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border-transparent'
-                        }`}
-                      >{label}</button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Interaction hint — counter-scaled like the action bar */}
-              {(isSelected || isResizing || isStretching) && !isDragging && (
-                <div
-                  className="absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-bold text-slate-300 bg-slate-950/80 border border-slate-700/60 px-2 py-0.5 rounded-md pointer-events-none"
-                  style={{ transform: `scale(${1 / k})`, transformOrigin: 'top center' }}
-                >
-                  Drag to move · Corner handles to zoom · Side arrows to stretch & align · Ctrl+scroll to size
-                </div>
-              )}
-
-              {/* 4 Corner Resize / Zoom Handles (visible on hover or active) */}
-              <div
-                onMouseDown={handleMouseDownResize}
-                className={`absolute -top-2 -left-2 w-4 h-4 bg-emerald-400 border-2 border-slate-950 rounded-full cursor-nwse-resize shadow-md transition-all hover:scale-125 hover:bg-emerald-300 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Zoom: Drag corner to scale text size (or Ctrl+Scroll)"
-              />
-              <div
-                onMouseDown={handleMouseDownResize}
-                className={`absolute -top-2 -right-2 w-4 h-4 bg-emerald-400 border-2 border-slate-950 rounded-full cursor-nesw-resize shadow-md transition-all hover:scale-125 hover:bg-emerald-300 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Zoom: Drag corner to scale text size (or Ctrl+Scroll)"
-              />
-              <div
-                onMouseDown={handleMouseDownResize}
-                className={`absolute -bottom-2 -left-2 w-4 h-4 bg-emerald-400 border-2 border-slate-950 rounded-full cursor-nesw-resize shadow-md transition-all hover:scale-125 hover:bg-emerald-300 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Zoom: Drag corner to scale text size (or Ctrl+Scroll)"
-              />
-              <div
-                onMouseDown={handleMouseDownResize}
-                className={`absolute -bottom-2 -right-2 w-4 h-4 bg-emerald-400 border-2 border-slate-950 rounded-full cursor-nwse-resize shadow-md transition-all hover:scale-125 hover:bg-emerald-300 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Zoom: Drag corner to scale text size (or Ctrl+Scroll)"
-              />
-
-              {/* Left Side Arrow: Stretch for Newlines & Align Left */}
-              <div
-                onMouseDown={(e) => handleMouseDownStretch(e, 'left')}
-                className={`absolute -left-3.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-900/95 border-2 border-amber-400 text-amber-300 flex items-center justify-center text-[10px] font-bold shadow-xl cursor-ew-resize select-none transition-all hover:scale-125 hover:bg-amber-400 hover:text-slate-950 active:scale-95 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Side arrow: Drag left/right to stretch width & change newline wrapping. Click to align left."
-              >
-                ◀
-              </div>
-
-              {/* Right Side Arrow: Stretch for Newlines & Align Right */}
-              <div
-                onMouseDown={(e) => handleMouseDownStretch(e, 'right')}
-                className={`absolute -right-3.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-900/95 border-2 border-amber-400 text-amber-300 flex items-center justify-center text-[10px] font-bold shadow-xl cursor-ew-resize select-none transition-all hover:scale-125 hover:bg-amber-400 hover:text-slate-950 active:scale-95 z-40 ${
-                  isSelected || isDragging || isResizing || isStretching ? 'opacity-100' : 'opacity-0 group-hover/caption:opacity-100'
-                }`}
-                title="Side arrow: Drag left/right to stretch width & change newline wrapping. Click to align right."
-              >
-                ▶
-              </div>
-
               {/* Subtitle Words Content */}
               {(() => {
                 const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
@@ -731,12 +642,20 @@ export default function VideoPreview({
                               (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
                             );
 
+                          const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower });
+                          const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
+                          const look = canWords ? lookOf(liveLook && word === first + i ? { look: liveLook } : wObj) : null;
+                          if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
+                          // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
+                          const own = look.font && (TAMIL_FONTS.includes(look.font) || !/[\u0B80-\u0BFF]/.test(rawWord))
+                            ? { fontFamily: look.font, fontWeight: nearestFontWeight(look.font, styleConfig.fontWeight), fontStyle: 'normal' } : {};
                           return (
-                            <span
-                              key={first + i}
-                              style={buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower })}
-                            >
-                              {applyTextTransform(rawWord, styleConfig.textTransform)}
+                            <span key={first + i} style={{ ...css, transform: 'none', visibility: 'hidden', position: 'relative' }}>
+                              {shownText}
+                              <span data-word={first + i} style={{ ...css, ...own, fontSize: '1em', position: 'absolute', left: '50%', top: '50%', visibility: effectiveNegative ? 'hidden' : 'visible', whiteSpace: 'nowrap', pointerEvents: 'auto', transition: 'none',
+                                transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size}) ${css.transform || ''}` }}>
+                                {shownText}
+                              </span>
                             </span>
                           );
                         })}
@@ -764,6 +683,23 @@ export default function VideoPreview({
             snap={snapGuides}
           />
         </div>
+
+        {isSelected && currentCaption && !isPlaying && !stage && (
+          <CaptionTools area={areaRef} frame={containerRef} target={() => (word === null ? captionRef.current : spanOf(word))} style={styleConfig} x={xPercent} y={yPercent} sizeRange={[FONT_MIN, FONT_MAX]}
+            level={word === null ? 'text' : 'word'} canWords={canWords}
+            onLevel={(to) => { setLevel(to); if (to === 'word' && picked?.id !== currentCaption.id) setPicked({ id: currentCaption.id, i: 0 }); }}
+            word={word === null ? null : { text: (typeof wordsList[word] === 'string' ? wordsList[word] : wordsList[word]?.word) || '', look: liveLook || lookFor(word), changed: Boolean(lookOf(currentCaption.words?.[word])) }}
+            onWordLook={giveLook} onWordText={(text) => onWord?.(currentCaption.id, word, { text })} onWordCenter={centerWord}
+            onWordReset={() => onWord?.(currentCaption.id, word, { look: null })} onTurnStart={handleTurn}
+            moving={turning && liveLook ? `${liveLook.rot}°` : isDragging && moved && word !== null ? 'Moving this word' : isResizing && liveLook ? `${Math.round(liveLook.size * 100)}%`
+              : isDragging && moved ? `${Math.round(xPercent)}% across, ${Math.round(yPercent)}% down${snapGuides.x != null || snapGuides.y != null ? ', on the guide' : ''}`
+                : isResizing ? `Size ${styleConfig.fontSize || 28}` : isStretching ? `${styleConfig.maxWordsPerLine ?? 3} words per line` : null}
+            grid={showGrid} onGrid={() => setShowGrid((v) => !v)}
+            onSize={(v) => onUpdateStyle?.('fontSize', clampSize(v))}
+            onStyle={(key, v) => onUpdateStyle?.(key, v)}
+            onPlace={(v) => onUpdateStyleBatch?.({ position: 'custom', ...v })}
+            onResizeStart={handleMouseDownResize} onStretchStart={handleMouseDownStretch} onClose={() => setIsSelected(false)} />
+        )}
       </div>
 
       {/* Rich Transport Controls Bar */}

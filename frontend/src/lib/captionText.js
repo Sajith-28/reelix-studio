@@ -15,14 +15,50 @@ export function withText(caption, text) {
   if (next.length === old.length) {
     return { ...caption, translated_text: text, words: next.map((word, i) => ({ ...old[i], word })) };
   }
+  // Words that are still there keep the look they were given
+  const looks = old.filter((w) => w.look).map((w) => ({ key: cleanWord(w.word).toLowerCase(), look: w.look }));
+  const lookFor = (word) => {
+    const i = looks.findIndex((l) => l.key === cleanWord(word).toLowerCase());
+    return i === -1 ? {} : { look: looks.splice(i, 1)[0].look };
+  };
   const total = next.reduce((n, w) => n + w.length + 1, 0) || 1;
   let t = caption.start;
   const words = next.map((word) => {
     const start = t;
     t += ((caption.end - caption.start) * (word.length + 1)) / total;
-    return { word, start: round3(start), end: round3(t) };
+    return { word, start: round3(start), end: round3(t), ...lookFor(word) };
   });
   return { ...caption, translated_text: text, words };
+}
+
+const number = (v, usual, lo, hi) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : usual);
+
+/**
+ * { dx, dy, size, rot, font } of a word that was moved or restyled on its own, or null when it stands where the line puts it.
+ * dx and dy are shares of the video's width and height, away from that place. Mirrors word_look() in rendering.py.
+ */
+export function lookOf(word) {
+  const q = word?.look;
+  if (!q || typeof q !== 'object') return null;
+  const look = { dx: number(q.dx, 0, -1.5, 1.5), dy: number(q.dy, 0, -1.5, 1.5), size: number(q.size, 1, 0.2, 5), rot: number(q.rot, 0, -360, 360), font: typeof q.font === 'string' && q.font ? q.font : null };
+  return look.font || look.dx || look.dy || look.rot || look.size !== 1 ? look : null;
+}
+
+/** The caption with a look for one word; null puts it back into its line. */
+export function withLook(caption, index, look) {
+  const aligned = (caption.words || []).length === splitWords(caption.translated_text).length ? caption : withText({ ...caption, words: [] }, caption.translated_text);
+  return { ...aligned, words: aligned.words.map((w, i) => {
+    if (i !== index) return w;
+    const { look: _old, ...rest } = w;
+    return look && lookOf({ look }) ? { ...rest, look } : rest;
+  }) };
+}
+
+/** The caption with one word retyped. */
+export function withWord(caption, index, text) {
+  const words = splitWords(caption.translated_text);
+  const next = text.trim().replace(/\s+/g, '');
+  return next ? withText(caption, words.map((w, i) => (i === index ? next : w)).join(' ')) : caption;
 }
 
 /** Splits a caption before word `index`, at that word's real start time (or at `time`). */

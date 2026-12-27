@@ -1267,7 +1267,7 @@ export const TEMPLATE_PRESETS = [
 ];
 
 const TAMIL_SCRIPT = /[\u0B80-\u0BFF]/;
-const TAMIL_FONTS = ['Anek Tamil', 'Catamaran', 'Baloo Thambi 2'];
+export const TAMIL_FONTS = ['Anek Tamil', 'Catamaran', 'Baloo Thambi 2'];
 
 /** Tamil script needs a font that has it and no letter-spacing. Mirrors tamil_safe_style() in rendering.py. */
 export function tamilSafeStyle(style, captions) {
