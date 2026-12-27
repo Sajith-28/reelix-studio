@@ -4,10 +4,11 @@
  * their own. The arithmetic lives in lib/timeline.js; every change goes up through the on… props, so undo and saving see it.
  */
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { clock, moveBy, nearest, pack, paint, pendingOf, piecesOf, recordingOf, ruler, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo } from '../lib/timeline';
+import { clock, moveBy, nearest, pack, paint, pendingOf, piecesOf, recordingOf, ruler, seamsOf, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo, withJoins } from '../lib/timeline';
 import ClipEffects from './ClipEffects';
 import FilmStrip from './FilmStrip';
 import InsertTools, { ClipTools } from './InsertTools';
+import Transitions from './Transitions';
 
 const RULER = 24;
 const ROW = 29;
@@ -32,6 +33,7 @@ const TONES = {
 };
 
 const PATHS = {
+  mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6', join: 'M4 6l8 6-8 6zM20 6l-8 6 8 6z',
   layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5', help: 'M9 9a3 3 0 1 1 4 2.8c-.7.3-1 .9-1 1.7M12 17h.01', add: 'M12 5v14M5 12h14', picture: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01', note: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z', split: 'M12 3v18M7 8l-4 4 4 4M17 8l4 4-4 4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', back: 'M4 4v6h6M4.5 10a8 8 0 1 1-.4 5',
   in: 'M7 4v16M20 12H11M14 8l-4 4 4 4', out: 'M17 4v16M4 12h9M10 8l4 4-4 4', magnet: 'M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4', fit: 'M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3',
   sound: 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11', mute: 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5',
@@ -51,7 +53,7 @@ export default function Timeline({
   project, items = [], titles = false, duration = 0, currentTime = 0, isPlaying = false, clockRef, videoUrl,
   selected = null, onSelect, clip = null, onClip, onSeek, onPause,
   onTreat, onClipPreview, onJoin, onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
-  insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, busy = false, // insert: { kind, e } of the chosen picture or sound
+  insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, onVoice, onJoins, onPlay, busy = false, // insert: { kind, e } of the chosen picture or sound
   onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
   const fps = project.fps || 30;
@@ -321,6 +323,14 @@ export default function Timeline({
   const [menu, setMenu] = useState(null); // { x, y, list: [[name, what to do, key]] }
   const [help, setHelp] = useState(false);
   const [effects, setEffects] = useState(false);
+  const seams = useMemo(() => (canCut ? seamsOf(project) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project.segments, project.recordings, project.joins, canCut]);
+  const [seamAt, setSeamAt] = useState(null); // the first frame of the clip that comes in
+  const [pace, setPace] = useState(0.5);
+  const seam = seamAt === null ? null : seams.find((s) => s.first === seamAt) || null;
+  const openSeam = (s) => { setEffects(false); setSeamAt(s.first); if (s.wish) setPace([0.3, 0.5, 0.9].reduce((a, b) => (Math.abs(b - s.wish / fps) < Math.abs(a - s.wish / fps) ? b : a))); onPause(); onSeek(clamp(s.time, 0, total)); };
+  const seamOf = (p) => seams.find((s) => Math.abs(s.time - p.start) < 0.5 / fps);
   useEffect(() => { if (!clip) setEffects(false); }, [clip]);
   useEffect(() => {
     if (!menu && !help) return undefined;
@@ -342,7 +352,7 @@ export default function Timeline({
     const m = recordingOf(project, p.a);
     const quiet = soundOf(sound, p).silent;
     openMenu(e, [...(!m?.silent && !m?.photo && (m?.id !== 'main' || !titles) ? [[titles ? 'Generate titles from its speech' : 'Generate captions', () => onClipCaptions(p)]] : []), ['Split at the playhead', onSplit, 'S'],
-      ['Speed, zoom, colour', () => setEffects(true)], ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
+      ['Speed, zoom, colour', () => setEffects(true)], ...(seamOf(p) ? [['Transition before this clip', () => openSeam(seamOf(p))]] : []), ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
       ...(pieces.length > 1 && !p.gone ? [['Put it on a line of its own', () => onLift(p, { kind: 'video', line: videos.used, start: p.start })]] : []),
       [quiet ? 'Turn its sound on' : 'Mute its sound', () => onVideo({ sound: setLevel(sound, p, quiet ? 1 : 0) })], ['Add a video or photo after it', () => onAddToLine(p.end)], [p.gone ? 'Bring back' : 'Delete clip', () => onToggleClip(p), 'Del']]);
   };
@@ -423,6 +433,7 @@ export default function Timeline({
         <label title="Add music or a voice recording at the playhead" className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-black whitespace-nowrap shrink-0 bg-hotpink text-white hover:brightness-110 cursor-pointer focus-within:outline-2 focus-within:outline-marigold"><Icon d={PATHS.note} /><span className="max-sm:hidden">Audio</span>
           <input type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.opus" aria-label="Add audio" className="sr-only" onChange={(e) => { if (e.target.files[0]) onAddAudio(e.target.files[0]); e.target.value = ''; }} />
         </label>
+        <button type="button" onClick={onVoice} disabled={busy} title="Record your voice while the video plays" aria-label="Record your voice" className="h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-black whitespace-nowrap shrink-0 border border-hotpink text-[#ffb3cb] hover:bg-hotpink/20 cursor-pointer disabled:opacity-40"><Icon d={PATHS.mic} /><span className="max-2xl:hidden">Voice</span></button>
         <Tool wide icon="split" name="Split" hint={piece ? 'Split this clip at the playhead (S)' : titles ? 'Split the video at the playhead (S)' : 'Split the text or the clip at the playhead (S)'} onClick={onSplit} disabled={!canCut && titles} />
         <Tool icon="in" name="Start here" hint="Start the chosen block at the playhead ([)" onClick={() => onTrimHere('start')} disabled={!item && !piece} />
         <Tool icon="out" name="End here" hint="End the chosen block at the playhead (])" onClick={() => onTrimHere('end')} disabled={!item && !piece} />
@@ -477,9 +488,12 @@ export default function Timeline({
 
       {piece && canCut && !insert && (
         <ClipTools piece={piece} index={at} count={pieces.length} recording={recording} silent={heardNow.silent} level={heardNow.level} client={titles} busy={busy} seconds={piece.gone ? piece.end - piece.start : (piece.to - piece.from + piece.before + piece.after) / fps}
-          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} onEffects={() => setEffects(!effects)} effects={effects} />
+          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} onEffects={() => { setSeamAt(null); setEffects(!effects); }} effects={effects} onJoin={seamOf(piece) && (() => openSeam(seamOf(piece)))} />
       )}
       {effects && piece && canCut && !insert && <ClipEffects key={piece.a} made={recording?.made} seconds={(piece.to - piece.from) / fps} onPreview={(how) => onClipPreview(how && { ...how, start: piece.start, end: piece.end })} onApply={(how) => { setEffects(false); onTreat(piece, how); }} onClose={() => setEffects(false)} />}
+      {seam && <Transitions seam={seam} count={seams.length} any={seams.some((s) => s.kind)} fps={fps} pace={pace} busy={busy} onClose={() => setSeamAt(null)} onPlay={() => onPlay(Math.max(0, seam.time - 1))}
+        onPace={(v) => { setPace(v); if (seam.kind) onJoins(withJoins(project, [seam], seam.kind, v), seam.time); }}
+        onPick={(kind) => onJoins(withJoins(project, [seam], kind, pace), seam.time)} onAll={() => onJoins(withJoins(project, seams, seam.kind, pace), seam.time)} />}
       {insert && <InsertTools kind={insert.kind} e={insert.e} client={titles} busy={busy} onChange={onInsert} onReplace={onReplace} onCaptions={onCaptions} />}
 
       {/* The tracks: one ruler for all of them, the names stay on the left */}
@@ -522,6 +536,13 @@ export default function Timeline({
             <div className="relative flex-1 bg-slate-950 border-b border-slate-800">
               <div className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
               {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={(drag?.reorder ?? drag?.lift)?.from === i} fresh={newOnes.has(i)} />)}
+              {!drag && seams.map((s, i) => {
+                if (!s.kind && Math.min(s.time - (seams[i - 1]?.time ?? 0), (seams[i + 1]?.time ?? film) - s.time) * scale < 24) return null; // no room for it: the menu of the clip has it too
+                return (
+                  <button key={s.first} type="button" data-seam={i} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); openSeam(s); }} aria-label={s.kind ? 'Change this transition' : 'Add a transition here'} title={s.kind ? 'Change this transition' : 'Add a transition here'}
+                    className={`absolute z-20 bottom-0 w-5 h-5 -ml-2.5 rounded-md flex items-center justify-center border cursor-pointer ${s.kind ? 'bg-marigold text-slate-950 border-white' : 'bg-slate-900 text-slate-200 border-slate-400 hover:bg-white hover:text-slate-950'} ${s.first === seamAt ? 'ring-2 ring-white' : ''}`} style={{ left: s.time * scale }}><Icon d={PATHS.join} size={12} /></button>
+                );
+              })}
               {drag?.reorder && <div className="absolute -inset-y-1 w-1.5 -ml-[3px] rounded-full bg-marigold z-30 pointer-events-none shadow-[0_0_12px_#ffc53d]" style={{ left: (pieces[drag.reorder.to]?.start ?? film) * scale }} />}
               {canCut && total - film <= 0.3 && <button type="button" onClick={() => onAddToLine(null)} title="Add a video or a photo at the end" aria-label="Add media at the end" className="absolute inset-y-1 w-10 rounded-md border-2 border-dashed border-slate-500 text-slate-200 hover:border-marigold hover:text-marigold flex items-center justify-center text-lg leading-none cursor-pointer" style={{ left: film * scale + 5 }}>+</button>}
               {total - film > 0.3 && <div className="absolute inset-y-1 rounded-md border border-dashed border-slate-600 bg-slate-800/60 px-2 flex items-center text-[11px] font-semibold text-slate-300 overflow-hidden whitespace-nowrap" style={{ left: film * scale + 2, width: (total - film) * scale - 2 }}>End card</div>}
@@ -579,7 +600,7 @@ export default function Timeline({
   );
 }
 
-const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order, or down onto another video line.'], ['+', 'next to a line adds one more line of that kind.'], ['Pull an edge', 'to make anything shorter or longer.'],
+const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order, or down onto another video line.'], ['The small button between two clips', 'adds a transition.'], ['The microphone', 'records your voice while the video plays.'], ['+', 'next to a line adds one more line of that kind.'], ['Pull an edge', 'to make anything shorter or longer.'],
   ['Right-click', 'any block to see all it can do.'], ['Shift + click', 'to choose several blocks.']];
 const KEYS = [['S', 'Split'], ['Q / W', 'Start / end at the playhead'], ['Del', 'Delete'], ['Ctrl + Z', 'Undo'], ['Ctrl + C / V', 'Copy and paste'], ['Ctrl + D', 'Duplicate'], ['↑ / ↓', 'Previous / next cut'], [', / .', 'One frame back / on'], ['Ctrl + scroll', 'Zoom']];
 function Help() {

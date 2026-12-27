@@ -10,7 +10,7 @@ const Slide = ({ name, value, min = 0, max = 100, onChange }) => (
 );
 
 /** The same row for a clip of the main video. */
-export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit, onEffects, effects }) {
+export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit, onEffects, effects, onJoin }) {
   const added = recording && recording.id !== 'main';
   const talks = !recording?.silent && !recording?.photo;
   return (
@@ -18,6 +18,7 @@ export function ClipTools({ piece, index, count, recording, silent, level, clien
       <span className="text-xs font-bold text-slate-100 whitespace-nowrap pr-1">{added && recording.name ? recording.name.slice(0, 22) : 'Clip'}<span className="font-medium text-slate-400"> {index + 1} of {count}, {seconds.toFixed(1)}s</span></span>
       {talks && (added || !client) && <button type="button" onClick={onCaptions} disabled={busy} title="Listens to this clip and writes what is said, in your template" className={added && !recording.heard ? 'btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50' : chip(false)}>{client ? 'Generate titles' : added && !recording.heard ? 'Generate captions' : 'Make its captions again'}</button>}
       <button type="button" onClick={onEffects} aria-expanded={effects} disabled={piece.gone} className={`${chip(effects)} disabled:opacity-35`}>Speed, zoom, colour</button>
+      {onJoin && <button type="button" onClick={onJoin} className={chip(false)}>Transition</button>}
       <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />
       <button type="button" onClick={() => onMove(-1)} disabled={index === 0} className={`${chip(false)} disabled:opacity-35`}>← Move earlier</button>
       <button type="button" onClick={() => onMove(1)} disabled={index === count - 1} className={`${chip(false)} disabled:opacity-35`}>Move later →</button>

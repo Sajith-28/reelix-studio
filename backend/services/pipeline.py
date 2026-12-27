@@ -466,7 +466,7 @@ def view(p, cards=None, warnings=()):
         "resolution": f"{p['width']}x{p['height']}", "source_language": p["language"], "target_language": p["target"],
         "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
-        "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.order_of(p),
+        "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.order_of(p), "joins": reel.tidy_joins(p.get("joins"), reel.length(p)),
         "recordings": [{k: m.get(k) for k in ("id", "name", "first", "frames", "heard", "photo", "silent", "made")} for m in reel.recordings(p)],
         "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "rows": p.get("rows") or {}, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
@@ -591,6 +591,8 @@ def _take(p, edits):
         p["clips"] = lanes.tidy(edits["clips"], reel.length(p))
     if edits.get("order") is not None:
         p["order"] = reel.blocks(edits["order"], reel.length(p), reel.absent(p, edits["order"]))
+    if edits.get("joins") is not None:
+        p["joins"] = reel.tidy_joins(edits["joins"], reel.length(p))
     enabled, overrides = edits.get("enabled") or {}, edits.get("overrides") or {}
 
     def newest_wins(start, end):  # a click in the rough cut comes after what was done on the timeline
@@ -627,7 +629,7 @@ def recut(report, job_id, cards, edits, change=None):
     p = load(job_id)
     fps = float(_fps(p))
     old_segments = p["segments"]
-    old = roughcut.TimeMap(old_segments, fps)
+    old, was = roughcut.TimeMap(old_segments, fps), reel.stretches(p, old_segments)
     own = _take(p, edits)
     moved_to = change(p) if change else None
     if moved_to:  # a clip was made anew: everything that stands on it goes along
@@ -644,7 +646,7 @@ def recut(report, job_id, cards, edits, change=None):
                         x[k] = moved_to["words"].get(x[k], x[k])
         own |= {"sound"}
     p["segments"] = _segments(p)
-    if [tuple(s) for s in p["segments"]] == [tuple(s) for s in old_segments]:
+    if reel.stretches(p, p["segments"]) == was:
         p["captions"] = cards
         _keep_edits(p, own)
         return view(p, cards)
@@ -746,6 +748,7 @@ def treat(report, job_id, first, last, how, cards, edits):
         p["clips"] = lanes.paint(p.get("clips") or [], first, last, 0)
         if level is not None:
             p["sound"] = lanes.paint(p.get("sound") or [], a, b, level)
+        p["joins"] = [[(a + b) // 2, *j[1:]] if first <= j[0] < last else j for j in p.get("joins") or []]  # its transition stays
         return {"frames": (first, last, a, b), "words": words}
     return recut(report, job_id, cards, edits, change)
 

@@ -333,6 +333,7 @@ class RecutRequest(BaseModel):
     settings: dict | None = None
     clips: list | None = None
     order: list | None = None
+    joins: list | None = None  # transitions: [[frame of the clip that comes in, kind, frames]]
     plan: list | None = None
     options: dict | None = None
     pictures: list | None = None
@@ -404,6 +405,52 @@ class CoverRequest(BaseModel):
 def cover(req: CoverRequest):
     """The picture at one moment, finished and in full size. Returns {"job"}; its result is {"url"}."""
     return {"job": jobs.start(pipeline.cover, req.job_id, req.t, EXPORTS_DIR, req.captions, req.style, req.plan, req.options, req.pictures)}
+
+
+# ───────────── the editor's own templates: kept with the projects, so every device has them ─────────────
+
+TEMPLATES = os.path.join(pipeline.PROJECTS, "_templates.list")
+
+
+def own_templates():
+    try:
+        with open(TEMPLATES, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def keep_templates(rows):
+    os.makedirs(os.path.dirname(TEMPLATES), exist_ok=True)
+    with open(TEMPLATES + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False)
+    os.replace(TEMPLATES + ".tmp", TEMPLATES)
+    return rows
+
+
+class OwnTemplate(BaseModel):
+    name: str
+    style: dict
+
+
+@app.get("/api/templates")
+def list_templates():
+    return [] if host.SMALL else own_templates()
+
+
+@app.post("/api/templates")
+def add_template(req: OwnTemplate):
+    """Keeps a style under a name. The same name again replaces it."""
+    name = req.name.strip()[:40]
+    if host.SMALL or not name or len(json.dumps(req.style)) > 20000:
+        raise HTTPException(status_code=400, detail="Give your template a name first." if not name else "Templates cannot be kept here. Unlock the studio with your password first.")
+    rows = [t for t in own_templates() if t["name"].lower() != name.lower()]
+    return keep_templates([{"id": f"own_{uuid.uuid4().hex[:8]}", "name": name, "style": req.style}, *rows][:100])
+
+
+@app.post("/api/templates/{template_id}/delete")
+def delete_template(template_id: str):
+    return [] if host.SMALL else keep_templates([t for t in own_templates() if t["id"] != template_id])
 
 
 class LiftRequest(BaseModel):

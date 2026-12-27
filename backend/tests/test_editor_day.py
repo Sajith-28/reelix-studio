@@ -1,5 +1,6 @@
 """What an editor ran into during a day of work: undo after adding, headlines that lose words, and the tools that were missing."""
 
+import json
 import os
 import subprocess
 
@@ -8,7 +9,7 @@ import pytest
 
 from services import inserts, pipeline, reel, rendering
 from test_inserts import level
-from test_reel import A, cards, film, quiet, run, shades, shelf, tone  # noqa: F401  (the fixture)
+from test_reel import A, cards, film, grey, quiet, run, shades, shelf, tone  # noqa: F401  (the fixture)
 
 
 def test_going_back_takes_an_added_clip_off_the_main_line(shelf, tmp_path):  # noqa: F811
@@ -137,3 +138,82 @@ def test_a_cancelled_export_leaves_no_encoder_and_no_file(tmp_path):
         flag.cancel()
         t.join(8)
         assert not t.is_alive() and seen[-1] == "stopped" and not list(out.glob("*.mp4")), (style, list(out.iterdir()))
+
+
+def test_a_transition_changes_the_picture_and_not_the_length(shelf, tmp_path):  # noqa: F811
+    base = {"clips": [[30, 60, 0]]}  # 20 | 100, 140
+    hard = pipeline.recut(quiet, A, cards(), base)
+    soft = pipeline.recut(quiet, A, hard["captions"], {**base, "joins": [[70, "cross", 14]]})
+    a, b = (grey(shelf / os.path.basename(x["video_url"])) for x in (hard, soft))
+    assert len(a) == len(b) == 90 and soft["joins"] == [[70, "cross", 14]] and [c["start"] for c in soft["captions"]] == [c["start"] for c in hard["captions"]]
+    mid = b[23:37]
+    assert np.abs(b[:23] - a[:23]).max() <= 3 and np.abs(b[37:] - a[37:]).max() <= 3 and (np.diff(mid) >= -2).all() and 45 < mid[7] <= 85
+    made = len(list((shelf / f"pieces_{A}").glob("*.mp4")))
+    for kind in reel.KINDS:
+        got = pipeline.recut(quiet, A, hard["captions"], {**base, "joins": [[70, kind, 14]]})
+        assert len(grey(shelf / os.path.basename(got["video_url"]))) == 90, kind
+    back = pipeline.recut(quiet, A, hard["captions"], {**base, "joins": []})
+    assert np.abs(grey(shelf / os.path.basename(back["video_url"])) - a).max() <= 3 and made
+
+
+def test_transitions_where_there_is_nothing_left_to_show(shelf, tmp_path):  # noqa: F811
+    film(tmp_path / "next.mp4", [220], size="320x180")
+    got = pipeline.add_to_line(quiet, A, [{"path": str(tmp_path / "next.mp4"), "name": "next"}], None, cards(), {})
+    first = got["recordings"][1]["first"]
+    joined = pipeline.recut(quiet, A, cards(), {"order": got["order"], "clips": got["clips"], "joins": [[first + 5, "cross", 20], [10, "black", 20], [60, "white", 20], ["x"], [5, "nonsense", 9]]})
+    g = grey(shelf / os.path.basename(joined["video_url"]))
+    # two recordings side by side change over; the first clip has nothing before it, and inside one take nothing happens
+    assert len(g) == 150 and joined["joins"] == [[first + 5, "cross", 20], [10, "black", 20], [60, "white", 20]] and 160 < g[120] < 205 and abs(g[60] - 100) < 4 and g[0] < 30
+    p = pipeline.load(A)
+    inputs, graph = reel.whole_picture(p, str(shelf), 640, (360, 640))
+    run(*inputs, "-filter_complex", graph, "-map", "[cut]", str(tmp_path / "big.mp4"))
+    big = grey(tmp_path / "big.mp4", 360, 640)
+    assert len(big) == 150 and np.abs(big - g).max() <= 6  # the 4K export shows the same
+
+
+def test_the_4k_export_shows_every_transition_where_it_belongs(shelf, tmp_path):  # noqa: F811
+    base = {"clips": [[30, 45, 0], [90, 100, 0]]}
+    got = pipeline.recut(quiet, A, cards(), {**base, "joins": [[60, "slide", 12], [110, "white", 8]]})
+    g, p = grey(shelf / os.path.basename(got["video_url"])), pipeline.load(A)
+    inputs, graph = reel.whole_picture(p, str(shelf), 640, (360, 640))
+    run(*inputs, "-filter_complex", graph, "-map", "[cut]", str(tmp_path / "big.mp4"))
+    big = grey(tmp_path / "big.mp4", 360, 640)
+    assert len(big) == len(g) and np.abs(big - g).max() <= 6 and inputs.count("-i") == 2
+
+
+def test_the_page_and_the_video_agree_on_transitions(shelf, tmp_path):  # noqa: F811
+    from test_timeline_page import NODE
+    film(tmp_path / "next.mp4", [220], size="320x180")
+    got = pipeline.add_to_line(quiet, A, [{"path": str(tmp_path / "next.mp4"), "name": "next"}], None, cards(), {})
+    first = got["recordings"][1]["first"]
+    joins = [[70, "cross", 60], [first + 5, "zoom", 20], [45, "blur", 10]]
+    got = pipeline.recut(quiet, A, cards(), {"order": got["order"], "clips": [*got["clips"], [30, 34, 0], [50, 60, 0]], "joins": joins})
+    page = json.loads(subprocess.run([*NODE, "seams"], input=json.dumps(got), capture_output=True, text=True, check=True).stdout)
+    here, at = [], 0
+    for w in reel.stretches(pipeline.load(A), got["segments"]):
+        if w[0] == "join":
+            here.append([at + w[4] // 2, w[3], w[4]])
+        at += w[4] if w[0] == "join" else w[1][1] - w[1][0]
+    assert here and [[round(s["time"] * got["fps"]), s["kind"], s["frames"]] for s in page if s["kind"]] == here
+
+
+def test_a_clip_keeps_its_transition_when_it_is_changed(shelf):  # noqa: F811
+    base = {"clips": [[30, 60, 0]], "joins": [[70, "cross", 14]]}
+    pipeline.recut(quiet, A, cards(), base)
+    got = pipeline.treat(quiet, A, 60, 120, {"colour": "mono"}, cards(), {})
+    p = pipeline.load(A)
+    assert [w[3] for w in reel.stretches(p, got["segments"]) if w[0] == "join"] == ["cross"]
+    numbers = reel._numbers(p)
+    assert len(numbers) == sum(b - a for a, b in got["segments"]) and (numbers == -1).sum() == 14  # mixed pictures are never taken for a cut-out of one clip
+
+
+def test_own_templates_are_kept(tmp_path, monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(main, "TEMPLATES", str(tmp_path / "_templates.list"))
+    c = TestClient(main.app)
+    assert c.get("/api/templates").json() == [] and c.post("/api/templates", json={"name": " ", "style": {}}).status_code == 400
+    c.post("/api/templates", json={"name": "Gold", "style": {"fontSize": 30}})
+    rows = c.post("/api/templates", json={"name": "gold", "style": {"fontSize": 40}}).json()
+    assert len(rows) == 1 and rows[0]["style"] == {"fontSize": 40} and c.get("/api/templates").json() == rows
+    assert c.post(f"/api/templates/{rows[0]['id']}/delete").json() == []

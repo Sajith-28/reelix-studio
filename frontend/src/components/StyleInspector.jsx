@@ -5,6 +5,7 @@
 
 import { useState } from 'react';
 import KineticThumb from './KineticThumb';
+import { useOwnTemplates } from '../lib/ownTemplates';
 import { MOTION_LABELS, isKinetic } from '../lib/kinetic';
 import {
   TEMPLATE_PRESETS,
@@ -112,6 +113,15 @@ export default function StyleInspector({
   const [activeTab, setActiveTab] = useState('Templates'); // Text, VFX & Shadow, Negative, Templates, Transitions, AI Magic
   const [templateCategory, setTemplateCategory] = useState('all');
   const [magicNotice, setMagicNotice] = useState(null);
+  const own = useOwnTemplates();
+  const [naming, setNaming] = useState(null); // the name of a look that is being kept
+  const [ownNote, setOwnNote] = useState(null); // { text, bad }
+  const [leaving, setLeaving] = useState(null); // the own template that was asked to be deleted
+  const keepLook = async () => {
+    const name = naming.trim();
+    if (!name) return;
+    try { await own.save(name, styleConfig); setNaming(null); setTemplateCategory('own'); setOwnNote({ text: `“${name}” is saved. You find it here on every device.` }); } catch (err) { setOwnNote({ text: err.message, bad: true }); }
+  };
 
   const isNegative = styleConfig.renderer === 'negative';
   const updateMany = (updates) => {
@@ -126,10 +136,7 @@ export default function StyleInspector({
   };
   const tabs = ['Templates', 'Text', 'Roto', 'VFX & Shadow', ...(isNegative ? ['Negative'] : []), 'Transitions', 'AI Magic'];
 
-  const visibleTemplates =
-    templateCategory === 'all'
-      ? TEMPLATE_PRESETS
-      : TEMPLATE_PRESETS.filter((t) => t.category === templateCategory);
+  const visibleTemplates = templateCategory === 'own' ? own.list : templateCategory === 'all' ? [...own.list, ...TEMPLATE_PRESETS] : TEMPLATE_PRESETS.filter((t) => t.category === templateCategory);
   const activeCategoryHint = TEMPLATE_CATEGORIES.find((c) => c.id === templateCategory)?.hint;
 
   const triggerNotice = (msg) => {
@@ -628,9 +635,19 @@ export default function StyleInspector({
 
         {activeTab === 'Templates' && (
           <div className="space-y-3">
+            {naming === null ? (
+              <button type="button" onClick={() => { setNaming(''); setOwnNote(null); }} className="w-full h-9 rounded-xl border-2 border-dashed border-slate-600 hover:border-marigold text-xs font-bold text-slate-100 cursor-pointer">+ Save this look as my template</button>
+            ) : (
+              <form onSubmit={(e) => { e.preventDefault(); keepLook(); }} className="flex gap-1.5">
+                <input autoFocus value={naming} maxLength={40} onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setNaming(null); } }} placeholder="Name of your template" aria-label="Name of your template" className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-slate-950 border border-slate-600 text-sm text-slate-50 focus:outline-none focus:border-emerald-400" />
+                <button type="submit" disabled={!naming.trim()} className="btn-film btn-film-sm h-9 px-3 rounded-lg text-xs font-black disabled:opacity-50">Save</button>
+                <button type="button" onClick={() => setNaming(null)} aria-label="Do not save" className="h-9 w-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer">✕</button>
+              </form>
+            )}
+            {ownNote && <p role="status" className={`text-xs leading-snug ${ownNote.bad ? 'text-[#ffb3cb]' : 'text-emerald-300'}`}>{ownNote.text}</p>}
             {/* Category Filter Chips */}
             <div className="flex flex-wrap gap-1.5">
-              {[{ id: 'all', label: 'All' }, ...TEMPLATE_CATEGORIES].map((cat) => (
+              {[{ id: 'all', label: 'All' }, { id: 'own', label: 'My templates' }, ...TEMPLATE_CATEGORIES].map((cat) => (
                 <button
                   key={cat.id}
                   onClick={() => setTemplateCategory(cat.id)}
@@ -649,6 +666,8 @@ export default function StyleInspector({
               <p className="text-[11px] text-slate-400 leading-snug">{activeCategoryHint}</p>
             )}
 
+            {templateCategory === 'own' && !own.list.length && <p className="p-3 rounded-xl bg-slate-800/60 text-xs leading-relaxed text-slate-300">Nothing here yet. Set the font, colours and size you like, then press “Save this look as my template”.</p>}
+
             {visibleTemplates.map((tpl) => {
               const isSelectedTpl = styleConfig.templateId === tpl.id;
               return (
@@ -666,8 +685,16 @@ export default function StyleInspector({
                       {tpl.name}
                     </div>
                     {isSelectedTpl && (
-                      <span className="text-[9px] font-bold text-emerald-400 shrink-0">ACTIVE</span>
+                      <span className="text-[9px] font-bold text-emerald-400 shrink-0 ml-auto">ACTIVE</span>
                     )}
+                    {tpl.category === 'own' && (leaving === tpl.id ? (
+                      <span className="flex gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button type="button" onClick={() => { setLeaving(null); own.remove(tpl.id).then(() => setOwnNote({ text: `“${tpl.name}” is deleted.` }), (err) => setOwnNote({ text: err.message, bad: true })); }} className="h-6 px-2 rounded-md bg-hotpink text-white text-[11px] font-bold cursor-pointer">Delete</button>
+                        <button type="button" onClick={() => setLeaving(null)} className="h-6 px-2 rounded-md bg-slate-700 text-slate-100 text-[11px] font-bold cursor-pointer">Keep</button>
+                      </span>
+                    ) : (
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setLeaving(tpl.id); }} aria-label={`Delete the template ${tpl.name}`} title="Delete this template" className="w-6 h-6 rounded-md text-slate-400 hover:bg-slate-700 hover:text-white text-xs font-bold shrink-0 cursor-pointer">✕</button>
+                    ))}
                   </div>
 
                   {tpl.kinetic ? <KineticThumb tpl={tpl} /> : <TemplateThumbnail tpl={tpl} />}

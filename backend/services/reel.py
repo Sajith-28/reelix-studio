@@ -159,30 +159,155 @@ def runs(p, segments):
 
 def whole_picture(p, folder, long_side, size):
     """(inputs, filter graph ending in [cut]) for all pictures of the cut from the recordings themselves: the 4K export."""
+    inputs, graph, joins, at, fps = [], [], [], 0, fps_of(p)
     parts = runs(p, p["segments"])
-    inputs, graph = [], []
     for n, (m, spans) in enumerate(parts):
         inputs += ["-hwaccel", "auto", "-i", os.path.join(folder, m["file"])]
         text = picture(p, m, spans, long_side, size, f"[{n}:v:0]")
-        for name in ("a", "b", "back", "whole"):
-            text = text.replace(f"[{name}]", f"[{name}{n}]")
+        for label in ("a", "b", "back", "whole"):
+            text = text.replace(f"[{label}]", f"[{label}{n}]")
         graph.append(f"{text},format=yuv420p[part{n}]")
-    joined = "".join(f"[part{n}]" for n in range(len(parts)))
-    return inputs, ";".join(graph) + f";{joined}concat=n={len(parts)}:v=1:a=0[cut]"
+    graph.append("".join(f"[part{n}]" for n in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[hard]")
+    for what in stretches(p, p["segments"]):
+        if what[0] == "join":
+            joins.append((at, what))
+        at += what[4] if what[0] == "join" else what[1][1] - what[1][0]
+    if not joins:
+        return inputs, ";".join(graph).replace("[hard]", "[cut]")
+    # The transitions are made one after another and lie over the hard cuts: the recordings are read once, however many there are
+    pieces_, clock, shown, n = os.path.join(folder, f"pieces_{p['job_id']}"), "0", [], sum(w[4] for _, w in joins)
+    os.makedirs(pieces_, exist_ok=True)
+    listing = os.path.join(pieces_, f"joins_{size[0]}.txt")
+    with open(listing, "w", encoding="utf-8") as f:
+        f.write("ffconcat version 1.0\n")
+        for start, what in joins:
+            path = _join_file(pieces_, p, what, size)
+            if not os.path.isfile(path):
+                _encode_join(p, folder, pieces_, what, size, long_side)
+            f.write(f"file '{os.path.abspath(path).replace(os.sep, '/')}'\nduration {what[4] * fps.denominator / fps.numerator:.6f}\n")
+            shown.append(f"between(n,{start},{start + what[4] - 1})")
+    for start, what in reversed(joins):  # frame N of that film belongs to frame N + clock of the cut
+        n -= what[4]
+        clock = f"if(lt(N,{n + what[4]}),{start - n},{clock})"
+    beat = f"settb={fps.denominator}/{fps.numerator}"  # one tick for every frame, so no time is ever rounded
+    graph.append(f"[hard]{beat},setpts=N[under]")
+    graph.append(f"[{len(parts)}:v:0]{beat},setpts='N+{clock}'[over]")
+    graph.append(f"[under][over]overlay=enable='{'+'.join(shown)}'[cut]")
+    return [*inputs, "-f", "concat", "-safe", "0", "-i", listing], ";".join(graph)
+
+
+# ───────────────────────────── transitions ─────────────────────────────
+
+KINDS = {"cross": "fade", "slide": "slideleft", "up": "slideup", "zoom": "fade", "blur": "hblur", "circle": "circleopen", "black": "fadeblack", "white": "fadewhite"}
+
+
+def tidy_joins(joins, total):
+    """[[frame, kind, frames]]: the clip that `frame` belongs to comes in with this transition."""
+    out = []
+    for j in joins or []:
+        try:
+            at, kind, n = int(j[0]), str(j[1]), int(j[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if 0 <= at < total and kind in KINDS and not any(x[0] == at for x in out):
+            out.append([at, kind, min(60, max(4, n // 2 * 2))])
+    return out
+
+
+def stretches(p, segments):
+    """
+    What is played, in order: ("clip", (first, last)) and ("join", (a0, a1), (b0, b1), kind, frames). A transition takes half of its frames
+    from the end of one clip and half from the start of the next, so the video stays as long as it is and nothing on it has to move.
+    Both halves run at half speed meanwhile: nothing that was cut away can flash up.
+    """
+    joins, starts, cuts = tidy_joins(p.get("joins"), length(p)), [m["first"] for m in recordings(p)], []
+    for a, b in segments:
+        edges = [a, *(f for f in starts if a < f < b), b]  # two recordings side by side are two clips
+        cuts += list(zip(edges, edges[1:]))
+    halves = [0] * (len(cuts) + 1)
+    kinds = {}
+    for i in range(1, len(cuts)):
+        (a0, a1), (b0, b1) = cuts[i - 1], cuts[i]
+        j = next((j for j in joins if b0 <= j[0] < b1), None)
+        if j and (a1 != b0 or b0 in starts):  # inside one take there is nothing to change over to
+            half = min(j[2] // 2, (a1 - a0) // 3, (b1 - b0) // 3)
+            if half >= 2:
+                halves[i], kinds[i] = half, j[1]
+    out = []
+    for i, (a, b) in enumerate(cuts):
+        if halves[i]:
+            h = halves[i]
+            out.append(("join", (cuts[i - 1][1] - h, cuts[i - 1][1]), (a, a + h), kinds[i], 2 * h))
+        out.append(("clip", (a + halves[i], b - halves[i + 1])))
+    return out
+
+
+def _side(media, first):
+    return next(x for x in media if x["first"] <= first < x["first"] + x["frames"])
+
+
+def _slow(p, kind, frames, n, size):
+    """One half of a transition, `n` 0 for the clip that goes. For "zoom" the camera pushes in on it and settles on the next one."""
+    fps = fps_of(p)
+    push = f"1+0.7*pow(min(1,on/{frames}),2)" if n == 0 else f"1+0.35*pow(1-min(1,on/{frames}),2)"
+    zoom = f",zoompan=z='{push}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={size[0]}x{size[1]}:fps={fps.numerator}/{fps.denominator},setsar=1" if kind == "zoom" else ""
+    return f",setpts=2*PTS,fps={fps.numerator}/{fps.denominator},tpad=stop=4:stop_mode=clone{zoom}"
+
+
+def _blend(p, kind, frames):
+    fps = fps_of(p)
+    return f"xfade=transition={KINDS[kind]}:duration={frames * fps.denominator / fps.numerator:.6f}:offset=0,trim=end_frame={frames},setpts=N*{fps.denominator}/{fps.numerator}/TB,format=yuv420p"
 
 
 # ───────────────────────────── pieces ─────────────────────────────
 
 def pieces(p, segments):
-    """The short stretches the cut consists of: [(recording, first, last)] in the order they are played."""
+    """The short stretches the cut consists of, in the order they are played: [(recording, first, last)], or ("join", …) as in stretches()."""
     out = []
-    for m, spans in runs(p, segments):
-        for a, b in spans:
-            while a < b:
-                e = min(b, m["first"] + ((a - m["first"]) // GRID + 1) * GRID)
-                out.append((m, a, e))
-                a = e
+    for what in stretches(p, segments):
+        if what[0] == "join":
+            out.append(what)
+            continue
+        for m, spans in runs(p, [what[1]]):
+            for a, b in spans:
+                while a < b:
+                    e = min(b, m["first"] + ((a - m["first"]) // GRID + 1) * GRID)
+                    out.append((m, a, e))
+                    a = e
     return out
+
+
+def _join_file(folder, p, what, size=None):
+    media, w_h = recordings(p), size or size_of(p)
+    sides = [(m["file"], a - m["first"], b - m["first"], m["transfer"]) for m, a, b in ((_side(media, side[0]), *side) for side in what[1:3])]
+    return os.path.join(folder, hashlib.md5(f"3|{sides}|{what[3]}|{what[4]}|{w_h}|{p['fps']}".encode()).hexdigest()[:16] + ".mp4")
+
+
+def _encode_join(p, uploads, folder, what, size=None, long_side=MAX_LONG_SIDE):
+    """The few frames in which one clip changes into the next."""
+    media, fps, inputs, graph = recordings(p), fps_of(p), [], []
+    for n, (name, side) in enumerate((("x", what[1]), ("y", what[2]))):
+        m, (a, b) = _side(media, side[0]), side
+        source = os.path.join(uploads, m["file"])
+        if not os.path.isfile(source):
+            raise ValueError("The original video was deleted from the uploads folder, so transitions can no longer be made.")
+        skipped = max(0, a - m["first"] - LEAD)
+        inputs += [*(["-ss", f"{skipped * fps.denominator / fps.numerator:.6f}"] if skipped else []), "-t", f"{(b - m['first'] - skipped + LEAD) / float(fps):.6f}", "-i", source]
+        text = picture(p, m, [(a, b)], long_side, size, f"[{n}:v:0]", skipped)
+        for label in ("a", "b", "back", "whole"):
+            text = text.replace(f"[{label}]", f"[{label}{n}]")
+        w, h = size or size_of(p)
+        graph.append(f"{text},scale={w}:{h},setsar=1,format=yuv420p{_slow(p, what[3], what[4], n, (w, h))},settb={fps.denominator}/{fps.numerator}[{name}]")
+    graph.append(f"[x][y]{_blend(p, what[3], what[4])}[v]")
+    out = _join_file(folder, p, what, size)
+    colours = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if any(cutter.tone_map(x["transfer"]) for x in media) else []
+    done = stop.watch(subprocess.Popen([*host.ffmpeg(), "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", "-r", f"{fps.numerator}/{fps.denominator}", "-frames:v", str(what[4]),
+                                        *host.h264("veryfast", 16), "-g", "15", "-bf", "0", *colours, out + ".part.mp4"], stderr=subprocess.PIPE))
+    detail = done.communicate()[1].decode("utf-8", "ignore")
+    stop.check()
+    if done.returncode:
+        raise RuntimeError(f"The transition could not be made: {detail[-500:]}")
+    os.replace(out + ".part.mp4", out)
 
 
 def _file(folder, p, m, a, b):
@@ -271,8 +396,18 @@ def render(p, uploads, out_path, report=lambda f: None):
     """Writes the cut for p["segments"] and returns its waveform."""
     folder = os.path.join(uploads, f"pieces_{p['job_id']}")
     os.makedirs(folder, exist_ok=True)
-    wanted = [(m, a, b, _file(folder, p, m, a, b)) for m, a, b in pieces(p, p["segments"])]
-    new = {f: (m, a, b) for m, a, b, f in wanted if not os.path.isfile(f)}
+    wanted, joins = [], {}
+    for what in pieces(p, p["segments"]):
+        if what[0] == "join":
+            path = _join_file(folder, p, what)
+            joins[path] = what
+            wanted.append((None, 0, what[4], path))
+        else:
+            wanted.append((*what, _file(folder, p, *what)))
+    new = {f: (m, a, b) for m, a, b, f in wanted if m and not os.path.isfile(f)}
+    for path, what in joins.items():
+        if not os.path.isfile(path):
+            _encode_join(p, uploads, folder, what)
     total, done = max(1, sum(b - a for _, a, b in new.values())), 0
     for m in recordings(p):
         spans = sorted((a, b) for x, a, b in new.values() if x["id"] == m["id"])
@@ -321,9 +456,10 @@ def render(p, uploads, out_path, report=lambda f: None):
 
 # ───────────────────────────── the people in it ─────────────────────────────
 
-def _numbers(segments):
-    """The frame of the reel behind every frame of the cut."""
-    return np.concatenate([np.arange(a, b) for a, b in segments]) if segments else np.zeros(0, int)
+def _numbers(p):
+    """The frame of the reel behind every frame of the cut; -1 inside a transition, where two are mixed."""
+    parts = [np.arange(*what[1]) if what[0] == "clip" else np.full(what[4], -1) for what in stretches(p, p["segments"])]
+    return np.concatenate(parts) if parts else np.zeros(0, int)
 
 
 def _read_people(path):
@@ -345,16 +481,16 @@ def recall_people(p, uploads, cache):
     """Fills the cut-outs of a new cut with everything that was cut out before: clips that only moved need no work again."""
     known, have = _read_people(os.path.join(uploads, f"pieces_{p['job_id']}", "people")), _read_people(cache)
     if known:
-        found = {n: known[f] for n, f in enumerate(_numbers(p["segments"]).tolist()) if f in known and n not in have}
+        found = {n: known[f] for n, f in enumerate(_numbers(p).tolist()) if f in known and n not in have}
         if found:
             _write_people(cache, {**have, **found})
 
 
 def remember_people(p, uploads, cache):
     """Keeps the cut-outs by their place in the recordings, where later cuts find them."""
-    path, frames = os.path.join(uploads, f"pieces_{p['job_id']}", "people"), _numbers(p["segments"])
+    path, frames = os.path.join(uploads, f"pieces_{p['job_id']}", "people"), _numbers(p)
     known, have = _read_people(path), _read_people(cache)
-    new = {int(frames[n]): m for n, m in have.items() if n < len(frames) and int(frames[n]) not in known}
+    new = {int(frames[n]): m for n, m in have.items() if n < len(frames) and frames[n] >= 0 and int(frames[n]) not in known}
     if new:
         _write_people(path, {**known, **new})
 

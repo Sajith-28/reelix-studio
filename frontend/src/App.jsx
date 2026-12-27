@@ -10,6 +10,7 @@ import NewVersion from './components/NewVersion';
 import EditorHeader from './components/EditorHeader';
 import CaptionsPanel from './components/CaptionsPanel';
 import VideoPreview from './components/VideoPreview';
+import VoiceRecorder from './components/VoiceRecorder';
 import Timeline from './components/Timeline';
 import StyleInspector from './components/StyleInspector';
 import RenderingProgressModal from './components/RenderingProgressModal';
@@ -294,8 +295,8 @@ export default function App() {
     setCutError(null);
     setCutJob({ stage: by < 0 ? 'Going back' : 'Going forward', progress: 0, light: true });
     try {
-      const { clips, order, rough } = target.done;
-      const data = await runJob('/api/recut', { job_id: project.job_id, captions: rest.captions || project.captions, ...rough, clips, order, exact: true,
+      const { clips, order, rough, joins } = target.done;
+      const data = await runJob('/api/recut', { job_id: project.job_id, captions: rest.captions || project.captions, ...rough, clips, order, joins: joins || [], exact: true,
         pictures: rest.pictures, audio: rest.audio, ...(isClient ? { plan: rest.plan, options: rest.options } : {}) }, (j) => setCutJob({ ...j, light: true }));
       s.at += by;
       s.list.forEach((x) => { if (x.cut === was) x.cut = data.video_url; });
@@ -432,7 +433,7 @@ export default function App() {
   // Takes the backend's view of a project (after upload or re-cut) into the editor
   const openProject = (data, done = null) => {
     const rough = { enabled: Object.fromEntries((data.cuts || []).map((c) => [c.id, c.enabled])), overrides: data.overrides || {}, settings: data.settings || null };
-    setProject({ ...data, done: done || (data.segments ? { clips: discarded(data), order: data.order, rough } : null), ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
+    setProject({ ...data, done: done || (data.segments ? { clips: discarded(data), order: data.order, rough, joins: data.joins || [] } : null), ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
     setDuration(data.duration || 0);
     setCutDraft({ ...NO_DRAFT, overrides: data.overrides || {} });
     setSelectedWord(null);
@@ -598,6 +599,9 @@ export default function App() {
     const a = pieces[from].a;
     applyCuts({ more: { order }, title: 'Moving the clip', light: quick, shown: (d) => timeOf(d.segments, a, d.fps || 30) + 0.05 }).then((d) => { if (d) setClip({ track: 'video', a }); });
   };
+
+  /** Another set of transitions. `time`: the one that was changed. */
+  const handleJoins = (joins, time) => applyCuts({ more: { joins }, title: 'Making the transition', light: quick, shown: () => Math.max(0, time - 0.8) });
 
   /** Videos and photos for the main line. `list`: [{ uploaded, size, name }] or [{ file, client, name }]; `at`: seconds, null for the end. */
   const handleAddToLine = async (list, at, rest = {}) => {
@@ -848,7 +852,7 @@ export default function App() {
     changeInsert(replace, { file: got.file, name: got.topic || got.file.replace(/\.[^.]+$/, ''), ...(isClient ? { query: got.topic || old.query, source: 'own', unsure: false } : {}), ar: isClient && !old.ar ? old.ar : startSize(got.ratio).ar,
       pz: 1, px: 0, py: 0, c0: null, c1: null, seconds: got.seconds, sound: got.sound || null, peaks: got.peaks || null, vol: 1, main: 1 });
   };
-  const putAudio = async (file, time, line = 0) => {
+  const putAudio = async (file, time, line = 0, vol = 0.5) => {
     const at = project.job_id;
     setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
     try {
@@ -856,12 +860,12 @@ export default function App() {
       const id = `a${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
       const film = duration || project.duration;
       const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
-      setProject((p) => (p?.job_id !== at ? p : { ...p, audio: [...(p.audio || []), { id, sound: got.file, name: nameOf(file), line, seconds: got.seconds, peaks: got.peaks, from: 0, start, end: roundThree(Math.min(film, start + got.seconds)), vol: 0.5, main: 1 }] }));
+      setProject((p) => (p?.job_id !== at ? p : { ...p, audio: [...(p.audio || []), { id, sound: got.file, name: nameOf(file), line, seconds: got.seconds, peaks: got.peaks, from: 0, start, end: roundThree(Math.min(film, start + got.seconds)), vol, main: 1 }] }));
       setClip(null);
       setSelectedCaptionId(null);
       setSelectedElement(null);
       setInsertId(id);
-      setSaid({ text: 'Audio added at half loudness' });
+      setSaid({ text: vol < 1 ? 'Audio added at half loudness' : 'Your voice is on the timeline' });
     } catch (err) {
       setCutError(err.message);
     } finally {
@@ -869,6 +873,11 @@ export default function App() {
     }
   };
   const handleAddAudio = (file, line = 0) => putAudio(file, nowAt(), line);
+
+  // ── a voice recorded over the video ──
+  const [voice, setVoice] = useState(null); // { time, muted: how the player was before }
+  const handleVoice = () => { const t = nowAt(); setIsPlaying(false); setVoice({ time: duration - t < 1 ? 0 : t, muted: isMuted }); };
+  const voiceName = `Voice ${1 + (project?.audio || []).reduce((n, a) => Math.max(n, Number(/^Voice (\d+)$/.exec(a.name || '')?.[1] || 0)), 0)}`;
 
   /** A clip of the main video goes to a line of its own: it lies over the main video there, and what came after it moves up. */
   const handleLift = async (piece, { kind, line, start }) => {
@@ -1721,6 +1730,9 @@ export default function App() {
         onClipCaptions={handleClipCaptions}
         waits={!quick}
         onAddAudio={handleAddAudio}
+        onVoice={handleVoice}
+        onJoins={handleJoins}
+        onPlay={(t) => { setCurrentTime(t); setIsPlaying(true); }}
         onFiles={handleFiles}
         onInsert={(values) => changeInsert(chosenInsert, values)}
         onReplace={() => setAdding({ time: nowAt(), replace: chosenInsert })}
@@ -1743,6 +1755,14 @@ export default function App() {
         onDiscard={() => setVideo({ clips: discarded(project) })}
       />
       </div>
+
+      {voice && (
+        <VoiceRecorder start={voice.time} name={voiceName} isPlaying={isPlaying}
+          onRoll={() => { setIsMuted(true); setCurrentTime(voice.time); setIsPlaying(true); }}
+          onHalt={() => { setIsPlaying(false); setIsMuted(voice.muted); setCurrentTime(voice.time); }}
+          onUse={(file) => putAudio(file, voice.time, 0, 1)}
+          onClose={() => setVoice(null)} />
+      )}
 
       {adding && (
         <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} line={Boolean(adding.line)} target={adding.target ? `${adding.target.kind === 'video' ? 'Video' : 'Overlay'} ${adding.target.line + (adding.target.kind === 'video' ? 2 : 1)}` : ''} place={adding.line ? (adding.end ? 'end' : 'here') : adding.target?.kind === 'video' ? 'full' : insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />

@@ -12,6 +12,10 @@ if (process.argv[2] === 'lift') { // for the comparison with the exporter
   console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map(([style, line]) => t.lifted(style, line).yPercent)));
   process.exit(0);
 }
+if (process.argv[2] === 'seams') {
+  console.log(JSON.stringify(t.seamsOf(JSON.parse(readFileSync(0, 'utf8')))));
+  process.exit(0);
+}
 const c = (id, start, end, more = {}) => ({ id, start, end, translated_text: `text ${id}`, words: [], ...more });
 const lines = (list) => list.map((x) => x.line || 0);
 

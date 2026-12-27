@@ -209,7 +209,7 @@ def test_line_counts_are_kept(shelf):
 
 
 def test_people_are_cut_out_only_once_per_frame(tmp_path):
-    p = {"job_id": A, "segments": [(0, 10), (50, 60)]}
+    p = {"job_id": A, "source": "x.mp4", "total_frames": 100, "segments": [(0, 10), (50, 60)]}
     first, second = str(tmp_path / "cut_1.people"), str(tmp_path / "cut_2.people")
     reel._write_people(first, {3: b"three", 12: b"fifty-two"})
     reel.remember_people(p, str(tmp_path), first)

@@ -204,6 +204,37 @@ export function piecesOf(project) {
   return out;
 }
 
+/** Transitions: what a clip can come in with, and how long that takes in seconds. */
+export const JOINS = [['cross', 'Crossfade'], ['slide', 'Slide'], ['up', 'Slide up'], ['zoom', 'Zoom'], ['blur', 'Blur'], ['circle', 'Circle'], ['black', 'Black'], ['white', 'White flash']];
+export const PACES = [[0.3, 'Fast'], [0.5, 'Normal'], [0.9, 'Slow']];
+
+/** Every place where one clip changes over to another: [{ time, first, last, kind, frames, wish }]. The same rules as stretches() in reel.py. */
+export function seamsOf(project) {
+  const fps = project.fps || 30;
+  const starts = (project.recordings || []).map((m) => m.first);
+  const cuts = [];
+  (project.segments || []).forEach(([a, b]) => { const edges = [a, ...starts.filter((f) => f > a && f < b), b]; for (let i = 0; i + 1 < edges.length; i += 1) cuts.push([edges[i], edges[i + 1]]); });
+  const out = [];
+  let frame = 0;
+  cuts.forEach(([a, b], i) => {
+    if (i) {
+      const [x, y] = cuts[i - 1];
+      const most = Math.min(Math.floor((y - x) / 3), Math.floor((b - a) / 3));
+      const j = (project.joins || []).find((k) => k[0] >= a && k[0] < b);
+      if ((y !== a || starts.includes(a)) && most >= 2) out.push({ time: frame / fps, first: a, last: b, kind: j?.[1] || '', wish: j?.[2] || 0, frames: j ? 2 * Math.min(j[2] / 2, most) : 0 });
+    }
+    frame += b - a;
+  });
+  return out;
+}
+
+/** The transitions with `kind` at these seams; '' takes them away. */
+export function withJoins(project, seams, kind, seconds) {
+  const kept = (project.joins || []).filter((j) => !seams.some((s) => j[0] >= s.first && j[0] < s.last));
+  const frames = Math.min(60, Math.max(4, Math.round((seconds * (project.fps || 30)) / 2) * 2));
+  return kind ? [...kept, ...seams.map((s) => [Math.floor((s.first + s.last) / 2), kind, frames])] : kept;
+}
+
 /** The order as blocks [first, last) that hold every frame once. */
 export function blocksOf(order, total, without = []) {
   const out = [];
