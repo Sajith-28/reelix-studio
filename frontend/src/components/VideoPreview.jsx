@@ -541,7 +541,7 @@ export default function VideoPreview({
   // Esc closes the options; the arrow keys move the chosen text (Shift: further) instead of the playhead
   const chosenKeys = useRef(null);
   chosenKeys.current = (e) => {
-    if (!isSelected || isPlaying || !currentCaption || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (!isSelected || isPlaying || !currentCaption || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const step = e.shiftKey ? 5 : 1;
     const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] || [0, 0];
     if (e.key === 'Escape') setIsSelected(false);
@@ -827,7 +827,7 @@ export default function VideoPreview({
           {/* Jump -3s */}
           <button
             onClick={() => onSeek(Math.max(0, currentTime - 3))}
-            title="Jump back 3s (J or Left Arrow)"
+            title="Jump back 3 seconds"
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xs font-bold transition-all cursor-pointer"
           >
             -3s
@@ -853,7 +853,7 @@ export default function VideoPreview({
           {/* Jump +3s */}
           <button
             onClick={() => onSeek(Math.min(duration, currentTime + 3))}
-            title="Jump forward 3s (L or Right Arrow)"
+            title="Jump forward 3 seconds"
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xs font-bold transition-all cursor-pointer"
           >
             +3s

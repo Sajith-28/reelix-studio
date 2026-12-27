@@ -8,17 +8,17 @@ import UploadScreen from './components/UploadScreen';
 import CameraHand from './components/CameraHand';
 import NewVersion from './components/NewVersion';
 import EditorHeader from './components/EditorHeader';
-import CaptionsPanel from './components/CaptionsPanel';
+import CaptionsPanelNow from './components/CaptionsPanel';
 import VideoPreview from './components/VideoPreview';
 import VoiceRecorder from './components/VoiceRecorder';
 import Timeline from './components/Timeline';
-import StyleInspector from './components/StyleInspector';
+import StyleInspectorNow from './components/StyleInspector';
 import RenderingProgressModal from './components/RenderingProgressModal';
 import { TEMPLATE_PRESETS, templateToStyle } from './lib/captionStyle';
 import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
-import ClientPanel from './components/ClientPanel';
-import RoughCutPanel from './components/RoughCutPanel';
+import ClientPanelNow from './components/ClientPanel';
+import RoughCutPanelNow from './components/RoughCutPanel';
 import { apiFetch, discardProject, resolveMediaUrl, runJob, sendFile, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
@@ -28,6 +28,8 @@ import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withW
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
 import { discarded, frameAt, lifted, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
+import { steady } from './lib/steady';
+import Shortcuts from './components/Shortcuts';
 import './App.css';
 
 const DEFAULT_TEMPLATE = TEMPLATE_PRESETS.find((t) => t.id === 'trend_editorial_mix') || TEMPLATE_PRESETS[0];
@@ -42,6 +44,8 @@ const CLIENT_EXPORTS = [
 ];
 const NOT_PENDING = { dirty: false, skips: [] };
 const NO_DRAFT = { enabled: {}, overrides: {}, settings: {} };
+
+const [CaptionsPanelStill, StyleInspectorStill, ClientPanelStill, RoughCutPanelStill] = [CaptionsPanelNow, StyleInspectorNow, ClientPanelNow, RoughCutPanelNow].map(steady);
 
 export default function App() {
   // ── Session Persistence: restore from sessionStorage on mount ──
@@ -349,10 +353,19 @@ export default function App() {
     setSaid({ text: 'Everything is saved' });
   };
 
-  // Keyboard Shortcuts (Tab for play/pause, Space, C/S for split, [ ] for trim, J/L seek, Ctrl+Z/Y)
+  // ── keys ── (copying, the blade and choosing several blocks belong to the timeline)
+  const rewind = useRef(null); // { timer, speed } while J plays backwards
+  const stopRewind = () => { clearInterval(rewind.current?.timer); rewind.current = null; };
+  const usual = useRef(null); // the speed before L made it faster
+  useEffect(() => { if (!isPlaying && usual.current !== null) { setPlaybackRate(usual.current); usual.current = null; } }, [isPlaying]);
+  useEffect(() => { window.addEventListener('pointerdown', stopRewind, true); return () => { window.removeEventListener('pointerdown', stopRewind, true); stopRewind(); }; }, []);
   useEffect(() => {
     const handleKeyDown = (e) => {
-      const isInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA';
+      const el = e.target;
+      const isInput = /^(TEXTAREA|SELECT)$/.test(el.tagName) || (el.tagName === 'INPUT' && !/^(range|button|color|file)$/.test(el.type)) || el.isContentEditable;
+      const wasBack = rewind.current?.speed || 0;
+      stopRewind();
+      if (!project && e.code !== 'Tab') return;
 
       // Tab or Space for Play/Pause
       if (e.code === 'Tab' || (e.code === 'Space' && !isInput)) {
@@ -362,28 +375,35 @@ export default function App() {
       }
 
       if (isInput) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ['KeyC', 'KeyV', 'KeyD'].includes(e.code) && project) {
-        const id = insertId ?? (isClient ? selectedElement?.split('/')[0] : selectedCaptionId);
-        if (e.code === 'KeyV' ? !copied.current : !id || id === 'logo' || window.getSelection()?.toString()) return;
-        e.preventDefault();
-        if (e.code === 'KeyC') { copied.current = { id, job: project.job_id, kind: kindOf(id), e: takeBlock(id) }; setSaid({ text: 'Copied' }); }
-        else if (e.code === 'KeyV') pasteBlock();
-        else handleDuplicateBlock(id);
-        return;
-      }
+      if (el.type === 'range' && /^(Arrow|Home|End|Page)/.test(e.key)) return; // the slider moves
       if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+S must not cut a caption in two
 
       if (e.code === 'KeyK') {
         e.preventDefault();
-        setIsPlaying((prev) => !prev);
-      } else if (e.code === 'KeyJ' || e.code === 'ArrowLeft') {
+        if (!wasBack) setIsPlaying((prev) => !prev);
+      } else if (e.code === 'KeyL') {
         e.preventDefault();
-        const step = e.shiftKey ? 3 : 1;
-        setCurrentTime((prev) => Math.max(0, prev - step));
-      } else if (e.code === 'KeyL' || e.code === 'ArrowRight') {
+        if (e.repeat) return;
+        if (!isPlaying) { setIsPlaying(true); return; }
+        usual.current ??= playbackRate;
+        setPlaybackRate((v) => (v < 1.5 ? 1.5 : 2));
+        setSaid({ text: playbackRate < 1.5 ? '1.5× speed' : '2× speed' });
+      } else if (e.code === 'KeyJ') {
         e.preventDefault();
-        const step = e.shiftKey ? 3 : 1;
-        setCurrentTime((prev) => Math.min(duration, prev + step));
+        let t = nowAt();
+        const speed = wasBack ? Math.min(8, e.repeat ? wasBack : wasBack * 2) : 1;
+        setIsPlaying(false);
+        rewind.current = { speed, timer: setInterval(() => { t = Math.max(0, t - 0.08 * speed); setCurrentTime(t); if (!t) stopRewind(); }, 80) };
+        if (speed > 1) setSaid({ text: `Back at ${speed}×` });
+      } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        e.preventDefault();
+        const by = (e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 1 / (project?.fps || 30));
+        const t = nowAt();
+        setIsPlaying(false);
+        setCurrentTime(Math.max(0, Math.min(duration - 0.02, t + by)));
+      } else if (e.code === 'KeyS' && e.shiftKey) {
+        e.preventDefault();
+        cutAt(nowAt(), { all: true });
       } else if (e.code === 'KeyC' || e.code === 'KeyS') {
         e.preventDefault();
         handleSplitCaption();
@@ -727,7 +747,11 @@ export default function App() {
   // ── the timeline: everything that can be done to a block on it ──
   const [clip, setClip] = useState(null); // { track: 'video' | 'sound', a: a frame of the recording }: the chosen clip
   const clockRef = useRef(null);
+  const manyChosen = useRef(0); // how many blocks are chosen on the timeline: with several, its keys come first
   const nowAt = () => (isPlaying ? clockRef.current?.() ?? currentTime : currentTime);
+  // The caption list only shows which captions are on screen: its time moves on when another one begins
+  const spokenKey = (project?.captions || []).filter((c) => currentTime >= c.start && currentTime <= c.end).map((c) => c.id).join();
+  const spokenTime = useMemo(() => currentTime, [spokenKey, project?.captions]); // eslint-disable-line react-hooks/exhaustive-deps
   const setVideo = (values) => setProject((p) => ({ ...p, ...values })); // clips, splits, sound, lines
 
   /** Captions in order of time, on lines of their own where they overlap. `follow` is the caption that stays chosen. */
@@ -778,14 +802,15 @@ export default function App() {
   const handleMoveBlocks = (changes, how) => {
     const by = new Map(changes.map((c) => [c.id, c]));
     const still = how === 'move' && changes.every((c) => Math.abs(c.by) < 0.001);
-    const inserts = { pictures: (project.pictures || []).map((e) => (by.has(e.id) ? placed(e, by.get(e.id), how) : e)), audio: (project.audio || []).map((e) => (by.has(e.id) ? placed({ from: 0, ...e }, by.get(e.id), how) : e)) };
+    const inserts = { pictures: (project.pictures || []).map((e) => (by.has(e.id) ? placed(e, by.get(e.id), by.get(e.id).how ?? how) : e)), audio: (project.audio || []).map((e) => (by.has(e.id) ? placed({ from: 0, ...e }, by.get(e.id), by.get(e.id).how ?? how) : e)) };
     if (isClient) {
       setProject((p) => ({ ...p, ...inserts, plan: p.plan.map((e) => {
         const c = by.get(e.id);
         if (!c) return e;
-        if (e.type === 'media') return still ? { ...e, ...ontoLine(e, c.kind), line: c.line } : placed(e, c, how, ['t0', 't1']);
+        if (e.type === 'media') return still ? { ...e, ...ontoLine(e, c.kind), line: c.line } : placed(e, c, c.how ?? how, ['t0', 't1']);
+        const side = c.how ?? how;
         const [t0, t1] = [roundThree(c.start), roundThree(c.end)];
-        return { ...e, line: c.line, ...(how === 'start' ? { t0 } : how === 'end' ? { t1 } : still ? {} : { t0, t1, moved: roundThree((e.moved || 0) + c.by) }) };
+        return { ...e, line: c.line, ...(side === 'start' ? { t0 } : side === 'end' ? { t1 } : still ? {} : { t0, t1, moved: roundThree((e.moved || 0) + c.by) }) };
       }) }));
       return null;
     }
@@ -981,19 +1006,6 @@ export default function App() {
     }
   };
 
-  /** Two halves of a picture or a sound at `time`. */
-  const splitInsert = (id, time) => {
-    const item = timelineItems.find((x) => x.id === id);
-    if (!item || time < item.start + 0.1 || time > item.end - 0.1) { setSaid({ text: 'Move the playhead into the block first' }); return; }
-    const kind = kindOf(id);
-    const key = listOf(kind);
-    const names = kind === 'plan' ? ['t0', 't1'] : ['start', 'end'];
-    const next = `${kind === 'sound' ? 'a' : 'm'}${Date.now()}`;
-    const c = { by: time - item.start, line: item.line, start: item.start, end: item.end };
-    setProject((p) => ({ ...p, [key]: p[key].flatMap((e) => (e.id !== id ? [e] : [placed(placed(kind === 'sound' ? { from: 0, ...e } : e, { ...c, by: 0 }, 'move', names), { ...c, end: time }, 'end', names),
-      { ...placed(placed(kind === 'sound' ? { from: 0, ...e } : e, { ...c, by: 0 }, 'move', names), { ...c, start: time }, 'start', names), id: next }])) }));
-    pickLater(next, kind);
-  };
   const pickLater = (id, kind) => { if (kind === 'plan') setSelectedElement(id); else setInsertId(id); };
 
   // A new text at the playhead, on the first line that is free there
@@ -1018,19 +1030,45 @@ export default function App() {
   };
   const handleAddCaptionLine = handleAddText;
 
-  const handleDuplicateBlock = (id) => {
-    const kind = kindOf(id);
-    if (kind === 'sound' || kind === 'media') {
-      const copy = `${kind === 'sound' ? 'a' : 'm'}${Date.now()}`;
-      const key = listOf(kind);
-      setProject((p) => ({ ...p, [key]: p[key].flatMap((e) => (e.id === id ? [e, { ...e, id: copy }] : [e])) }));
-      setInsertId(copy);
-      return;
+  /** Copies of blocks: [{ kind, e, at: where it stood, start, end, line, onto: another kind of line }]. Returns their new ids; the first one is chosen. */
+  const putCopies = (list) => {
+    const stamp = Date.now();
+    const more = { pictures: [...(project.pictures || [])], audio: [...(project.audio || [])] };
+    const [texts, plan, ids] = [[], [], []];
+    const free = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
+    list.filter((x) => x.start < duration - 0.05).forEach(({ kind, e, at, start, end, line = e.line || 0, onto }, i) => {
+      const [from, to] = [roundThree(start), roundThree(Math.min(end, Math.max(duration, start + 0.1)))];
+      if (kind === 'sound' || kind === 'media') {
+        const id = `${kind === 'sound' ? 'a' : 'm'}${stamp}${i}`;
+        more[listOf(kind)].push({ ...e, ...ontoLine(e, onto), id, line, start: from, end: to });
+        ids.push(id);
+      } else if (isClient) {
+        plan.push({ ...e, id: `n${stamp}${i}`, line, t0: from, t1: to, moved: roundThree((e.moved || 0) + start - at) });
+        ids.unshift(`n${stamp}${i}`);
+      } else texts.push({ ...shifted(e, start - at), id: free + texts.length, line, end: to });
+    });
+    if (!texts.length && !ids.length) return null;
+    setClip(null);
+    if (texts.length) {
+      const now = putCaptions([...project.captions, ...texts], texts.map((c) => c.id), texts[0].id, more);
+      setInsertId(null);
+      return [...texts.map((c) => now.get(c.id)), ...ids];
     }
-    if (isClient) { duplicateElement(id); return; }
-    const c = project.captions.find((x) => x.id === id);
-    const copy = Math.max(...project.captions.map((x) => x.id)) + 1;
-    putCaptions([...project.captions, { ...c, id: copy }], [copy], copy);
+    setProject((p) => ({ ...p, ...more, ...(plan.length ? { plan: [...p.plan, ...plan] } : {}) }));
+    if (plan.length) { setInsertId(null); setSelectedElement(ids[0]); } else { setSelectedCaptionId(null); setSelectedElement(null); setInsertId(ids[0]); }
+    return ids;
+  };
+  const taken = (id) => {
+    const kind = kindOf(id);
+    const { start, end, line } = timelineItems.find((x) => x.id === id);
+    return { kind, e: kind === 'text' ? (isClient ? project.plan : project.captions).find((x) => x.id === id) : project[listOf(kind)].find((x) => x.id === id), at: start, start, end, line: line || 0 };
+  };
+
+  /** `by`: seconds the copies stand later; `places`: Map(id → { kind, line }) where they were dragged to. */
+  const handleDuplicateBlock = (which, by = 0, places = null) => {
+    const ids = [].concat(which);
+    if (isClient && ids.length === 1 && !places && kindOf(ids[0]) !== 'sound' && kindOf(ids[0]) !== 'media') { duplicateElement(ids[0]); return null; }
+    return putCopies(ids.map((id) => { const x = taken(id); const to = places?.get(id); return { ...x, start: x.start + by, end: x.end + by, line: to?.line ?? x.line, onto: to?.kind }; }));
   };
 
   /** A text and the one after it on the same line become one. */
@@ -1109,27 +1147,15 @@ export default function App() {
 
   // ── copy and paste ──
   const copied = useRef(null);
-  const takeBlock = (id) => { const kind = kindOf(id); const item = timelineItems.find((x) => x.id === id); return { ...(kind === 'text' ? (isClient ? project.plan.find((e) => e.id === id) : project.captions.find((c) => c.id === id)) : project[listOf(kind)].find((e) => e.id === id)), at: item.start, long: item.end - item.start }; };
-  const pasteBlock = () => {
-    const { kind, job, e: { at, long, ...e } } = copied.current;
-    if (job !== project.job_id) { setSaid({ text: 'Copied in another project' }); return; }
-    const start = roundThree(Math.min(nowAt(), Math.max(0, duration - 0.3)));
-    const end = roundThree(Math.min(duration, start + long));
-    const id = `${kind === 'sound' ? 'a' : kind === 'media' ? 'm' : 'n'}${Date.now()}`;
-    if (kind === 'sound' || kind === 'media') {
-      const key = listOf(kind);
-      setProject((p) => ({ ...p, [key]: [...(p[key] || []), { ...e, id, start, end }] }));
-      setSelectedCaptionId(null);
-      setSelectedElement(null);
-      setInsertId(id);
-    } else if (isClient) {
-      setProject((p) => ({ ...p, plan: [...p.plan, { ...e, id, t0: start, t1: end, moved: roundThree((e.moved || 0) + start - at) }] }));
-      setSelectedElement(id);
-    } else {
-      const n = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
-      putCaptions([...project.captions, { ...shifted(e, start - at), id: n, end }], [n], n);
-    }
-    setSaid({ text: 'Pasted' });
+  const handleCopy = (ids) => { copied.current = { job: project.job_id, list: ids.map(taken) }; setSaid({ text: ids.length > 1 ? `${ids.length} blocks copied` : 'Copied' }); };
+  const handlePaste = () => {
+    if (!copied.current) return null;
+    const { job, list } = copied.current;
+    if (job !== project.job_id) { setSaid({ text: 'Copied in another project' }); return null; }
+    const by = Math.min(nowAt(), Math.max(0, duration - 0.3)) - Math.min(...list.map((x) => x.start));
+    const ids = putCopies(list.map((x) => ({ ...x, start: x.start + by, end: x.end + by })));
+    if (ids) setSaid({ text: 'Pasted' });
+    return ids;
   };
 
   const handleDeleteBlocks = (ids) => {
@@ -1147,29 +1173,77 @@ export default function App() {
   };
   const chosenClip = () => (clip && canCut ? piecesOf(project).findIndex((p) => p.a <= clip.a && p.b > clip.a) : -1);
 
-  // Splits the chosen clip or text at the playhead; with nothing chosen, the text that is on screen
+  // ── cutting ──
+  const [snip, setSnip] = useState(null); // { time, n }: where something was just cut, for the flash on the timeline
+  /** One text as two. A single word stays in both halves. */
+  const cutText = (c, time) => {
+    const words = splitWords(c.translated_text);
+    if (words.length < 2) {
+      const [w] = wordsOf(c);
+      const { wid: _, ...bare } = w || { word: '' };
+      return [{ ...c, end: time, words: w ? [{ ...w, end: Math.min(w.end, time) }] : [] }, { ...c, start: time, words: w ? [{ ...bare, start: time, end: Math.max(w.end, time + 0.05) }] : [] }];
+    }
+    const aligned = (c.words || []).length === words.length ? c : withText(c, c.translated_text);
+    const next = aligned.words.findIndex((w) => (w.start + w.end) / 2 >= time);
+    return splitCaption(aligned, Math.max(1, Math.min(words.length - 1, next === -1 ? words.length - 1 : next)), time);
+  };
+  /** Cuts at `time`: the blocks with these `ids`, the clip of the main video there, or everything. The second half is chosen. */
+  const cutAt = (at, { ids = [], onClip = false, all = false, track = 'video' }) => {
+    if (!project) return false;
+    const time = roundThree(at);
+    const stamp = Date.now();
+    let n = 0;
+    let last = null;
+    const halves = (kind, e) => {
+      const item = (all || ids.includes(e.id)) && timelineItems.find((x) => x.id === e.id);
+      if (!item || time < item.start + 0.1 || time > item.end - 0.1) return [e];
+      const names = kind === 'plan' ? ['t0', 't1'] : ['start', 'end'];
+      const c = { by: 0, line: item.line, start: item.start, end: item.end };
+      const whole = placed(kind === 'sound' ? { from: 0, ...e } : e, c, 'move', names);
+      last = { kind, id: `${kind === 'sound' ? 'a' : 'm'}${stamp}${n}` };
+      n += 1;
+      return [{ ...placed(whole, { ...c, end: time }, 'end', names), ...(e.fadeOut ? { fadeOut: 0 } : {}) }, { ...placed(whole, { ...c, by: time - item.start, start: time }, 'start', names), ...(e.fadeIn ? { fadeIn: 0 } : {}), id: last.id }];
+    };
+    const more = {};
+    if (project.pictures?.length) more.pictures = project.pictures.flatMap((e) => halves('media', e));
+    if (project.audio?.length) more.audio = project.audio.flatMap((e) => halves('sound', e));
+    let captions = null;
+    let text = null;
+    if (isClient) more.plan = project.plan.flatMap((e) => (e.type === 'media' ? halves('plan', e) : [e]));
+    else {
+      let free = Math.max(0, ...project.captions.map((c) => c.id));
+      const list = project.captions.flatMap((c) => {
+        if (!(all || ids.includes(c.id)) || time < c.start + 0.05 || time > c.end - 0.05) return [c];
+        const [a, b] = cutText(c, time);
+        free += 1;
+        n += 1;
+        text = free;
+        return [a, { ...b, id: free }];
+      });
+      if (text !== null) captions = list;
+    }
+    const splits = (all || onClip) && canCut ? splitAt(project, time) : null;
+    if (!n && !splits) {
+      setSaid({ text: ids.length && isClient && kindOf(ids[0]) === 'text' ? 'An Ameen title stays in one piece. Use Duplicate for a second one' : onClip && !canCut ? 'Open this project again to split its clips' : ids.length ? 'Move the playhead into the block first' : 'There is a cut here already' });
+      return false;
+    }
+    if (splits) more.splits = splits;
+    setSnip({ time, n: stamp });
+    if (captions) putCaptions(captions, [], all ? null : text, more);
+    else setVideo(more);
+    if (all) { setSelectedCaptionId(null); setSelectedElement(null); setInsertId(null); setClip(null); setSaid({ text: 'Everything split here' }); return true; }
+    if (splits) { setSelectedCaptionId(null); setSelectedElement(null); setInsertId(null); setClip({ track, a: frameAt(project.segments, time, project.fps || 30) }); }
+    else if (last) { setClip(null); pickLater(last.id, last.kind); }
+    else setClip(null);
+    return true;
+  };
+  // Splits the chosen clip or block at the playhead; with nothing chosen, the text that is on screen
   const handleSplitCaption = () => {
     if (!project) return;
     const time = nowAt();
-    if (chosenInsert && !clip) { splitInsert(chosenInsert, time); return; }
+    if (chosenInsert && !clip) { cutAt(time, { ids: [chosenInsert] }); return; }
     const text = isClient || clip ? null : project.captions.find((c) => c.id === selectedCaptionId && time > c.start && time < c.end) || project.captions.find((c) => time > c.start && time < c.end);
-    if (!text) {
-      const splits = canCut ? splitAt(project, time) : null;
-      if (!splits) { setSaid({ text: canCut ? 'There is a cut here already' : 'Open this project again to split its clips' }); return; }
-      setVideo({ splits });
-      setClip({ track: clip?.track || 'video', a: frameAt(project.segments, time, project.fps || 30) });
-      setSelectedCaptionId(null);
-      setSelectedElement(null);
-      return;
-    }
-    const words = splitWords(text.translated_text);
-    if (words.length < 2) { setSaid({ text: 'One word cannot be split' }); return; }
-    const aligned = (text.words || []).length === words.length ? text : withText(text, text.translated_text);
-    const next = aligned.words.findIndex((w) => (w.start + w.end) / 2 >= time);
-    const index = Math.max(1, Math.min(words.length - 1, next === -1 ? words.length - 1 : next));
-    const [first, second] = splitCaption(aligned, index, time);
-    const id = Math.max(...project.captions.map((c) => c.id)) + 1;
-    putCaptions(project.captions.flatMap((c) => (c.id === text.id ? [first, { ...second, id }] : [c])), [], id);
+    cutAt(time, text ? { ids: [text.id] } : { onClip: true, track: clip?.track });
   };
 
   // Puts the start or the end of the chosen block on the playhead
@@ -1540,7 +1614,7 @@ export default function App() {
           </div>
         )}
         {project.cuts && (leftTab === 'cuts' || isClient) ? (
-          <RoughCutPanel
+          <RoughCutPanelStill
             project={project}
             draft={cutDraft}
             dirty={cutDirty}
@@ -1550,7 +1624,7 @@ export default function App() {
             onAudition={handleAudition}
           />
         ) : (
-        <CaptionsPanel
+        <CaptionsPanelStill
           onReplace={handleReplace}
           onJoin={handleJoin}
           onRegroup={handleRegroup}
@@ -1560,7 +1634,7 @@ export default function App() {
           selectedWord={selectedWord}
           onSelectWord={setSelectedWord}
           onMoveWord={handleMoveWord}
-          currentTime={currentTime}
+          currentTime={spokenTime}
           onSelectCaption={(id, start) => {
             setSelectedCaptionId(id);
             setCurrentTime(start);
@@ -1608,6 +1682,7 @@ export default function App() {
               onElement={updateElement}
               onOptions={updateOptions}
               onDuplicate={duplicateElement}
+              many={manyChosen}
               onDelete={deleteElement}
               onTogglePlay={() => setIsPlaying((on) => !on)}
               onPause={pause}
@@ -1658,7 +1733,7 @@ export default function App() {
         {/* Right Column: Style & Template Inspector */}
         <div className={`studio-side lg:contents max-lg:order-2 max-lg:flex-1 max-lg:min-h-0 ${sheet === 'style' ? '' : 'hidden'}`}>
         {isClient ? (
-          <ClientPanel
+          <ClientPanelStill
             project={project}
             plan={project.plan || []}
             options={project.options || {}}
@@ -1676,7 +1751,7 @@ export default function App() {
             onSeek={(t) => { if (t !== undefined) { setIsPlaying(false); setCurrentTime(t); } return currentTime; }}
           />
         ) : (
-        <StyleInspector
+        <StyleInspectorStill
           styleConfig={shownStyle}
           scope={styled ? { text: styled.translated_text, one: oneText, own: Boolean(styled.style) } : null}
           onScope={(one) => setScopeOf({ id: styled.id, one })}
@@ -1748,6 +1823,12 @@ export default function App() {
         onSplit={handleSplitCaption}
         onTrimHere={handleTrimHere}
         onDuplicate={handleDuplicateBlock}
+        onCopy={handleCopy}
+        onPaste={handlePaste}
+        onCut={cutAt}
+        snip={snip}
+        many={manyChosen}
+        onShortcuts={() => setShowShortcutsModal(true)}
         onDelete={handleDeleteBlocks}
         onVideo={setVideo}
         onToggleClip={toggleClipOf}
@@ -1792,87 +1873,7 @@ export default function App() {
       {said && <p role="status" className="fixed left-1/2 -translate-x-1/2 bottom-48 z-[60] px-4 py-2 rounded-full bg-slate-950/90 border border-slate-600 text-sm font-bold text-slate-50 pointer-events-none">{said.text}</p>}
 
       {/* Keyboard Shortcuts Modal */}
-      {showShortcutsModal && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-lg w-full space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                <span>⌨️</span> Studio Keyboard Shortcuts
-              </h3>
-              <button
-                onClick={() => setShowShortcutsModal(false)}
-                className="text-slate-400 hover:text-slate-200 text-sm font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Play / Pause</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Tab / Space</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Cut / Split at Playhead</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">C / S</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Trim Start to Playhead</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">[</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Trim End to Playhead</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">]</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Seek -1s / +1s</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">J / L or ← / →</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Seek -3s / +3s</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Shift + ← / →</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Start from beginning / End</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Home / End</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Pick more words on the video</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Shift + Click</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Resize caption text</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Ctrl + Scroll</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Zoom the timeline</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Ctrl + Scroll</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Choose more blocks on the timeline</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Shift + Click</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Delete the chosen block or clip</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Delete</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Mute Audio</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">M</span>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
-                <span className="text-slate-300">Undo / Redo</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Ctrl + Z / Ctrl + Shift + Z</span>
-              </div>
-            </div>
-            <button
-              onClick={() => setShowShortcutsModal(false)}
-              className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg text-xs transition-all cursor-pointer"
-            >
-              Got it!
-            </button>
-          </div>
-        </div>
-      )}
+      {showShortcutsModal && <Shortcuts onClose={() => setShowShortcutsModal(false)} />}
 
       {/* Futuristic Export Rendering Progress Overlay */}
       {isExportingVideo && (

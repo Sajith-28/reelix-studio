@@ -229,3 +229,12 @@ input[type='range'] { accent-color: var(--color-marigold); }
 @keyframes seam-cut { 0%, 42% { opacity: 0; } 43%, 100% { opacity: 1; } }
 @keyframes seam-veil { 0%, 25%, 60%, 100% { opacity: 0; } 42% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .seam { animation-delay: -1s; animation-play-state: paused; } }
+
+/* ── timeline: the pointer keeps its shape while something is pulled, wherever it goes ── */
+body[data-pulling] { user-select: none; }
+body[data-pulling='move'] * { cursor: grabbing !important; }
+body[data-pulling='edge'] *, body[data-pulling='seek'] * { cursor: ew-resize !important; }
+body[data-pulling='box'] * { cursor: crosshair !important; }
+.blade [data-lane], .blade [data-lane] *, .blade [data-clip], .blade [data-clip] * { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24'%3E%3Cpath d='M2 2v9l4 3h13a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3z' fill='%23fff' stroke='%23000' stroke-width='1.4'/%3E%3Cpath d='M8 7h8' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") 2 3, crosshair !important; }
+.snip { width: 3px; margin-left: -1.5px; background: white; box-shadow: 0 0 18px 4px var(--color-marigold); animation: snip 0.45s ease-out forwards; }
+@keyframes snip { 0% { opacity: 1; transform: scaleY(0); transform-origin: top; } 35% { opacity: 1; transform: scaleY(1); transform-origin: top; } 100% { opacity: 0; } }

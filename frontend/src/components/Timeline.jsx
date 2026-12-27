@@ -33,6 +33,7 @@ const TONES = {
 };
 
 const PATHS = {
+  pick: 'M5 3l14 8-6 1.8L10 19z', blade: 'M4 5h16v10l-3 4H7l-3-4zM8.5 10.5h7',
   mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6', join: 'M4 6l8 6-8 6zM20 6l-8 6 8 6z',
   layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5', help: 'M9 9a3 3 0 1 1 4 2.8c-.7.3-1 .9-1 1.7M12 17h.01', add: 'M12 5v14M5 12h14', picture: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01', note: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z', split: 'M12 3v18M7 8l-4 4 4 4M17 8l4 4-4 4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', back: 'M4 4v6h6M4.5 10a8 8 0 1 1-.4 5',
   in: 'M7 4v16M20 12H11M14 8l-4 4 4 4', out: 'M17 4v16M4 12h9M10 8l4 4-4 4', magnet: 'M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4', fit: 'M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3',
@@ -54,7 +55,7 @@ export default function Timeline({
   selected = null, onSelect, clip = null, onClip, onSeek, onPause,
   onTreat, onClipPreview, onJoin, onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
   insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, onVoice, onJoins, onPlay, busy = false, // insert: { kind, e } of the chosen picture or sound
-  onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onDelete, onVideo, onToggleClip, onApply, onDiscard,
+  onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onCopy, onPaste, onCut, snip = null, many, onShortcuts, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
   const fps = project.fps || 30;
   const canCut = Boolean(project.segments?.length);
@@ -93,7 +94,13 @@ export default function Timeline({
   }, [scale]);
   const wheel = useRef(null);
   wheel.current = (e) => {
-    if (!e.ctrlKey && !e.metaKey) return;
+    const el = view.current;
+    if (!e.ctrlKey && !e.metaKey) { // a plain wheel goes along the video when there is nothing above or below
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || el.scrollHeight > el.clientHeight + 2) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaMode ? e.deltaY * 30 : e.deltaY;
+      return;
+    }
     e.preventDefault();
     zoomTo(zoomNow * Math.exp(-clamp(e.deltaY, -120, 120) * 0.0035), clamp(e.clientX - view.current.getBoundingClientRect().left - head, 0, room - head));
   };
@@ -118,7 +125,7 @@ export default function Timeline({
     if (x < el.scrollLeft || x > el.scrollLeft + wide - 24) el.scrollLeft = page ? x - 40 : x - wide / 2;
   };
   useLayoutEffect(() => {
-    if (!isPlaying) { place(currentTime); return undefined; }
+    if (!isPlaying) { place(held.current?.time ?? currentTime); return undefined; }
     let raf = 0;
     const tick = () => { const t = now(); place(t); if (!live.current) inSight(t, true); raf = requestAnimationFrame(tick); };
     tick();
@@ -128,6 +135,19 @@ export default function Timeline({
   useEffect(() => { if (!isPlaying && !live.current) inSight(currentTime, false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTime]);
+
+  // While the playhead is pulled its line is moved here on every frame; the picture follows as fast as the video can be read
+  const held = useRef(null); // { time, sent: when, timer }
+  const seekSoon = (t) => {
+    const h = held.current ||= { sent: 0, timer: 0 };
+    h.time = t;
+    place(t);
+    clearTimeout(h.timer);
+    const send = () => { h.sent = performance.now(); onSeek(h.time); };
+    const wait = 55 - (performance.now() - h.sent);
+    if (wait <= 0) send(); else h.timer = setTimeout(send, wait);
+  };
+  const seekDone = () => { const h = held.current; if (!h) return; clearTimeout(h.timer); held.current = null; onSeek(h.time); };
 
   // ── what is being dragged ──
   const live = useRef(null);
@@ -146,21 +166,29 @@ export default function Timeline({
     [project.segments, project.auto, project.clips, canCut]);
   const sound = shownProject.sound || [];
 
+  const same = useRef(new WeakMap()); // the block made from an item last time: one that did not change is not drawn again
   const blocks = useMemo(() => {
-    const list = drag?.list ? items.map((i) => ({ ...i, ...drag.list.get(i.id) })) : items;
+    const made = (i, line) => {
+      const was = same.current.get(i);
+      if (was && was.line === line) return was;
+      const b = { ...i, kind: i.kind || 'text', line };
+      same.current.set(i, b);
+      return b;
+    };
+    const list = drag?.list ? items.map((i) => (drag.list.has(i.id) ? { ...i, ...drag.list.get(i.id) } : i)) : items;
     const moved = drag?.list ? [...drag.list.keys()] : [];
     return KINDS.flatMap((kind) => {
-      const own = list.map((i) => (i.kind ? i : { ...i, kind: 'text' })).filter((i) => i.kind === kind);
+      const own = list.filter((i) => (i.kind || 'text') === kind);
       const at = pack(own, moved);
-      return own.map((i) => ({ ...i, kind, line: at.get(i.id) }));
+      return own.map((i) => made(i, at.get(i.id)));
     });
   }, [items, drag]);
   /** The rows of one kind: as many as are needed, one more while something is dragged there. */
   const rowsOf = (kind) => {
-    const used = blocks.reduce((n, b) => (b.kind === kind ? Math.max(n, b.line + 1) : n), 0);
+    const used = blocks.reduce((n, b) => ((b.kind || 'text') === kind ? Math.max(n, b.line + 1) : n), 0);
     const floor = kind === 'text' || kind === 'media' ? 1 : 0;
     const least = Math.max(floor, kind === 'text' ? project.lines || 1 : project.rows?.[kind] || 0);
-    const held = drag?.moving ? blocks.some((b) => b.kind === kind && drag.list.has(b.id)) : Boolean(drag?.lift || drag?.reorder) && kind === 'video';
+    const held = drag?.moving ? blocks.some((b) => (b.kind || 'text') === kind && drag.list.has(b.id)) : Boolean(drag?.lift || drag?.reorder) && kind === 'video';
     const n = Math.max(least, used);
     return { used, floor, n: n + (held && used >= n ? 1 : 0) }; // while something is held there is a free line below its own to drop it on; none above, that would move the target away
   };
@@ -170,34 +198,49 @@ export default function Timeline({
   const time = (e) => (e.clientX - inner.current.getBoundingClientRect().left - head) / scale;
   const points = (without = []) => [0, film, now(), ...pieces.flatMap((p) => [p.start, p.end]), ...items.filter((i) => !without.includes(i.id)).flatMap((i) => [i.start, i.end])];
 
-  /** Follows the pointer until it is let go. `move(e)` returns what to show; `done(shown)` keeps it. Esc puts everything back. */
-  const follow = (e, move, done, tap) => {
+  /**
+   * Follows the pointer until it is let go, once per frame. `move(e)` returns what to show; `done(shown)` keeps it. Esc puts
+   * everything back. Near the edge of what is visible the timeline moves along, also while the pointer rests there.
+   */
+  const follow = (e, move, done, tap, look = 'move') => {
     e.stopPropagation();
     if (e.button) return;
     const from = [e.clientX, e.clientY];
     const mine = {};
     live.current = mine;
-    let shown = null;
-    let on = false;
+    let [shown, on, last, fresh, raf] = [null, false, null, false, 0];
+    const slide = () => {
+      const el = view.current;
+      const box = el.getBoundingClientRect();
+      const push = (over) => (over > 0 ? Math.min(22, 3 + over / 3) : 0);
+      const [x, y] = [push(last.clientX - box.right + 36) - push(box.left + head + 30 - last.clientX), look === 'edge' || look === 'seek' ? 0 : push(last.clientY - box.bottom + 14) - push(box.top + RULER - last.clientY)];
+      const was = [el.scrollLeft, el.scrollTop];
+      if (x) el.scrollLeft += x;
+      if (y) el.scrollTop += y;
+      return el.scrollLeft !== was[0] || el.scrollTop !== was[1];
+    };
+    const step = () => { fresh = false; shown = move(last); showDrag(shown); };
+    const frame = () => { raf = requestAnimationFrame(frame); if (slide() || fresh) step(); };
     const onMove = (ev) => {
       if (ev.pointerId !== e.pointerId) return;
-      if (!on && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) < (e.pointerType === 'touch' ? 8 : 4)) return;
-      if (!on) { on = true; onPause(); }
-      const box = view.current.getBoundingClientRect(); // at the edge of what is visible, the timeline moves along
-      if (ev.clientX > box.right - 28) view.current.scrollLeft += 12;
-      else if (ev.clientX < box.left + head + 28) view.current.scrollLeft -= 12;
-      shown = move(ev);
-      showDrag(shown);
+      if (!on && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) < (e.pointerType === 'touch' ? 8 : 3)) return;
+      last = ev;
+      fresh = true;
+      if (!on) { on = true; onPause(); document.body.dataset.pulling = look; frame(); }
     };
     const end = (ok) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
       window.removeEventListener('keydown', key, true);
+      cancelAnimationFrame(raf);
+      delete document.body.dataset.pulling;
+      if (ok && fresh) step(); // exactly where it was let go
       if (live.current === mine) live.current = null;
       showDrag(null);
       if (ok && on && shown) done(shown);
       else if (ok && !on) tap?.();
+      seekDone();
     };
     const up = (ev) => { if (ev.pointerId === e.pointerId) end(true); };
     const cancel = (ev) => { if (ev.pointerId === e.pointerId) end(false); };
@@ -207,13 +250,66 @@ export default function Timeline({
     window.addEventListener('pointercancel', cancel);
     window.addEventListener('keydown', key, true);
   };
+  const reachOf = (ev) => (snapping && !ev.ctrlKey && !ev.metaKey ? REACH / scale : 0); // Ctrl held down: no snapping for a moment
 
   const scrub = (e) => {
     if (e.button) return;
-    const go = (ev) => onSeek(clamp(time(ev), 0, total - 0.02));
+    const cuts = pieces.map((p) => p.start);
+    const go = (ev) => { const t = time(ev); seekSoon(clamp(ev.shiftKey ? nearest(t, [...cuts, ...items.flatMap((i) => [i.start, i.end])], 14 / scale) ?? t : t, 0, total - 0.02)); };
     onPause();
     go(e);
-    follow(e, (ev) => { go(ev); return null; }, () => {});
+    follow(e, (ev) => { go(ev); return null; }, () => {}, null, 'seek');
+  };
+
+  /** Pulls a box over an empty place: every block it touches is chosen. A click there goes to that moment. */
+  const lasso = (e) => {
+    if (e.button || e.pointerType === 'touch') return;
+    if (tool === 'blade') { slice(e, null); return; }
+    const spot = (ev) => { const o = inner.current.getBoundingClientRect(); return [Math.max(head, ev.clientX - o.left), Math.max(RULER, ev.clientY - o.top)]; };
+    const [x0, y0] = spot(e);
+    const before = e.shiftKey || e.ctrlKey || e.metaKey ? chosen : [];
+    const go = clamp(time(e), 0, total - 0.02);
+    follow(e, (ev) => {
+      const [x1, y1] = spot(ev);
+      const box = { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) };
+      const o = inner.current.getBoundingClientRect();
+      const hits = [...inner.current.querySelectorAll('[data-block]')].filter((el) => { const q = el.getBoundingClientRect(); return q.left - o.left < box.right && q.right - o.left > box.left && q.top - o.top < box.bottom && q.bottom - o.top > box.top; }).map((el) => el.dataset.block);
+      return { box, hits: items.filter((i) => before.includes(i.id) || hits.includes(String(i.id))).map((i) => i.id) };
+    }, (got) => chooseAll(got.hits), () => { onSelect(null); onClip(null); setMore([]); onSeek(go); }, 'box');
+  };
+  const chooseAll = (ids) => {
+    if (!ids.length) { onSelect(null); onClip(null); setMore([]); return; }
+    onSelect(ids[0]);
+    setMore(ids.slice(1), ids[0]);
+  };
+
+  // ── the blade ──
+  const [tool, setTool] = useState('pick');
+  const knife = useRef(null); // the line under the pointer
+  /** The moment under the pointer; it holds on to the playhead and to the edges of other blocks. */
+  const sliceTime = (e, but = null) => {
+    const t = time(e);
+    const near = reachOf(e) ? nearest(t, [now(), ...items.filter((i) => i.id !== but && !(Math.abs(i.start - t) < 0.02)).flatMap((i) => [i.start, i.end])], reachOf(e)) : null;
+    return clamp(near ?? t, 0, total);
+  };
+  const slice = (e, what) => { // what: { id } or { clip: track }; with Shift everything is cut
+    e.preventDefault();
+    e.stopPropagation();
+    const t = sliceTime(e, what?.id);
+    onPause();
+    if (e.shiftKey) onCut(t, { all: true });
+    else if (what?.id !== undefined) onCut(t, { ids: [what.id] });
+    else if (what?.clip) onCut(t, { onClip: true, track: what.clip });
+  };
+  const showKnife = (e) => {
+    const el = knife.current;
+    if (!el) return;
+    const inside = e && e.clientX > view.current.getBoundingClientRect().left + head;
+    el.style.opacity = inside ? 1 : 0;
+    if (!inside) return;
+    const t = sliceTime(e, Number(e.target.closest?.('[data-block]')?.dataset.block) || e.target.closest?.('[data-block]')?.dataset.block);
+    el.style.transform = `translateX(${head + t * scale}px)`;
+    el.firstChild.textContent = clock(t);
   };
 
   const choose = (id, add) => {
@@ -227,6 +323,8 @@ export default function Timeline({
 
   const grabBlock = (e, item) => {
     if (e.button) return;
+    if (tool === 'blade') { slice(e, { id: item.id }); return; }
+    const copy = e.altKey;
     const start = time(e);
     const order = () => [...inner.current.querySelectorAll('[data-lane]')].map((el) => el.dataset.lane);
     const from = order().indexOf(laneAt(e.clientX, e.clientY));
@@ -236,10 +334,10 @@ export default function Timeline({
     const lines = new Map(blocks.map((b) => [b.id, b.line]));
     const magnets = points(group.map((i) => i.id));
     follow(e, (ev) => {
-      const { by, snap } = moveBy(group, time(ev) - start, { points: magnets, reach: snapping && !ev.altKey ? REACH / scale : 0, duration: total });
+      const { by, snap } = moveBy(group, time(ev) - start, { points: magnets, reach: reachOf(ev), duration: total });
       const under = laneAt(ev.clientX, ev.clientY);
       const kind = item.kind || 'text';
-      if (under === 'main' && !inGroup && FAMILY.video.includes(kind)) { // let go here, it becomes a clip of the main video
+      if (under === 'main' && !copy && !inGroup && FAMILY.video.includes(kind)) { // let go here, it becomes a clip of the main video
         const t = time(ev);
         const to = pieces.findIndex((x) => t < (x.start + x.end) / 2);
         return { main: true, reorder: { from: -1, to: to < 0 ? pieces.length : to }, note: { x: ev.clientX, y: ev.clientY, text: 'Let go to put it on the main line' } };
@@ -247,30 +345,47 @@ export default function Timeline({
       const [onto, line] = under && under !== 'main' ? [under.split('-')[0], Number(under.split('-')[1])] : [];
       const lanes = order();
       const down = under && from >= 0 ? lanes.indexOf(under) - from : 0;
-      return { moving: true, by, snap, list: new Map(group.map((i) => [i.id, { start: i.start + by, end: i.end + by,
-        ...(inGroup ? { line: Math.max(0, lines.get(i.id) + down) } : onto && FAMILY[kind].includes(onto) ? { kind: onto, line } : { line: lines.get(i.id) }) }])), note: { x: ev.clientX, y: ev.clientY, text: `${clock(group[0].start + by)}  (${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s)` } };
+      return { moving: true, copy, from: group.map((i) => ({ ...i, kind: i.kind || 'text', line: lines.get(i.id) })), by, snap, list: new Map(group.map((i) => [i.id, { start: i.start + by, end: i.end + by,
+        ...(inGroup ? { line: Math.max(0, lines.get(i.id) + down) } : onto && FAMILY[kind].includes(onto) ? { kind: onto, line } : { line: lines.get(i.id) }) }])), note: { x: ev.clientX, y: ev.clientY, text: `${copy ? 'Copy to ' : ''}${clock(group[0].start + by)}  (${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s)` } };
     }, (got) => {
       if (!inGroup && item.id !== selected) choose(item.id, false);
       if (got.main) { onToMain(item.id, got.reorder.to < pieces.length ? pieces[got.reorder.to].start : null); return; }
+      if (got.copy) { chooseCopies(onDuplicate([...got.list.keys()], got.by, got.list)); return; }
       const ids = onMove([...got.list].map(([id, v]) => ({ id, by: got.by, ...v })), 'move'); // captions are numbered by time, so they may have new numbers
       if (ids && inGroup) setMore(more.map((id) => ids.get(id) ?? id), ids.get(selected) ?? selected);
     }, () => { choose(item.id, add); if (!add && !inGroup && (now() < item.start || now() >= item.end)) onSeek(item.rest ?? item.start); });
   };
 
+  const chooseCopies = (ids) => { if (ids?.length) setMore(ids.slice(1), ids[0]); };
+
   const grabEdge = (e, item, side) => {
-    const magnets = points([item.id]);
+    if (e.button) return;
+    if (tool === 'blade') { slice(e, { id: item.id }); return; }
     const first = item[side];
     const off = time(e) - first;
-    const line = blocks.find((b) => b.id === item.id).line;
+    const { line } = blocks.find((b) => b.id === item.id);
+    // On one line an edge stops at its neighbour. With Shift the cut between two that touch is moved: one gets longer, the other shorter
+    const far = side === 'start' ? 'end' : 'start';
+    const mates = blocks.filter((b) => b.id !== item.id && (b.kind || 'text') === (item.kind || 'text') && b.line === line && (side === 'start' ? b.start < item.start : b.start >= item.start));
+    const mate = mates.sort((a, b) => (side === 'start' ? b.end - a.end : a.start - b.start))[0];
+    const roll = e.shiftKey && mate && Math.abs(mate[far] - first) < 0.06 ? mate : null;
+    const wall = roll ? (side === 'start' ? Math.max(roll.start + 0.1, roll.lo ?? 0) : Math.min(roll.end - 0.1, roll.hi ?? Infinity)) : mate ? mate[far] : side === 'start' ? 0 : Infinity;
+    const held_ = side === 'start' ? { ...item, lo: Math.max(item.lo ?? 0, Math.min(first, wall)) } : { ...item, hi: Math.min(item.hi ?? Infinity, Math.max(first, wall)) };
+    const magnets = points(roll ? [item.id, roll.id] : [item.id]);
     follow(e, (ev) => {
-      const got = trimTo(item, side, time(ev) - off, { points: magnets, reach: snapping && !ev.altKey ? REACH / scale : 0, duration: total, least: titles ? 0.3 : undefined });
+      const got = trimTo(held_, side, time(ev) - off, { points: magnets, reach: reachOf(ev), duration: total, least: titles ? 0.3 : undefined });
       const next = { ...item, [side]: got.time };
-      return { snap: got.snap, list: new Map([[item.id, { start: next.start, end: next.end, line }]]), note: { x: ev.clientX, y: ev.clientY, text: `${side === 'start' ? 'Starts' : 'Ends'} ${clock(got.time)}, ${(next.end - next.start).toFixed(1)}s long` } };
-    }, (got) => { choose(item.id, false); onMove([{ id: item.id, by: got.list.get(item.id)[side] - first, ...got.list.get(item.id) }], side); }, () => choose(item.id, false));
+      return { snap: got.snap, list: new Map([[item.id, { start: next.start, end: next.end, line }], ...(roll ? [[roll.id, { start: roll.start, end: roll.end, line, [far]: got.time }]] : [])]), note: { x: ev.clientX, y: ev.clientY, text: `${roll ? 'Cut' : side === 'start' ? 'Starts' : 'Ends'} ${clock(got.time)}, ${(next.end - next.start).toFixed(1)}s long` } };
+    }, (got) => {
+      choose(item.id, false);
+      onMove([...got.list].map(([id, v]) => ({ id, how: id === item.id ? side : far, by: v[id === item.id ? side : far] - (id === item.id ? first : roll[far]), ...v })), side);
+    }, () => choose(item.id, e.shiftKey || e.ctrlKey || e.metaKey), 'edge');
   };
 
   const grabClip = (e, track, index, side) => {
+    if (e.button) return;
     const p = pieces[index];
+    if (tool === 'blade') { slice(e, { clip: track }); return; }
     if (!side || !canCut) {
       const time0 = time(e);
       const moves = track === 'video' && canCut && !p.gone && pieces.length > 1 && e.pointerType !== 'touch'; // on a touch screen that swipe scrolls
@@ -278,12 +393,13 @@ export default function Timeline({
         if (!moves) return null;
         const t = time(ev);
         const under = laneAt(ev.clientX, ev.clientY);
+        const ghost = { from: p.start * scale, width: (p.end - p.start) * scale, x: ev.clientX, y: ev.clientY };
         if (under && /^(media|video)-/.test(under)) { // away from the main line, onto a line of its own
           const start = clamp(p.start + t - time0, 0, total);
-          return { lift: { kind: under.split('-')[0], line: Number(under.split('-')[1]), start, end: start + p.end - p.start, from: index }, note: { x: ev.clientX, y: ev.clientY, text: `Let go to put the clip here, ${clock(start)}` } };
+          return { ghost, lift: { kind: under.split('-')[0], line: Number(under.split('-')[1]), start, end: start + p.end - p.start, from: index }, note: { x: ev.clientX, y: ev.clientY, text: `Let go to put the clip here, ${clock(start)}` } };
         }
         const to = pieces.findIndex((x) => t < (x.start + x.end) / 2);
-        return { reorder: { from: index, to: to < 0 ? pieces.length : to }, note: { x: ev.clientX, y: ev.clientY, text: 'Let go to put the clip here' } };
+        return { ghost, reorder: { from: index, to: to < 0 ? pieces.length : to }, note: { x: ev.clientX, y: ev.clientY, text: 'Let go to put the clip here' } };
       }, (got) => (got.lift ? onLift(p, got.lift) : onMoveClip(got.reorder.from, got.reorder.to)), () => { onClip({ track, a: p.a }); const t = time(e); if (t >= p.start && t < p.end) { onPause(); onSeek(clamp(t, 0, total)); } });
       return;
     }
@@ -293,16 +409,16 @@ export default function Timeline({
     const was = track === 'sound' ? heard[side === 'start' ? 'from' : 'to'] : side === 'start' ? (p.before ? p.a - p.before : p.from) : p.after ? p.b + p.after : p.to;
     follow(e, (ev) => {
       const t = p.start + (was - p.a) / fps + time(ev) - begin;
-      const snap = snapping && !ev.altKey ? nearest(t, magnets, REACH / scale) : null;
+      const snap = reachOf(ev) ? nearest(t, magnets, reachOf(ev)) : null;
       const frame = p.a + Math.round(((snap ?? t) - p.start) * fps);
       const values = track === 'sound' ? { sound: trimSound(project.sound || [], p, side, frame) } : trimClip(project, pieces, index, side, frame);
       const after = track === 'sound' ? soundOf(values.sound, p) : piecesOf({ ...project, ...values })[index];
       const now_ = track === 'sound' ? after[side === 'start' ? 'from' : 'to'] : side === 'start' ? (after.before ? after.a - after.before : after.from) : after.after ? after.b + after.after : after.to;
       if (!after) return null;
       const by = (side === 'start' ? was - now_ : now_ - was) / fps;
-      if (track === 'video' && now_ >= p.a && now_ <= p.b) onSeek(clamp(p.start + (now_ - p.a) / fps - (side === 'end' ? 1 / fps : 0), 0, total)); // the picture the clip will start or end with
+      if (track === 'video' && now_ >= p.a && now_ <= p.b) seekSoon(clamp(p.start + (now_ - p.a) / fps - (side === 'end' ? 1 / fps : 0), 0, total)); // the picture the clip will start or end with
       return { values, snap, note: { x: ev.clientX, y: ev.clientY, text: `${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s${track === 'sound' ? ' of sound' : ''}` } };
-    }, (got) => { onClip({ track, a: p.a }); onVideo(got.values); }, () => onClip({ track, a: p.a }));
+    }, (got) => { onClip({ track, a: p.a }); onVideo(got.values); }, () => onClip({ track, a: p.a }), 'edge');
   };
 
   // ── the chosen thing ──
@@ -320,6 +436,71 @@ export default function Timeline({
   const recording = piece && canCut ? recordingOf(project, piece.a) : null;
 
   // ── the menu of the right mouse button, and the help ──
+  // ── keys ── Before the keys of the rest of the editor: with several blocks chosen, they mean all of them
+  if (many) many.current = chosen.length;
+  const keys = useRef(null);
+  keys.current = (e) => {
+    const el = e.target;
+    if (live.current || /^(TEXTAREA|SELECT)$/.test(el.tagName) || (el.tagName === 'INPUT' && !/^(range|button|color|file|checkbox|radio)$/.test(el.type)) || el.isContentEditable || document.querySelector('[role="dialog"]')) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const [left, up] = [{ ArrowLeft: -1, ArrowRight: 1 }[e.key], { ArrowUp: -1, ArrowDown: 1 }[e.key]];
+    const go = (() => {
+      if (ctrl && !e.altKey && !e.shiftKey) {
+        if (e.code === 'KeyA') return () => { onClip(null); chooseAll(items.map((i) => i.id)); };
+        if (e.code === 'KeyV') return () => chooseCopies(onPaste());
+        if (!chosen.length || window.getSelection()?.toString()) return null;
+        if (e.code === 'KeyC') return () => onCopy(chosen);
+        if (e.code === 'KeyX') return () => { onCopy(chosen); onDelete(chosen); setMore([]); };
+        if (e.code === 'KeyD') return () => chooseCopies(onDuplicate(chosen));
+        return null;
+      }
+      if (ctrl) return null;
+      if (e.altKey) {
+        if (!left && !up) return null;
+        if (!chosen.length) return piece && canCut && left && !e.repeat ? () => { const to = left < 0 ? at - 1 : at + 2; if (to >= 0 && to <= pieces.length) onMoveClip(at, to); } : () => {};
+        return () => nudge(left ? (left * (e.shiftKey ? 10 : 1)) / fps : 0, up || 0);
+      }
+      if (e.code === 'KeyB') return () => setTool(tool === 'blade' ? 'pick' : 'blade');
+      if (e.code === 'KeyV' || (e.key === 'Escape' && tool === 'blade')) return () => setTool('pick');
+      if (e.code === 'KeyN') return flipSnap;
+      if (e.code === 'KeyZ' && e.shiftKey) return () => { setZoom(1); view.current.scrollLeft = 0; };
+      if (e.key === '+' || e.key === '=') return () => zoomTo(zoomNow * 1.35);
+      if (e.key === '-' || e.key === '_') return () => zoomTo(zoomNow / 1.35);
+      if (e.key === 'Escape' && more.length) return () => setMore([]);
+      if ((e.key === 'Delete' || e.key === 'Backspace') && chosen.length > 1) return () => { onDelete(chosen); setMore([]); };
+      return null;
+    })();
+    if (!go) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    go();
+  };
+  useEffect(() => { const on = (e) => keys.current(e); window.addEventListener('keydown', on, true); return () => window.removeEventListener('keydown', on, true); }, []);
+  const flipSnap = () => { keep(SNAP_KEY, snapping ? '0' : '1'); setSnapping(!snapping); };
+  /** Moves the chosen blocks by some frames, or to the next line. */
+  const nudge = (seconds, down) => {
+    const group = items.filter((i) => chosen.includes(i.id));
+    const lines = new Map(blocks.map((b) => [b.id, b.line]));
+    const { by } = moveBy(group, seconds, { duration: total });
+    if (!by && !down) return;
+    onPause();
+    const ids = onMove(group.map((i) => ({ id: i.id, by, start: i.start + by, end: i.end + by, line: Math.max(0, lines.get(i.id) + down) })), 'move');
+    if (ids) setMore(more.map((id) => ids.get(id) ?? id), ids.get(selected) ?? selected);
+  };
+  /** The middle mouse button takes hold of the timeline itself. */
+  const pan = (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = view.current;
+    const [x, y, l, t] = [e.clientX, e.clientY, el.scrollLeft, el.scrollTop];
+    const move = (ev) => { el.scrollLeft = l + x - ev.clientX; el.scrollTop = t + y - ev.clientY; };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); delete document.body.dataset.pulling; };
+    document.body.dataset.pulling = 'move';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   const [menu, setMenu] = useState(null); // { x, y, list: [[name, what to do, key]] }
   const [help, setHelp] = useState(false);
   const [effects, setEffects] = useState(false);
@@ -341,9 +522,14 @@ export default function Timeline({
   }, [menu, help]);
   const openMenu = (e, list) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 12 - list.length * 36), list }); };
   const blockMenu = (e, b) => {
+    if (chosen.length > 1 && chosen.includes(b.id)) {
+      openMenu(e, [['Copy all', () => onCopy(chosen), 'Ctrl C'], ['Duplicate all', () => chooseCopies(onDuplicate(chosen)), 'Ctrl D'], ['Delete all', () => { onDelete(chosen); setMore([]); }, 'Del']]);
+      return;
+    }
     choose(b.id, false);
+    const later = items.filter((i) => i.start >= b.start - 0.001 && i.id !== b.id).map((i) => i.id);
     openMenu(e, [...(b.fields?.length ? [['Type the text', () => setTyping((v) => v + 1), 'Enter']] : []), ...(titles && b.kind === 'text' ? [] : [['Split at the playhead', onSplit, 'S']]), ...(!titles && b.kind === 'text' ? [['Join with the next text', () => onJoin(b.id)]] : []), ['Start at the playhead', () => onTrimHere('start'), 'Q'], ['End at the playhead', () => onTrimHere('end'), 'W'],
-      ...(FAMILY.video.includes(b.kind) && canCut ? [['Put it on the main line', () => onToMain(b.id, b.start)]] : []), ['Duplicate', () => onDuplicate(b.id), 'Ctrl D'], ['Delete', () => { onDelete([b.id]); setMore([]); }, 'Del']]);
+      ...(FAMILY.video.includes(b.kind) && canCut ? [['Put it on the main line', () => onToMain(b.id, b.start)]] : []), ['Duplicate', () => onDuplicate(b.id), 'Ctrl D'], ...(later.length ? [['Choose this and all after it', () => chooseAll([b.id, ...later])]] : []), ['Delete', () => { onDelete([b.id]); setMore([]); }, 'Del']]);
   };
   const clipMenu = (e, track, index) => {
     const p = pieces[index];
@@ -359,7 +545,9 @@ export default function Timeline({
 
   // ── height ──
   const [tall, setTall] = useState(() => Number(kept(HEIGHT_KEY)) || null);
-  const natural = RULER + rows * ROW + VIDEO + SOUND + 14;
+  const calm = useRef(0); // the height it had before something was picked up: a line that is offered meanwhile must not move the others away from the pointer
+  if (!drag) calm.current = RULER + rows * ROW + VIDEO + SOUND + 14;
+  const natural = calm.current;
   const [dropAt, setDropAt] = useState(null); // files from the computer are held over the timeline
   const height = tall ? clamp(tall, 110, Math.round(window.innerHeight * 0.6)) : Math.min(natural, phone ? 250 : Math.max(190, Math.round(window.innerHeight * 0.36)));
   const resize = (e) => {
@@ -391,18 +579,19 @@ export default function Timeline({
   const { big, small } = ruler(scale);
   const marks = useMemo(() => Array.from({ length: Math.floor(total / big) + 1 }, (_, i) => i * big), [total, big]);
   const lane = (kind, n) => (
-    <div data-line={kind === 'text' ? n : undefined} data-lane={`${kind}-${n}`} onPointerDown={(e) => { if (e.pointerType !== 'touch') { onSelect(null); onClip(null); setMore([]); scrub(e); } }} onClick={(e) => { if (e.target === e.currentTarget) onSeek(clamp(time(e), 0, total - 0.02)); }}
-      className={`relative flex-1 border-b border-slate-800/80 ${drag?.moving && blocks.some((b) => b.kind === kind && b.line === n && drag.list.has(b.id)) ? 'bg-emerald-400/10' : n % 2 ? 'bg-slate-900/70' : 'bg-slate-900/40'}`}>
+    <div data-line={kind === 'text' ? n : undefined} data-lane={`${kind}-${n}`} onPointerDown={lasso} onClick={(e) => { if (e.target === e.currentTarget && e.nativeEvent.pointerType === 'touch') onSeek(clamp(time(e), 0, total - 0.02)); }}
+      className={`relative flex-1 border-b border-slate-800/80 ${drag?.moving && blocks.some((b) => (b.kind || 'text') === kind && b.line === n && drag.list.has(b.id)) ? 'bg-emerald-400/10' : n % 2 ? 'bg-slate-900/70' : 'bg-slate-900/40'}`}>
+      {drag?.from?.filter((i) => i.kind === kind && i.line === n).map((i) => <div key={`was ${i.id}`} className={`absolute top-[3px] bottom-[3px] rounded-md pointer-events-none text-xs font-bold flex items-center px-2 overflow-hidden whitespace-nowrap ${drag.copy ? 'bg-slate-600/60 text-slate-100' : 'border border-dashed border-slate-500'}`} style={{ left: i.start * scale, width: Math.max(4, (i.end - i.start) * scale - 1) }}>{drag.copy ? i.text : ''}</div>)}
       {drag?.lift?.kind === kind && drag.lift.line === n && <div className="absolute top-[3px] bottom-[3px] rounded-md border-2 border-dashed border-marigold bg-marigold/20 pointer-events-none" style={{ left: drag.lift.start * scale, width: (drag.lift.end - drag.lift.start) * scale }} />}
-      {!drag && kind !== 'text' && !blocks.some((b) => b.kind === kind && b.line === n) && (kind === 'sound' ? (
+      {!drag && kind !== 'text' && !blocks.some((b) => (b.kind || 'text') === kind && b.line === n) && (kind === 'sound' ? (
         <label className="absolute left-2 top-1/2 -translate-y-1/2 h-6 px-2 rounded-md flex items-center text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer" onPointerDown={(e) => e.stopPropagation()}>+ Add music or a voice here
           <input type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.opus" aria-label={`Add audio to line ${n + 2}`} className="sr-only" onChange={(e) => { if (e.target.files[0]) onAddAudio(e.target.files[0], n); e.target.value = ''; }} />
         </label>
       ) : (
         <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onAddMedia({ kind, line: n }); }} className="absolute left-2 top-1/2 -translate-y-1/2 h-6 px-2 rounded-md text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer">{kind === 'video' ? '+ Add a video here, or drag a clip from the main line' : '+ Add a photo or video over the main video'}</button>
       ))}
-      {blocks.filter((b) => b.kind === kind && b.line === n).map((b) => (
-        <Block key={b.id} block={b} scale={scale} on={chosen.includes(b.id)} held={Boolean(drag?.list?.has(b.id))} onGrab={stable.grabBlock} onEdge={stable.grabEdge} onType={stable.type} onMenu={stable.blockMenu} />
+      {blocks.filter((b) => (b.kind || 'text') === kind && b.line === n).map((b) => (
+        <Block key={b.id} block={b} scale={scale} on={drag?.hits ? drag.hits.includes(b.id) : chosen.includes(b.id)} held={Boolean(drag?.list?.has(b.id))} onGrab={stable.grabBlock} onEdge={stable.grabEdge} onType={stable.type} onMenu={stable.blockMenu} />
       ))}
     </div>
   );
@@ -434,10 +623,13 @@ export default function Timeline({
           <input type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.opus" aria-label="Add audio" className="sr-only" onChange={(e) => { if (e.target.files[0]) onAddAudio(e.target.files[0]); e.target.value = ''; }} />
         </label>
         <button type="button" onClick={onVoice} disabled={busy} title="Record your voice while the video plays" aria-label="Record your voice" className="h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-black whitespace-nowrap shrink-0 border border-hotpink text-[#ffb3cb] hover:bg-hotpink/20 cursor-pointer disabled:opacity-40"><Icon d={PATHS.mic} /><span className="max-2xl:hidden">Voice</span></button>
+        <span role="group" aria-label="Tool" className="flex shrink-0 rounded-lg overflow-hidden border border-slate-600">
+          {[['pick', 'Pointer', 'Choose, move and trim (V)'], ['blade', 'Blade', 'Blade: click anywhere to cut there (B). With Shift it cuts everything']].map(([id, name, hint]) => <button key={id} type="button" aria-pressed={tool === id} aria-label={name} title={hint} onClick={() => setTool(id)} className={`w-8 h-[30px] flex items-center justify-center cursor-pointer ${tool === id ? 'bg-marigold text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}><Icon d={PATHS[id]} /></button>)}
+        </span>
         <Tool wide icon="split" name="Split" hint={piece ? 'Split this clip at the playhead (S)' : titles ? 'Split the video at the playhead (S)' : 'Split the text or the clip at the playhead (S)'} onClick={onSplit} disabled={!canCut && titles} />
-        <Tool icon="in" name="Start here" hint="Start the chosen block at the playhead ([)" onClick={() => onTrimHere('start')} disabled={!item && !piece} />
-        <Tool icon="out" name="End here" hint="End the chosen block at the playhead (])" onClick={() => onTrimHere('end')} disabled={!item && !piece} />
-        <Tool icon="copy" name="Duplicate" hint="Duplicate the chosen text" onClick={() => onDuplicate(item.id)} disabled={!item} />
+        <Tool icon="in" name="Start here" hint="Start the chosen block at the playhead (Q)" onClick={() => onTrimHere('start')} disabled={!item && !piece} />
+        <Tool icon="out" name="End here" hint="End the chosen block at the playhead (W)" onClick={() => onTrimHere('end')} disabled={!item && !piece} />
+        <Tool icon="copy" name="Duplicate" hint="Duplicate what is chosen (Ctrl + D)" onClick={() => chooseCopies(onDuplicate(chosen))} disabled={!chosen.length} />
         {piece?.gone
           ? <Tool wide icon="back" name="Bring back" hint="Put this clip back into the video (Delete)" onClick={() => onToggleClip(piece)} />
           : <Tool wide icon="bin" name="Delete" hint="Delete what is chosen (Delete)" disabled={!chosen.length && (!piece || !canCut)} onClick={() => (piece ? (clip.track === 'sound' ? onVideo({ sound: setLevel(sound, piece, 0) }) : onToggleClip(piece)) : (onDelete(chosen), setMore([])))} />}
@@ -453,7 +645,7 @@ export default function Timeline({
               <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap max-xl:hidden">{clock(item.start)} to {clock(item.end)}</span>
             </>
           ) : chosen.length > 1 ? (
-            <p className="text-xs font-semibold text-slate-200 truncate">{chosen.length} blocks chosen. Drag one and all of them move.</p>
+            <p className="text-xs font-semibold text-slate-200 truncate">{chosen.length} blocks chosen. Drag one and all of them move. Delete removes them all.</p>
           ) : item ? (
             <p className="text-xs font-semibold text-slate-200 truncate">{item.text}, {seconds(item.end - item.start)}</p>
           ) : piece && clip.track === 'sound' ? (
@@ -465,7 +657,7 @@ export default function Timeline({
           ) : piece ? (
             <p className="text-xs font-semibold text-slate-200 truncate">{piece.gone ? `Clip ${at + 1} will be removed. Press Bring back to keep it.` : `Clip ${at + 1} of ${pieces.length}, ${seconds((piece.to - piece.from) / (canCut ? fps : 1) || piece.end - piece.start)}. Pull an edge to trim it.`}</p>
           ) : (
-            <p className="text-xs text-slate-400 truncate max-lg:hidden">Click a block to change it. Drag to move, pull an edge to trim, drop it on another line.</p>
+            <p className={`text-xs truncate max-lg:hidden ${tool === 'blade' ? 'font-bold text-marigold' : 'text-slate-400'}`}>{tool === 'blade' ? 'Blade: click where you want to cut. Shift cuts everything. Press V to stop.' : 'Click a block to change it. Drag to move, pull an edge to trim, drop it on another line.'}</p>
           )}
         </div>
 
@@ -477,11 +669,11 @@ export default function Timeline({
           </div>
         )}
         <div className="flex items-center gap-1 shrink-0 max-lg:ml-auto">
-          <span className="relative" data-menu><Tool icon="help" name="Help" hint="How the timeline works" on={help} onClick={() => setHelp(!help)} />{help && <Help />}</span>
-          <Tool icon="magnet" name="Snapping" hint={snapping ? 'Snapping is on: edges jump to each other (hold Alt to pause it)' : 'Snapping is off'} on={snapping} onClick={() => { keep(SNAP_KEY, snapping ? '0' : '1'); setSnapping(!snapping); }} />
-          <Tool icon="fit" name="Show all" hint="Show the whole video" onClick={() => { setZoom(1); view.current.scrollLeft = 0; }} disabled={zoomNow <= 1.001} />
+          <span className="relative" data-menu><Tool icon="help" name="Help" hint="How the timeline works" on={help} onClick={() => setHelp(!help)} />{help && <Help onAll={() => { setHelp(false); onShortcuts(); }} />}</span>
+          <Tool icon="magnet" name="Snapping" hint={snapping ? 'Snapping is on: edges jump to each other (N, or hold Ctrl to pause it)' : 'Snapping is off (N)'} on={snapping} onClick={flipSnap} />
+          <Tool icon="fit" name="Show all" hint="Show the whole video (Shift + Z)" onClick={() => { setZoom(1); view.current.scrollLeft = 0; }} disabled={zoomNow <= 1.001} />
           <input type="range" min="0" max="100" step="1" aria-label="Zoom of the timeline" title="Zoom (Ctrl + scroll)" value={zoomMost > 1 ? (Math.log(zoomNow) / Math.log(zoomMost)) * 100 : 0}
-            onChange={(e) => zoomTo(zoomMost ** (Number(e.target.value) / 100))} className="w-20 xl:w-28 max-sm:hidden" />
+            onChange={(e) => zoomTo(zoomMost ** (Number(e.target.value) / 100))} onPointerUp={(e) => e.currentTarget.blur()} className="w-20 xl:w-28 max-sm:hidden" />
           <span className="pl-1 text-xs font-bold text-marigold tabular-nums whitespace-nowrap max-sm:hidden" data-time>{clock(currentTime)} / {clock(duration)}</span>
         </div>
       </div>
@@ -497,7 +689,7 @@ export default function Timeline({
       {insert && <InsertTools kind={insert.kind} e={insert.e} client={titles} busy={busy} onChange={onInsert} onReplace={onReplace} onCaptions={onCaptions} />}
 
       {/* The tracks: one ruler for all of them, the names stay on the left */}
-      <div ref={view} className="overflow-auto overscroll-contain bg-slate-950 relative" style={{ height }} data-tracks
+      <div ref={view} className={`overflow-auto overscroll-contain bg-slate-950 relative ${tool === 'blade' ? 'blade' : ''}`} style={{ height }} data-tracks onPointerDownCapture={pan} onPointerMove={tool === 'blade' ? showKnife : undefined} onPointerLeave={tool === 'blade' ? () => showKnife(null) : undefined}
         onDragOver={(e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); setDropAt(clamp(time(e), 0, total)); } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDropAt(null); }}
         onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); const t = clamp(time(e), 0, total); const on = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-lane]')?.dataset.lane; setDropAt(null); onFiles([...e.dataTransfer.files], t, on); }}>
         <div ref={inner} className="relative" style={{ width: head + width + 56, minWidth: '100%', minHeight: '100%' }}>
@@ -534,7 +726,7 @@ export default function Timeline({
               {videos.n === 0 && more_('video', videos, 'video')}
             </div>
             <div className="relative flex-1 bg-slate-950 border-b border-slate-800">
-              <div className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
+              <div data-strip className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
               {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={(drag?.reorder ?? drag?.lift)?.from === i} fresh={newOnes.has(i)} />)}
               {!drag && seams.map((s, i) => {
                 if (!s.kind && Math.min(s.time - (seams[i - 1]?.time ?? 0), (seams[i + 1]?.time ?? film) - s.time) * scale < 24) return null; // no room for it: the menu of the clip has it too
@@ -581,6 +773,9 @@ export default function Timeline({
           ))}
 
           {dropAt !== null && <div className="absolute top-0 bottom-0 w-1 -ml-0.5 bg-marigold z-30 pointer-events-none" style={{ left: head + dropAt * scale }}><span className="sticky top-8 ml-2 px-2 py-1 rounded-md bg-marigold text-slate-950 text-xs font-black whitespace-nowrap">Drop here, {clock(dropAt)}</span></div>}
+          {tool === 'blade' && <div ref={knife} className="absolute top-0 bottom-0 left-0 w-0 z-[38] pointer-events-none opacity-0"><b className="sticky top-7 ml-2 px-1.5 py-0.5 rounded-md bg-hotpink text-white text-[11px] tabular-nums whitespace-nowrap" /><i className="absolute inset-y-0 -left-px w-0.5 bg-hotpink shadow-[0_0_8px_#ff3d7f]" /></div>}
+          {snip && <div key={snip.n} className="snip absolute top-0 bottom-0 z-[39] pointer-events-none" style={{ left: head + snip.time * scale }} />}
+          {drag?.box && <div className="absolute z-[37] rounded-sm border border-marigold bg-marigold/15 pointer-events-none" style={{ left: drag.box.left, top: drag.box.top, width: drag.box.right - drag.box.left, height: drag.box.bottom - drag.box.top }} />}
           {drag?.snap != null && <div className="absolute top-0 bottom-0 w-px bg-hotpink z-30 pointer-events-none" style={{ left: head + drag.snap * scale }} />}
           <div ref={playhead} data-playhead className="absolute top-0 bottom-0 left-0 w-0 z-[25] pointer-events-none">
             <div className="absolute inset-y-0 -left-px w-0.5 bg-marigold shadow-[0_0_10px_#ff7a1a]" />
@@ -595,20 +790,22 @@ export default function Timeline({
         </div>
       )}
 
+      {drag?.ghost && <Ghost {...drag.ghost} strip={inner} />}
       {drag?.note && <div className="fixed z-[70] px-2 py-1 rounded-md bg-slate-950 border border-slate-600 text-xs font-bold text-white tabular-nums whitespace-pre pointer-events-none" style={{ left: clamp(drag.note.x + 12, 4, window.innerWidth - 170), top: drag.note.y - 34 }}>{drag.note.text}</div>}
     </section>
   );
 }
 
 const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order, or down onto another video line.'], ['The small button between two clips', 'adds a transition.'], ['The microphone', 'records your voice while the video plays.'], ['+', 'next to a line adds one more line of that kind.'], ['Pull an edge', 'to make anything shorter or longer.'],
-  ['Right-click', 'any block to see all it can do.'], ['Shift + click', 'to choose several blocks.']];
-const KEYS = [['S', 'Split'], ['Q / W', 'Start / end at the playhead'], ['Del', 'Delete'], ['Ctrl + Z', 'Undo'], ['Ctrl + C / V', 'Copy and paste'], ['Ctrl + D', 'Duplicate'], ['↑ / ↓', 'Previous / next cut'], [', / .', 'One frame back / on'], ['Ctrl + scroll', 'Zoom']];
-function Help() {
+  ['Right-click', 'any block to see all it can do.'], ['Shift + click', 'or a box drawn on an empty place chooses several blocks.'], ['Alt + drag', 'takes a copy.']];
+const KEYS = [['S', 'Split'], ['Q / W', 'Start / end at the playhead'], ['Del', 'Delete'], ['Ctrl + Z', 'Undo'], ['Ctrl + C / V', 'Copy and paste'], ['Ctrl + D', 'Duplicate'], ['↑ / ↓', 'Previous / next cut'], ['← / →', 'One frame back / on'], ['B', 'Blade'], ['Ctrl + scroll', 'Zoom']];
+function Help({ onAll }) {
   return (
     <div className="absolute right-0 bottom-10 w-80 max-sm:fixed max-sm:inset-x-3 max-sm:bottom-28 max-sm:w-auto z-[75] p-4 rounded-2xl bg-slate-900 border border-slate-600 shadow-2xl text-left whitespace-normal">
       <h3 className="text-sm font-black text-slate-50 mb-2">How the timeline works</h3>
       <ul className="space-y-1 text-xs leading-relaxed text-slate-300">{TIPS.map(([a, b]) => <li key={a}><b className="text-slate-50">{a}</b> {b}</li>)}</ul>
       <dl className="max-sm:hidden mt-3 pt-3 border-t border-slate-700 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">{KEYS.map(([k, what]) => [<dt key={k} className="font-bold text-marigold whitespace-nowrap">{k}</dt>, <dd key={`${k} what`} className="text-slate-300">{what}</dd>])}</dl>
+      <button type="button" onClick={onAll} className="mt-3 w-full h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-50 cursor-pointer">All keyboard shortcuts</button>
     </div>
   );
 }
@@ -634,6 +831,20 @@ function PlayheadGrip({ follow, onGrab }) {
   );
 }
 
+/** The clip that is being carried: a small piece of its film at the pointer. */
+function Ghost({ from, width, x, y, strip }) {
+  const canvas = useRef(null);
+  const wide = Math.round(Math.min(180, Math.max(40, width)));
+  useEffect(() => {
+    const film = strip.current?.querySelector('[data-strip] canvas');
+    if (!film?.width || !film.clientWidth) return;
+    const k = film.width / film.clientWidth;
+    canvas.current.getContext('2d').drawImage(film, from * k, 0, wide * k, film.height, 0, 0, canvas.current.width, canvas.current.height);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <canvas ref={canvas} data-ghost width={wide * 2} height={84} className="fixed z-[69] h-[42px] rounded-lg border-2 border-marigold bg-ultra/60 shadow-[0_12px_28px_rgb(0_0_0/0.6)] rotate-2 pointer-events-none" style={{ width: wide, left: 0, top: 0, translate: `${x - wide / 2}px ${y - 18}px` }} />;
+}
+
 const edge = 'absolute inset-y-0 z-10 flex items-center justify-center cursor-ew-resize touch-none';
 
 const Block = memo(function Block({ block, scale, on, held, onGrab, onEdge, onType, onMenu }) {
@@ -642,12 +853,12 @@ const Block = memo(function Block({ block, scale, on, held, onGrab, onEdge, onTy
   return (
     <div data-block={block.id} role="button" tabIndex={0} aria-pressed={on} aria-label={`${block.text || 'Empty text'}, ${clock(block.start)} to ${clock(block.end)}`} title={`${block.text}\n${clock(block.start)} to ${clock(block.end)}. Double-click to type.`}
       onPointerDown={(e) => onGrab(e, block)} onContextMenu={(e) => onMenu(e, block)} onDoubleClick={() => onType(block.id)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onType(block.id); } }}
-      className={`absolute top-[3px] bottom-[3px] rounded-md border text-xs font-bold flex items-center overflow-hidden cursor-grab active:cursor-grabbing touch-none ${TONES[block.tone || 'text'][on ? 1 : 0]} ${on ? 'z-10 shadow-[0_0_0_2px_rgb(255_255_255/0.85)]' : ''} ${held ? 'opacity-90 shadow-xl z-20' : ''}`}
+      className={`group/b absolute top-[3px] bottom-[3px] rounded-md border text-xs font-bold flex items-center overflow-hidden cursor-grab active:cursor-grabbing touch-none ${TONES[block.tone || 'text'][on ? 1 : 0]} ${on ? 'z-10 shadow-[0_0_0_2px_rgb(255_255_255/0.85)]' : ''} ${held ? 'opacity-90 shadow-xl z-20' : ''}`}
       style={{ left: block.start * scale, width: Math.max(wide - 1, 5) }}>
-      <span className={edge} style={{ left: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'start')} data-edge="start">{on && wide > 26 && <i className="w-[3px] h-3.5 rounded bg-slate-950/70" />}</span>
+      <span className={edge} style={{ left: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'start')} data-edge="start">{wide > 26 && <i className={`w-[3px] h-3.5 rounded ${on ? 'bg-slate-950/70' : 'bg-white/80 opacity-0 group-hover/b:opacity-100'}`} />}</span>
       {block.peaks && <Peaks peaks={block.peaks} from={(block.from || 0) / block.seconds} to={((block.from || 0) + block.end - block.start) / block.seconds} />}
       <span className="relative truncate pointer-events-none" style={{ paddingLeft: wide < 26 ? 2 : grip + 3, paddingRight: 4 }}>{block.text}</span>
-      <span className={edge} style={{ right: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'end')} data-edge="end">{on && wide > 26 && <i className="w-[3px] h-3.5 rounded bg-slate-950/70" />}</span>
+      <span className={edge} style={{ right: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'end')} data-edge="end">{wide > 26 && <i className={`w-[3px] h-3.5 rounded ${on ? 'bg-slate-950/70' : 'bg-white/80 opacity-0 group-hover/b:opacity-100'}`} />}</span>
     </div>
   );
 });
@@ -675,15 +886,15 @@ const Clip = memo(function Clip({ piece: p, index, track, heard, scale, fps, on,
   const name = `${track === 'sound' ? 'Sound of clip' : 'Clip'} ${index + 1}`;
   return (
     <div data-clip={`${track}-${index}`} role="button" tabIndex={0} aria-pressed={on} aria-label={p.gone ? `${name}, will be removed` : name} title={p.gone ? `${name} will be removed when you press Apply cuts` : `${name}. Pull an edge to trim${track === 'sound' ? ' the sound' : ''}.`}
-      onPointerDown={(e) => onGrab(e, track, index, null)} onContextMenu={(e) => onMenu(e, track, index)} className={`absolute inset-y-1 cursor-pointer touch-manipulation ${moved ? 'opacity-40' : ''}`} style={{ left: p.start * scale, width: Math.max(2, wide - 1) }}>
+      onPointerDown={(e) => onGrab(e, track, index, null)} onContextMenu={(e) => onMenu(e, track, index)} className={`group/c absolute inset-y-1 cursor-pointer touch-manipulation ${moved ? 'opacity-40' : ''}`} style={{ left: p.start * scale, width: Math.max(2, wide - 1) }}>
       {p.gone && <span className="absolute inset-0 rounded-md" style={{ background: HATCH }} />}
       {!p.gone && track === 'video' && from > 0.5 && <span className="absolute inset-y-0 left-0" style={{ width: from, background: HATCH }} />}
       {!p.gone && track === 'video' && wide - to > 0.5 && <span className="absolute inset-y-0" style={{ left: to, right: 0, background: HATCH }} />}
       <span className={`absolute inset-y-0 rounded-md border-2 ${on ? 'border-white shadow-[0_0_0_2px_rgb(255_197_61/0.8)] z-10' : colour}`} style={{ left: from, width: Math.max(2, to - from - 1) }}>
         {canCut && !p.gone && !heard?.silent && (
           <>
-            <span className={edge} style={{ left: -2, width: grip }} data-edge="start" onPointerDown={(e) => onGrab(e, track, index, 'start')}>{on && <i className="w-[3px] h-4 rounded bg-white" />}</span>
-            <span className={edge} style={{ right: -2, width: grip }} data-edge="end" onPointerDown={(e) => onGrab(e, track, index, 'end')}>{on && <i className="w-[3px] h-4 rounded bg-white" />}</span>
+            <span className={edge} style={{ left: -2, width: grip }} data-edge="start" onPointerDown={(e) => onGrab(e, track, index, 'start')}><i className={`w-[3px] h-4 rounded bg-white ${on ? '' : 'opacity-0 group-hover/c:opacity-80'}`} /></span>
+            <span className={edge} style={{ right: -2, width: grip }} data-edge="end" onPointerDown={(e) => onGrab(e, track, index, 'end')}><i className={`w-[3px] h-4 rounded bg-white ${on ? '' : 'opacity-0 group-hover/c:opacity-80'}`} /></span>
           </>
         )}
         {track === 'sound' && heard && heard.level < 1 && to - from > 34 && <b className="absolute left-2 top-1/2 -translate-y-1/2 px-1 rounded bg-slate-950/85 text-[10px] text-cyan-100 tabular-nums pointer-events-none">{heard.silent ? 'Muted' : `${Math.round(heard.level * 100)}%`}</b>}

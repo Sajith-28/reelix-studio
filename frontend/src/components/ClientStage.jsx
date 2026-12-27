@@ -35,7 +35,7 @@ const reach = (p) => { // half width and height of the upright box around a turn
   return [(p.w * c + p.h * s) / 2, (p.w * s + p.h * c) / 2];
 };
 
-export default function ClientStage({ videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, onElement, onOptions, onDuplicate, onDelete, onTogglePlay, onPause, onFontSaved }) {
+export default function ClientStage({ videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, onElement, onOptions, onDuplicate, many, onDelete, onTogglePlay, onPause, onFontSaved }) {
   const canvas = useRef(null);
   const root = useRef(null);
   const scratch = useRef(null);
@@ -457,7 +457,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     }
     if (ev.key === 'Escape' && (gesture.current || selected)) {
       if (gesture.current) finish(false); else if (editing) setEditing(false); else onSelect(null);
-    } else if (!chosen || isPlaying) return;
+    } else if (!chosen || isPlaying || ev.altKey || (many?.current > 1 && !ev.key.startsWith('Arrow'))) return; // the timeline moves and deletes several blocks
     else if (ev.key.startsWith('Arrow')) {
       const d = (ev.shiftKey ? 0.025 : 0.0025) * layers.W;
       const [dx, dy] = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[ev.key];
