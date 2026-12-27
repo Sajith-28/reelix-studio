@@ -10,7 +10,8 @@ from services.asr import GROQ_URL, SpeechError, gemini_post, gemini_ready, post_
 from services.keys import gemini_keys, get_key
 
 # Each model has its own free daily quota (about 20 requests), so a long day of editing walks down this list.
-STRONG = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash")
+# The second is the steady one: the newest are often overloaded, and three of them in a row left only LITE to answer.
+STRONG = ("gemini-helium", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash")
 LITE = "gemini-3.5-flash-lite"  # always quick, but it misses mistakes: callers are told when it answered
 QUICK = ("gemini-3.6-flash", LITE)  # text-only work: the first spells better, the second never keeps anyone waiting
 _resting = {}  # model → time.monotonic() until which it is skipped because Google is overloaded
@@ -94,7 +95,7 @@ def ask_json(prompt: str, audio=None, patience=25.0, quick=False):
                                                "thinkingConfig": {"thinkingLevel": "low"}}})
             except SpeechError as e:
                 if "HTTP 503" in str(e) or "timed out" in str(e):
-                    _resting[model] = time.monotonic() + 120
+                    _resting[model] = time.monotonic() + 600
                 raise
             return parse_json("".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"] if not p.get("thought")))
 

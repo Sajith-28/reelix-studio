@@ -26,6 +26,7 @@ import numpy as np
 
 from services.audio import get_ffmpeg_bin
 from services.keys import gemini_keys, get_key
+from services.spoken_specs import write_specs
 
 SARVAM_URL = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai")
 GEMINI_URL = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com")
@@ -203,7 +204,7 @@ def _sarvam(wav_path, code, keyterms):
     with ThreadPoolExecutor(4) as pool:
         parts = list(pool.map(run, zip(points, points[1:])))
     langs = [lang for ws, lang in parts if ws and lang]
-    return [w for ws, _ in parts for w in ws], (max(set(langs), key=langs.count)[:2] if langs else code)
+    return write_specs([w for ws, _ in parts for w in ws]), (max(set(langs), key=langs.count)[:2] if langs else code)
 
 
 def _fill_missing(words, lo, hi):
