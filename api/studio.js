@@ -2,7 +2,8 @@
  * REELIX — wakes the private online studio and tells the website where it is.
  *
  * The studio is a Vercel Sandbox (4 cores, 8 GB) that keeps its files while it sleeps. It holds client files and recordings,
- * so it is only woken, and its address only given, in exchange for the access code (REELIX_ACCESS_CODE).
+ * so it is only woken, and its address only given, in exchange for the password (REELIX_PASSWORD). The pass a device then
+ * keeps is made from a long secret (REELIX_ACCESS_CODE), so the studio itself cannot be opened by guessing passwords.
  */
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
@@ -16,6 +17,7 @@ const START = '/vercel/reelix/backend/tools/studio_start.sh';
 
 const passFor = (code) => createHmac('sha256', String(code || '').toLowerCase().replace(/[^a-z0-9]/g, '')).update('reelix studio').digest('hex');
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
+const wrong = []; // times of wrong passwords
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function ask(url) {
@@ -55,12 +57,17 @@ async function wake(pass, fresh) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ detail: 'POST only.' });
-  if (!process.env.REELIX_ACCESS_CODE) return res.status(503).json({ detail: 'The studio is not set up.' });
+  if (!process.env.REELIX_ACCESS_CODE || !process.env.REELIX_PASSWORD) return res.status(503).json({ detail: 'The studio is not set up.' });
   const { code, pass, fresh } = req.body || {};
   const real = passFor(process.env.REELIX_ACCESS_CODE);
-  if (!same(code ? passFor(code) : pass, real)) {
+  if (code) {
+    while (wrong.length && wrong[0] < Date.now() - 5 * MINUTE) wrong.shift();
+    if (wrong.length >= 10) return res.status(429).json({ detail: 'Too many wrong passwords. Wait five minutes and try again.' });
+  }
+  if (!(code ? same(String(code).trim(), process.env.REELIX_PASSWORD) : same(pass, real))) {
+    if (code) wrong.push(Date.now());
     await wait(800);
-    return res.status(401).json({ detail: 'That code is not right.' });
+    return res.status(401).json({ detail: 'That password is not right.' });
   }
   try {
     return res.status(200).json({ ...(await wake(real, Boolean(fresh))), pass: real });

@@ -118,7 +118,7 @@ async function openStudio(ask) {
 export async function enterCode(code) {
   const said = await openStudio({ code });
   if (said === 'ok') home = null;
-  return said === 'ok' ? '' : said === 'wrong' ? 'That code is not right. Check it and try again.' : studioNote;
+  return said === 'ok' ? '' : said === 'wrong' ? 'That password is not right. Capital letters matter.' : studioNote;
 }
 
 async function findBackend(fresh = false) {

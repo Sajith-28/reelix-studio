@@ -1,5 +1,5 @@
 /**
- * REELIX — asks once per device for the access code of the private studio: client styles, saved projects, full quality.
+ * REELIX — asks once per device for the password of the private studio: client styles, saved projects, full quality.
  */
 
 import { useState } from 'react';
@@ -32,11 +32,11 @@ export default function StudioCode({ info, onOpen }) {
 
   return (
     <div className="mt-6 border border-emerald-500/30 bg-emerald-500/5 rounded-xl px-4 py-3">
-      <label htmlFor="studio-code" className="block text-sm font-semibold text-emerald-200">Access code for client styles, saved projects and full quality</label>
+      <label htmlFor="studio-code" className="block text-sm font-semibold text-emerald-200">Password for client styles, saved projects and full quality</label>
       <div className="mt-2 flex gap-2">
-        <input id="studio-code" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} disabled={busy}
-          autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="xxxx-xxxx-xxxx"
-          className="min-w-0 flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
+        <input id="studio-code" type="password" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} disabled={busy}
+          autoComplete="current-password" autoCapitalize="none" spellCheck={false} placeholder="Your password"
+          className="min-w-0 flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
         <button type="button" onClick={submit} disabled={busy || !code.trim()}
           className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-sm font-bold cursor-pointer disabled:cursor-not-allowed">
           {busy ? 'Opening...' : 'Unlock'}
