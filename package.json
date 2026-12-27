@@ -4,5 +4,9 @@
   "private": true,
   "scripts": {
     "build": "cd frontend && npm install && npm run build"
-  }
+  },
+  "dependencies": {
+    "@vercel/sandbox": "5.4.1"
+  },
+  "type": "module"
 }

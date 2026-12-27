@@ -10,6 +10,16 @@ const standard = cleanUrl(import.meta.env.VITE_API_URL || (hosted ? CLOUD : ''))
 const DETOUR = '/backend';
 
 let working = null; // the address that answered, for as long as this page is open
+let studio = null; // {url, pass} of the private studio while it is the one in use
+let home = null; // where the open project lives: 'studio' or 'open'. It cannot move, its video is there.
+let studioNote = '';
+
+const PASS = 'reelix_pass';
+const savedPass = () => { try { return localStorage.getItem(PASS) || ''; } catch { return ''; } };
+const keepPass = (pass) => { try { if (pass) localStorage.setItem(PASS, pass); else localStorage.removeItem(PASS); } catch { /* private window */ } };
+
+/** What the upload page tells about the server: {private, hasPass, note}. */
+export const serverInfo = () => ({ hosted, private: Boolean(studio), hasPass: Boolean(savedPass()), note: studioNote });
 
 const savedBase = () => {
   try { return cleanUrl(localStorage.getItem('reelix_custom_api_url') || ''); } catch { return ''; }
@@ -33,7 +43,9 @@ export const apiUrl = (path) => {
   if (!path) return '';
   const base = getApiBase();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${base}${normalizedPath}`;
+  // Pictures and videos cannot send a header, so the pass of the private studio travels in the address.
+  const pass = studio && base === studio.url ? `${normalizedPath.includes('?') ? '&' : '?'}k=${studio.pass}` : '';
+  return `${base}${normalizedPath}${pass}`;
 };
 
 export const apiFetch = (path, options = {}) => {
@@ -57,7 +69,7 @@ export const resolveMediaUrl = (url) => {
 export const checkBackendHealth = async (overrideBase = null, patience = 90000) => {
   try {
     const base = overrideBase !== null ? cleanUrl(overrideBase) || standard : getApiBase();
-    const res = await fetch(`${base}/api/jobs`, {
+    const res = await fetch(`${base}/api/jobs${studio && base === studio.url ? `?k=${studio.pass}` : ''}`, {
       headers: { 'Bypass-Tunnel-Reminder': 'true', 'ngrok-skip-browser-warning': '1' },
       cache: 'no-store',
       signal: AbortSignal.timeout(patience),
@@ -74,7 +86,46 @@ export const checkBackendHealth = async (overrideBase = null, patience = 90000) 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let connecting = null;
 
-async function findBackend() {
+/** Wakes the private studio. Returns 'ok', 'wrong' (code), or 'down'. */
+async function openStudio(ask) {
+  try {
+    const res = await fetch('/api/studio', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ask), signal: AbortSignal.timeout(125000),
+    });
+    const said = await res.json().catch(() => ({}));
+    if (res.status === 401) return 'wrong';
+    if (!res.ok || !said.url) {
+      studioNote = said.detail || 'The studio does not answer.';
+      return 'down';
+    }
+    studio = { url: said.url, pass: said.pass };
+    working = said.url;
+    studioNote = '';
+    keepPass(said.pass);
+    return 'ok';
+  } catch {
+    studioNote = 'The studio does not answer.';
+    return 'down';
+  }
+}
+
+/** Unlocks the private studio on this device. Returns an error text, or '' when it is open. */
+export async function enterCode(code) {
+  const said = await openStudio({ code });
+  if (said === 'ok') home = null;
+  return said === 'ok' ? '' : said === 'wrong' ? 'That code is not right. Check it and try again.' : studioNote;
+}
+
+async function findBackend(fresh = false) {
+  if (hosted && savedPass() && home !== 'open') {
+    for (let tries = 0; tries < 2; tries += 1) {
+      const said = await openStudio({ pass: savedPass(), fresh });
+      if (said === 'ok') return true;
+      if (said === 'wrong') { keepPass(''); break; }
+    }
+    if (home === 'studio') return false;
+  }
+  studio = null;
   const saved = savedBase();
   const until = Date.now() + (hosted ? 180000 : 20000);
   // An address saved in this browser goes first, but an old one must never lock anybody out.
@@ -97,22 +148,65 @@ async function findBackend() {
 }
 
 /** Finds a server that answers and waits while a sleeping one wakes up. */
-export const connect = () => {
-  connecting ??= findBackend().finally(() => { connecting = null; });
+export const connect = ({ anew = false, fresh = false } = {}) => {
+  if (anew) home = null;
+  connecting ??= findBackend(fresh).finally(() => { connecting = null; });
   return connecting;
 };
 
 /** The free server sleeps after 15 quiet minutes and forgets the videos: call it now and then while somebody is editing. */
 export const stayAwake = () => {
   if (!hosted) return () => {};
-  const timer = setInterval(() => { checkBackendHealth(); }, 4 * 60000);
+  const timer = setInterval(() => { if (studio) connect(); else checkBackendHealth(); }, 4 * 60000);
   return () => clearInterval(timer);
 };
+
+const PART = 8 * 1024 * 1024;
+
+/** Sends a video in pieces, three at a time. A piece that fails is sent again, so a weak connection does not start over. */
+async function sendInParts(form, onProgress) {
+  const file = form.get('file');
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  let next = 0;
+  let sent = 0;
+  const worker = async () => {
+    while (next < file.size) {
+      const from = next;
+      next += PART;
+      const piece = file.slice(from, from + PART);
+      for (let tries = 1; ; tries += 1) {
+        let status = 0;
+        try {
+          const res = await apiFetch(`/api/upload-part/${id}?offset=${from}`, { method: 'POST', body: piece, headers: { 'Content-Type': 'application/octet-stream' } });
+          status = res.status;
+          if (res.ok) break;
+        } catch { /* sent again below */ }
+        if (tries >= 6 || (status >= 400 && status < 500 && status !== 429)) throw new Error('The upload broke off. Check the internet connection and try again.');
+        await wait(1500 * tries);
+      }
+      sent += piece.size;
+      onProgress?.({ stage: 'Uploading', progress: sent / file.size });
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  form.delete('file');
+  form.append('uploaded', id);
+  form.append('filename', file.name);
+  form.append('size', file.size);
+}
 
 /** Starts a backend job and polls it to the end. `onProgress({stage, progress})` gets real progress. */
 export async function runJob(path, body, onProgress) {
   const isForm = body instanceof FormData;
-  if (hosted && !(await checkBackendHealth(null, 10000)).online) await connect(); // wake it before a big upload starts
+  const starting = path === '/api/process-video';
+  if (starting) home = null;
+  if (hosted) {
+    // The studio is renewed before long work; a sleeping server is woken before a big upload.
+    const ready = studio ? await connect({ fresh: true }) : (await checkBackendHealth(null, 10000)).online || (await connect());
+    if (!ready) throw new Error(studioNote || 'The server does not answer. Check the internet connection and try again.');
+    if (starting && body.get('file') instanceof File) await sendInParts(body, onProgress);
+  }
+  if (starting) home = studio ? 'studio' : 'open';
   let res;
   try {
     res = await apiFetch(path, {
@@ -141,6 +235,7 @@ export async function runJob(path, body, onProgress) {
       if (!poll.ok) throw Object.assign(new Error(job.detail || 'The job was lost.'), { fatal: poll.status === 404 });
       answered = Date.now();
     } catch (e) {
+      if (studio && !e.fatal && Date.now() - answered > 15000) await connect();
       if (e.fatal || Date.now() - answered > (hosted ? 120000 : 10000)) throw new Error(e.fatal ? e.message : 'Lost connection to the backend.', { cause: e });
       continue;
     }

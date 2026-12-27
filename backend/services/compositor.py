@@ -546,6 +546,13 @@ class Studio:
             ImageDraw.Draw(im).text((165, 165), "\U0001F44B\U0001F3FB", font=f, embedded_color=True, anchor="mm")
         except OSError:
             im = Image.new("RGBA", (330, 330), (0, 0, 0, 0))
+            try:  # Linux: this font has its pictures in one size only
+                f = ImageFont.truetype("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", 109)
+                small = Image.new("RGBA", (165, 165), (0, 0, 0, 0))
+                ImageDraw.Draw(small).text((82, 82), "\U0001F44B\U0001F3FB", font=f, embedded_color=True, anchor="mm")
+                im = small.resize((330, 330), Image.LANCZOS)
+            except OSError:
+                pass
         side = max(8, int(300 * self.k * grow))
         return rgba(im.rotate(angle, resample=Image.BICUBIC).resize((side, side), Image.LANCZOS))
 

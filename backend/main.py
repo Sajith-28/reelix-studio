@@ -6,7 +6,9 @@ AI Video Captioning, Translation & Studio Editor API
 import base64
 import json
 import os
+import re
 import shutil
+import time
 import uuid
 from dotenv import load_dotenv
 
@@ -17,18 +19,20 @@ venv_bin = os.path.join(os.path.dirname(__file__), "venv", "bin")
 if os.path.exists(venv_bin) and venv_bin not in os.environ.get("PATH", ""):
     os.environ["PATH"] = f"{venv_bin}:{os.environ.get('PATH', '')}"
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services import clients, host, jobs, pictures, pipeline, roto
+from services import access, clients, host, jobs, pictures, pipeline, roto
 from services.keys import key_status
 from services.rendering import render_captioned_video
 from services.srt import generate_srt_content
 
 app = FastAPI(title="REELIX API", version="2.0.0")
+
+app.add_middleware(access.Door)  # inside CORS, so the website can read a refusal too
 
 # CORS setup — allow any origin for cross-device access
 app.add_middleware(
@@ -71,6 +75,12 @@ def root():
         "docs": "/docs",
         "frontend": "http://localhost:5173",
     }
+
+
+@app.get("/api/door")
+def door(k: str = ""):
+    """Whether this server is up and the pass of this device is right; the only answer given without one."""
+    return {"reelix": True, "open": access.valid(k)}
 
 
 @app.get("/health")
@@ -180,9 +190,41 @@ def job_status(job_id: str):
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mts", ".3gp"}
 
 
+def part_file(upload_id: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise HTTPException(status_code=400, detail="Unknown upload.")
+    return os.path.join(UPLOADS_DIR, f"part_{upload_id}")
+
+
+@app.post("/api/upload-part/{upload_id}")
+async def upload_part(upload_id: str, offset: int, request: Request):
+    """One piece of a big video at its place in the file. A piece that got lost on the way can simply be sent again."""
+    path = part_file(upload_id)
+    if offset < 0 or offset > 20_000_000_000:
+        raise HTTPException(status_code=400, detail="Unknown place in the file.")
+    with open(os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)), "r+b") as out:
+        out.seek(offset)
+        async for piece in request.stream():
+            out.write(piece)
+    return {"ok": True}
+
+
+def forget_old_parts():
+    for name in os.listdir(UPLOADS_DIR):
+        path = os.path.join(UPLOADS_DIR, name)
+        try:
+            if re.fullmatch(r"part_[0-9a-f]{32}", name) and time.time() - os.path.getmtime(path) > 86400:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 @app.post("/api/process-video")
 def process_video(
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
+    uploaded: str = Form(""),
+    filename: str = Form(""),
+    size: int = Form(0),
     spoken_language: str = Form("Tamil"),
     target_language: str = Form("Tanglish"),
     settings: str = Form("{}"),
@@ -193,7 +235,10 @@ def process_video(
     if not key_status()["speech_ready"]:
         raise HTTPException(status_code=400, detail="No speech API key found. Add SARVAM_API_KEY, GEMINI_API_KEY or "
                                                     "GROQ_API_KEY to the .env file, then try again.")
-    ext = os.path.splitext(file.filename or "")[1].lower() or ".mp4"
+    if not file and not uploaded:
+        raise HTTPException(status_code=400, detail="Choose a video first.")
+    filename = os.path.basename((file.filename if file else filename) or "video.mp4")
+    ext = os.path.splitext(filename)[1].lower() or ".mp4"
     if ext not in VIDEO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"{ext} files are not supported.")
     try:
@@ -202,8 +247,15 @@ def process_video(
         options = {}
     project_id = uuid.uuid4().hex[:12]
     source = f"video_{project_id}{ext}"
-    with open(os.path.join(UPLOADS_DIR, source), "wb") as out:
-        shutil.copyfileobj(file.file, out, 1024 * 1024)
+    if file:
+        with open(os.path.join(UPLOADS_DIR, source), "wb") as out:
+            shutil.copyfileobj(file.file, out, 1024 * 1024)
+    else:
+        path = part_file(uploaded)
+        if not os.path.isfile(path) or os.path.getsize(path) != size:
+            raise HTTPException(status_code=400, detail="The upload did not arrive completely. Please try again.")
+        os.replace(path, os.path.join(UPLOADS_DIR, source))
+        forget_old_parts()
     terms = [t.strip()[:64] for t in keyterms.split(",") if t.strip()]
     if client:
         try:
@@ -212,7 +264,7 @@ def process_video(
             raise HTTPException(status_code=400, detail=str(e))
         terms = [*pack.get("keyterms", []), *terms]
         spoken_language, target_language = pack.get("spoken", spoken_language), pack.get("target", target_language)
-    return {"job": jobs.start(pipeline.process, project_id, source, os.path.basename(file.filename or source),
+    return {"job": jobs.start(pipeline.process, project_id, source, filename,
                               spoken_language, target_language, options if isinstance(options, dict) else {}, terms, client or None)}
 
 

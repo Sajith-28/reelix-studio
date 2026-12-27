@@ -7,7 +7,8 @@ import { useState, useEffect } from 'react';
 import ProgressCard from './ProgressCard';
 import BackendSettingsModal from './BackendSettingsModal';
 import SavedProjects from './SavedProjects';
-import { apiFetch, connect } from '../lib/api';
+import StudioCode from './StudioCode';
+import { apiFetch, connect, serverInfo } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
 const TARGET_LANGUAGES = [
@@ -43,7 +44,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
 
   const refreshBackendHealth = async () => {
     setBackendStatus('checking');
-    const online = await connect();
+    const online = await connect({ anew: true });
     setBackendStatus(online ? 'online' : 'offline');
     if (online) {
       apiFetch('/api/clients').then((r) => (r.ok ? r.json() : [])).then(setClients).catch(() => setClients([]));
@@ -128,7 +129,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
             />
             <span>
               {backendStatus === 'online'
-                ? 'Backend: Online'
+                ? serverInfo().private ? 'Backend: Online (private studio)' : 'Backend: Online'
                 : backendStatus === 'checking'
                 ? 'Connecting, can take a minute...'
                 : 'Backend Offline (Click to setup)'}
@@ -205,6 +206,8 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
                 </div>
               )}
             </div>
+
+            {backendStatus === 'online' && <StudioCode info={serverInfo()} onOpen={refreshBackendHealth} />}
 
             {clients.length > 0 && (
               <label className="block mt-6">
