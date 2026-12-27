@@ -48,14 +48,19 @@ export const apiUrl = (path) => {
   return `${base}${normalizedPath}${pass}`;
 };
 
-export const apiFetch = (path, options = {}) => {
-  const url = apiUrl(path);
+export const apiFetch = async (path, options = {}) => {
   const headers = {
     'Bypass-Tunnel-Reminder': 'true',
     'ngrok-skip-browser-warning': '1',
     ...(options.headers || {}),
   };
-  return fetch(url, { ...options, headers });
+  const send = () => fetch(apiUrl(path), { ...options, headers });
+  if (!studio) return send();
+  // The studio's session ends after 45 minutes at most. It is woken again and nobody has to notice.
+  const first = await send().catch((e) => { if (e.name === 'AbortError') throw e; return null; });
+  if (first && ![410, 502, 503, 504].includes(first.status)) return first;
+  if (!(await connect())) throw new Error(studioNote || 'The studio does not answer.');
+  return send();
 };
 
 export const resolveMediaUrl = (url) => {
@@ -224,11 +229,16 @@ export async function runJob(path, body, onProgress) {
     throw new Error(detail);
   }
   let answered = Date.now();
+  let kept = Date.now();
   const began = Date.now();
   for (;;) {
     // Quick answers for quick jobs; on long ones the server needs its strength for the video.
     await new Promise((r) => setTimeout(r, Date.now() - began > 15000 ? 1500 : 400));
     let job;
+    if (studio && Date.now() - kept > 4 * 60000) {
+      kept = Date.now();
+      await connect(); // long work must not run into the studio's bedtime
+    }
     try {
       const poll = await apiFetch(`/api/jobs/${started.job}`);
       job = await poll.json();
