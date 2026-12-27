@@ -117,6 +117,10 @@ def matte_for(video_path, captions, out_dir, progress=None) -> dict:
                 break
             while r < len(ranges) and n >= ranges[r][1]:
                 r, state = r + 1, zero
+            if r == len(ranges):  # nobody is needed any more: the rest of the video does not have to be read
+                for _ in range(max(1, total - n)):
+                    write.stdin.write(black)
+                break
             if r < len(ranges) and n >= ranges[r][0]:
                 src = np.frombuffer(raw, np.uint8).reshape(h, w, 3).transpose(2, 0, 1)[None].astype(np.float32) / 255
                 _, pha, *state = net.run(None, {"src": src, "r1i": state[0], "r2i": state[1], "r3i": state[2],

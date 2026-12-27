@@ -157,7 +157,7 @@ def _pixabay_hits(kind: str, search: str, key: str):
         return kept[name]["hits"]
 
 
-def pixabay(search: str, kind="videos"):
+def pixabay(search: str, kind="videos", most=6):
     """Real clips or photos: [{"image", "link", "credit"}]. Free key, free for commercial use."""
     key = get_key("PIXABAY_API_KEY")
     if not key:
@@ -178,24 +178,29 @@ def pixabay(search: str, kind="videos"):
                 if f and (h.get("duration") or 0) >= 3 and (f.get("width") or 0) >= (f.get("height") or 0):
                     out.append({"image": f.get("thumbnail"), "link": f["url"], "credit": credit})
             elif h.get("largeImageURL"):
-                out.append({"image": h.get("webformatURL"), "link": h["largeImageURL"], "credit": credit})
+                small = str(h.get("previewURL") or "")  # their picture server; the other addresses are refused after a few in a row
+                out.append({"image": small.replace("_150.", "_640.") if "cdn.pixabay.com" in small else h.get("webformatURL"), "link": h["largeImageURL"], "credit": credit})
         out = list({o["link"]: o for o in out}.values())
-        if len(out) >= 4:
+        if len(out) >= min(most, 12) - 2:
             break
-    return out[:6]
+    return out[:most]
 
 
-def _photo(option):
-    """Downloads a stock photo to keep: the option with its bytes, or None."""
+def _photo(option, patient=False):
+    """Downloads a stock photo to keep: the option with its bytes, or None. `patient`: waits when the archive asks to slow down."""
     host = urlparse(option["link"]).hostname or ""
     if urlparse(option["link"]).scheme != "https" or not (host == "pixabay.com" or host.endswith(".pixabay.com")):
         return None
-    try:
-        data = stop.call(httpx.get, option["link"], timeout=10, follow_redirects=True, headers=AGENT).content
-        Image.open(io.BytesIO(data)).verify()
-        return {**option, "bytes": data}
-    except (httpx.HTTPError, OSError, ValueError):
-        return None
+    for wait in (0, 1.5, 3, 6) if patient else (0,):
+        try:
+            if wait:
+                stop.call(time.sleep, wait)
+            data = stop.call(httpx.get, option["link"], timeout=15, follow_redirects=True, headers=AGENT).content
+            Image.open(io.BytesIO(data)).verify()
+            return {**option, "bytes": data}
+        except (httpx.HTTPError, OSError, ValueError):
+            continue
+    return None
 
 
 def generate(scene: str, seed: int = 0):

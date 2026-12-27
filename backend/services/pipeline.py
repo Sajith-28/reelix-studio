@@ -4,12 +4,14 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
+import uuid
 
-from services import asr, captions as cap, cutter, lanes, roughcut, stop
-from services.audio import extract_audio, get_video_info
+from services import asr, captions as cap, cutter, inserts, lanes, roughcut, stop
+from services.audio import extract_audio, get_ffmpeg_bin, get_video_info
 from services.llm import ask_json
 from services.tanglish import alike, dictionary, has_tamil, in_step
 
@@ -72,6 +74,9 @@ def save_edits(job_id, edits, video=""):
                 p[k] = {**(p.get("options") or {}), **edits[k]} if k == "options" else edits[k]
         if edits.get("captions") is not None and os.path.basename(video.split("?")[0]) == p.get("cut"):
             p["captions"] = edits["captions"]
+            for k in ("pictures", "audio"):  # like the captions they stand on the times of one cut
+                if edits.get(k) is not None:
+                    p[k] = edits[k]
         p["saved"] = time.time()
         save(p)
     return {"saved": p["saved"]}
@@ -251,6 +256,56 @@ def _second_listen(words, wav_path, spoken, db=None):
     return [], "The extra check for half words did not get through, so listen for those yourself."
 
 
+def _spell(words, said, chunk, spelled):
+    """Writes the AI's spellings and highlights (`spelled`, numbered like `said`) onto the words of one chunk."""
+    say = {int(k): v.strip() for k, v in (spelled.get("say") if isinstance(spelled.get("say"), dict) else {}).items()
+           if str(k).isdigit() and int(k) < len(said) and isinstance(v, str) and v.strip() and not has_tamil(v)}
+    say, place = in_step({n: words[i]["text"] for n, i in enumerate(said)}, say)
+    house = dictionary()
+    for n, v in say.items():
+        w = words[said[n]]
+        if has_tamil(w["text"]):
+            w["say"] = house.get(w["text"].strip(".,?!"), v)
+    for a, b in zip(chunk, chunk[1:]):  # "guidance-oda" + "oda": the ending was written twice
+        if a.get("say") and b.get("say") and a["say"].lower().endswith("-" + b["say"].lower()):
+            a["say"] = a["say"][: -len(b["say"]) - 1]
+    for k in spelled.get("keywords") or []:
+        if str(k).isdigit() and int(k) < len(said):
+            words[said[place.get(int(k), int(k))]]["key"] = True
+
+
+def captions_for(report, job_id, sound, start, length):
+    """
+    Captions for something that was added on the timeline: what is said in `sound` from `start` on, for `length` seconds.
+    Their times begin at 0. Nothing is saved: the editor puts them where the clip stands.
+    """
+    p = load(job_id)
+    path = inserts.sound_path(job_id, sound)
+    if not path:
+        raise ValueError("This clip has no sound to write captions for.")
+    wav = os.path.join(TEMP, f"added_{job_id}_{uuid.uuid4().hex[:8]}.wav")
+    try:
+        report("Listening to the added clip", 0.15)
+        subprocess.run([get_ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{min(600.0, max(0.3, length)):.3f}", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
+                        "-acodec", "pcm_s16le", wav], check=True, capture_output=True)
+        try:
+            heard = asr.transcribe(wav, next((n for n, code in asr.LANG_CODES.items() if code == p.get("language")), "Auto Detect"))
+        except asr.SpeechError as e:
+            raise ValueError("No clear speech was heard in this clip, so there is nothing to caption." if "speech" in str(e).lower() and "HTTP" not in str(e) else str(e)) from e
+        samples, rate = asr.read_wav(wav)
+        words = roughcut.fit_words_to_sound(heard["words"], roughcut.loudness(samples, rate))
+        report("Writing the captions", 0.6)
+        for at in range(0, len(words), BATCH):
+            chunk = words[at:at + BATCH]
+            _spell(words, [at + i for i, w in enumerate(chunk) if not w.get("sound")], chunk, ask_json(_spelling_prompt(chunk, at, p["target"]), None, 20.0, True)[0] or {})
+        tmap = roughcut.TimeMap([(0, max(1, int(length * 100)))], 100.0)
+        cards, _ = cap.build(words, tmap, p["target"], heard["language"])
+        return {"captions": cap.finish(cards, tmap.duration)}
+    finally:
+        if os.path.exists(wav):
+            os.remove(wav)
+
+
 def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
     """Annotates words in place (say, key). Returns (mistakes, engine or None, warning or None)."""
     audio = None
@@ -269,20 +324,7 @@ def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
             reply, who = ask_json(_review_prompt(chunk, at, target, bool(audio)), audio, patience=20 + len(chunk) * 0.08)
             spelled = spelling.result()[0] or {}
         said = [at + i for i, w in enumerate(chunk) if not w.get("sound")]
-        say = {int(k): v.strip() for k, v in (spelled.get("say") if isinstance(spelled.get("say"), dict) else {}).items()
-               if str(k).isdigit() and int(k) < len(said) and isinstance(v, str) and v.strip() and not has_tamil(v)}
-        say, place = in_step({n: words[i]["text"] for n, i in enumerate(said)}, say)
-        house = dictionary()
-        for n, v in say.items():
-            w = words[said[n]]
-            if has_tamil(w["text"]):
-                w["say"] = house.get(w["text"].strip(".,?!"), v)
-        for a, b in zip(chunk, chunk[1:]):  # "guidance-oda" + "oda": the ending was written twice
-            if a.get("say") and b.get("say") and a["say"].lower().endswith("-" + b["say"].lower()):
-                a["say"] = a["say"][: -len(b["say"]) - 1]
-        for k in spelled.get("keywords") or []:
-            if str(k).isdigit() and int(k) < len(said):
-                words[said[place.get(int(k), int(k))]]["key"] = True
+        _spell(words, said, chunk, spelled)
         if reply is None:
             warning = f"AI review was skipped, so mistakes were found with the built-in rules only ({who[:240]})."
             continue
@@ -407,7 +449,7 @@ def view(p, cards=None, warnings=()):
         "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
         "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": p["total_frames"],
-        "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
+        "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
         "transcript": [{"i": i, "text": cap.display_word(w, p["target"]), "at": round(tmap.to_edit(w["start"]), 3),
                         "src": round(w["start"], 2), "line": _new_line(p["words"], i),
@@ -424,6 +466,9 @@ def discard(job_id):
         pass  # cancelled before the project was written
     for folder in (UPLOADS, TEMP, PROJECTS):
         for path in glob.glob(os.path.join(folder, f"*{os.path.basename(_path(job_id))[:-5]}*")):
+            if os.path.isdir(path):  # the pictures that were put into it
+                shutil.rmtree(path, ignore_errors=True)
+                continue
             for _ in range(20):
                 try:
                     os.remove(path)
@@ -520,7 +565,7 @@ def regroup(report, job_id, cards):
     return {"captions": cap.regroup(cards, p["words"])}
 
 
-def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=None, options=None):
+def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=None, options=None, placed=None, audio=None):
     """Applies toggles / struck words / new silence settings / clips changed on the timeline, keeping every caption edit already made."""
     p = load(job_id)
     fps = float(_fps(p))
@@ -545,6 +590,10 @@ def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=
     p["overrides"] = {str(int(k)): v for k, v in (overrides or {}).items() if v in ("keep", "cut")}
     p["segments"] = _segments(p)
     own = {"clips"}
+    if placed is not None:
+        p["pictures"] = placed
+    if audio is not None:
+        p["audio"] = audio
     if plan is not None and p.get("client"):
         p["plan"], p["options"] = plan, {**(p.get("options") or {}), **(options or {})}
         own |= {"plan", "options"}
@@ -557,6 +606,7 @@ def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=
     report("Moving your titles to the new cut" if p.get("client") else "Moving your captions to the new cut", 0.05)
     if "plan" in own:
         p["plan"], p["options"] = lanes.carry_times(p["plan"], p["options"], old, new)
+    p["pictures"], p["audio"] = inserts.carry(p.get("pictures"), old, new), inserts.carry_sound(p.get("audio"), old, new)
     moved = cap.carry_over(cards, old, new)
     back = {i for i, w in enumerate(p["words"])
             if old.kept(w["start"], w["end"]) < 0.5 <= new.kept(w["start"], w["end"])}
@@ -631,7 +681,7 @@ def client_people(job_id, ranges, grade=True):
     return compositor.people(os.path.join(UPLOADS, p["cut"]), ranges, clients.load(p["client"]) if p.get("client") else None, {**(p.get("options") or {}), "grade": grade})
 
 
-def client_render(report, job_id, plan, options, full, out_dir, quality="full", sound=None):
+def client_render(report, job_id, plan, options, full, out_dir, quality="full", sound=None, audio=None):
     """Renders the client edit of the current cut and remembers the plan."""
     from services import compositor
     with _saving:
@@ -647,6 +697,10 @@ def client_render(report, job_id, plan, options, full, out_dir, quality="full", 
     name = f"client_{job_id}_{'final' if full else p['draft']}.mp4"
     elements = compositor.render(p, os.path.join(UPLOADS, p["cut"]), os.path.join(out_dir, name), tmap, quality if full else "draft", report,
                                  os.path.join(UPLOADS, p["source"]), sound)
+    added = inserts.tracks(job_id, audio, get_video_info(os.path.join(out_dir, name))["duration"]) if audio else []
+    if added:
+        report("Mixing the sound", 0.98)
+        inserts.mix(os.path.join(out_dir, name), [], added)
     if not full:
         for old in glob.glob(os.path.join(out_dir, f"client_{job_id}_*.mp4")):
             n = re.search(r"_(\d+)\.mp4$", old)

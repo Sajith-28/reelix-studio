@@ -27,7 +27,7 @@ export const LIVE_KEYS = ['dx', 'dy', 'rot', 'px', 'py', 'pz', 'h', 'cx', 'cy', 
 const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot', 'zoom', 'zooms', 'zoom_amount', 'keep_people', 'frame'];
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
 const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null]]).filter(([, [size, font]]) => size !== 1 || font));
-export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
+export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line', 'peaks', 'vol', 'main', 'name', 'ar']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
 
 // ───────────── where things are ─────────────
 // A pose is a box in pixels of the stage: centre, size and angle. Every handle works on poses only.
@@ -53,7 +53,7 @@ export function poseOf(id, element, layer, options, layers) {
       return { kind: 'band', x: W / 2, y: h / 2, w: W, h, rot: 0 };
     }
     const cw = clamp(num(element.cw, 0.76) || 0.76, 0.2, 1);
-    return { kind: 'free', x: num(element.cx, 0.5) * W, y: num(element.cy, 0.7395) * H, w: cw * W, h: cw * 0.3224 * H, rot: num(element.rot, 0), scale: cw, min: 0.2, max: 1 };
+    return { kind: 'free', x: num(element.cx, 0.5) * W, y: num(element.cy, 0.7395) * H, w: cw * W, h: element.ar ? (cw * W) / clamp(num(element.ar, 1.5), 0.2, 5) : cw * 0.3224 * H, rot: num(element.rot, 0), scale: cw, min: 0.2, max: 1 };
   }
   if (!layer?.parts?.length) return null;
   const group = groupOf(element, layer, layers);

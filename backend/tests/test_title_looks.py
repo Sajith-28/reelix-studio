@@ -44,9 +44,22 @@ def test_a_look_changes_every_title_and_keeps_it_in_the_frame(pack, name):
     for e in TITLES:
         own, _ = draw(pack, e)
         new, st = draw(pack, e, look=name)
-        assert (np.abs(own - new) > 40).any(), e["type"]
+        # the client's own styles are looks as well: each leaves the kind of title it comes from as it is
+        assert (np.abs(own - new) > 40).any() or (name, e["type"]) in {("lime", "pair"), ("lime", "accent"), ("yellow", "model"), ("goldspec", "best")}, e["type"]
         x0, y0, x1, y1 = st.boxes[e["id"]]
         assert x0 > 0.01 and x1 < 0.99 and 0.3 < y0 < y1 < 0.99, (e["type"], st.boxes[e["id"]])
+
+
+def test_the_styles_of_the_own_look_can_be_worn_by_any_title(pack):
+    """The slanted yellow of "M1 Max" was only there for model names; now it is in the list."""
+    for name, e, most in (("yellow", TITLES[1], 0.012), ("lime", PAIR, 0.012), ("goldspec", TITLES[3], 0.05)):  # gold stands a little closer
+        own, _ = draw(pack, e)
+        same, _ = draw(pack, e, look=name)
+        assert (np.abs(own - same).max(axis=2) > 24).mean() < most, name
+    f, st = draw(pack, PAIR, look="yellow")
+    x0, y0, x1, y1 = (int(v * s) for v, s in zip(st.boxes["a/bottom"], (W, H, W, H)))
+    part = f[y0:y1, x0:x1]
+    assert ((part[..., 2] > 220) & (part[..., 1] > 160) & (part[..., 0] < 120)).mean() > 0.15  # yellow letters (BGR)
 
 
 def test_one_title_can_differ_from_the_rest(pack):

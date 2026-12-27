@@ -22,8 +22,8 @@ export default function LookChoice({ client, value, onChange, inherit = false, l
         return (
           <button key={l.id || 'same'} type="button" role="radio" aria-checked={on} data-look={l.id || 'same'} onClick={() => onChange(l.id)}
             className={`relative rounded-xl border p-1.5 text-left cursor-pointer ${on ? 'border-emerald-400 bg-emerald-400/10' : 'border-slate-700 bg-slate-950/50 hover:border-slate-500'}`}>
-            <span className="grid place-items-center h-16 rounded-lg overflow-hidden bg-[radial-gradient(120%_120%_at_30%_10%,#5a5265_0%,#2a2531_60%,#17141c_100%)]">
-              {l.id ? <img src={resolveMediaUrl(`/api/clients/${client}/looks/${l.id}.png`)} alt="" loading="lazy" className="max-w-[90%] max-h-[86%] object-contain" />
+            <span className="grid place-items-center h-24 rounded-lg overflow-hidden bg-[radial-gradient(120%_120%_at_30%_10%,#5a5265_0%,#2a2531_60%,#17141c_100%)]">
+              {l.id ? <img src={resolveMediaUrl(`/api/clients/${client}/looks/${l.id}.png?v=2`)} alt="" loading="lazy" className="max-w-[90%] max-h-[86%] object-contain" />
                 : <span className="text-xs font-bold text-slate-200">Same as all</span>}
             </span>
             <span className="block mt-1 px-0.5 text-xs font-bold text-slate-100 truncate">{l.name}{!inherit && l.id === OWN_LOOK && <span className="font-medium text-slate-400"> (usual)</span>}</span>

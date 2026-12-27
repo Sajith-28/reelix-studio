@@ -506,7 +506,8 @@ class Studio:
         # Same height of capitals as the font it replaces, and never wider than the picture allows.
         size *= _cap(self.font[role]) / _cap(path)
         size = min(size, 200 * 940 / max(1.0, _long(path, text)))
-        return _lettering(path, text, round(size * grow * self.grow, 1), fill, self.k, kw.get("shadow", "soft"), 0.0, 0.0, only, kw.get("glow"))
+        slant = look["slant"].get(title_looks.KIND[role], 0.0) if look and pick == look[title_looks.KIND[role]] else 0.0
+        return _lettering(path, text, round(size * grow * self.grow, 1), fill, self.k, kw.get("shadow", "soft"), slant, -0.02 if slant else 0.0, only, kw.get("glow"))
 
     def put(self, frame, e, key, role, text, size, fill, base=0.0, cx=0.5, at=None, wait=0.0, climb=False, **kw):
         """
@@ -695,7 +696,10 @@ class Studio:
             self.media[key] = ("clip", Clip(path, w, h, self.fps, look, first, max(0.2, last - first)))
         else:
             try:
-                im = np.asarray(Image.open(path).convert("RGB"))[..., ::-1]
+                im = np.asarray(Image.open(path).convert("RGBA"))
+                clear = im[..., 3].min() < 250
+                im = im[..., [2, 1, 0, 3]] if clear else im[..., 2::-1]
+                im = np.ascontiguousarray(im)
                 z = max(w / im.shape[1], h / im.shape[0]) * 1.1
                 self.media[key] = ("photo", cv2.resize(im, (max(w, int(im.shape[1] * z)), max(h, int(im.shape[0] * z))), interpolation=cv2.INTER_AREA if z < 1 else cv2.INTER_CUBIC))
             except OSError:
@@ -713,7 +717,7 @@ class Studio:
         out = smooth((t - (life - 0.36)) / 0.36) if last else 0.0  # a following picture slides over this one
         edge = int(W * inn)
         start = int(W * out)
-        im = self.framed(e, W, h + int(0.03 * H), t, life)
+        im = opaque(self.framed(e, W, h + int(0.03 * H), t, life))
         if im is not None and edge > start:
             slide = W - edge
             rows = np.arange(im.shape[0])[:, None] < wave[None, :]
@@ -737,18 +741,19 @@ class Studio:
     def inset(self, frame, e, t):
         """Rounded photo card that slides up from below."""
         cw = min(1.0, max(0.2, float(e.get("cw") or 0.76)))
-        w, h = int(cw * self.W), int(cw * 0.3224 * self.H)
+        ar = e.get("ar")  # width / height of a picture placed by hand; the client's own cards have one shape
+        w, h = int(cw * self.W), int(cw * self.W / min(5.0, max(0.2, float(ar))) if ar else cw * 0.3224 * self.H)
         life = e["end"] - e["start"]
         im = self.framed(e, w, h, t, life)
         if im is None:
             return
-        mask = self.round_mask(w, h, int(0.03 * self.W))
+        mask = im[..., 3].astype(np.float32) / 255 if im.shape[2] == 4 else self.round_mask(w, h, int(0.03 * self.W))
         x = float(e.get("cx") if e.get("cx") is not None else 0.5) * self.W - w / 2
         rest = float(e.get("cy") if e.get("cy") is not None else 0.7395) * self.H - h / 2
         self.mark(x, rest, x + w, rest + h, e.get("id"))
         away = self.H - rest
         y = rest + (1 - glide(t / 0.6)) * away + smooth((t - (life - 0.36)) / 0.36) * away
-        ink = im[..., ::-1].astype(np.float32) * mask[..., None]
+        ink = im[..., 2::-1].astype(np.float32) * mask[..., None]
         self.turned(frame, float(e.get("rot") or 0), x + w / 2, rest + h / 2, lambda f: paint(f, ink, mask, x, y))
 
     @lru_cache(maxsize=16)
@@ -867,7 +872,7 @@ class Studio:
         now = [(e, t - e["start"]) for e in elements if e["start"] <= t < e["end"]]
         full = next((x for x in now if x[0]["type"] == "media" and x[0]["layout"] == "full"), None)
         if full:
-            im = self.framed(full[0], W, H, full[1], full[0]["end"] - full[0]["start"])
+            im = opaque(self.framed(full[0], W, H, full[1], full[0]["end"] - full[0]["start"]))
             if im is not None:
                 self.mark(0, 0, W, H, full[0].get("id"))
                 frame = im.copy()
@@ -1177,11 +1182,12 @@ def _animate(st, e, part, first, last, fps, resting_only=False):
 
 @lru_cache(maxsize=64)
 def look_card(client, name):
-    """A small picture of a look for the buttons that choose it: a two-line title on nothing."""
+    """A small picture of a look for the buttons that choose it: a model name and a two-line title, for they can differ."""
     pack = clients.load(client)
     st = Studio(pack, {"look": name}, 540, 960, 30.0, 3.0)
     layer = Layer(st.W, st.H)
     st.title(layer, {"id": "x", "type": "pair", "top": "Namma Store", "bottom": "Super Offer", "start": 0.0, "end": 2.4}, 1.4)
+    st.title(layer, {"id": "m", "type": "model", "text": "M1 Max", "start": 0.0, "end": 2.4, "dy": -0.055, "size": 0.72}, 1.4)
     ink, alpha, *_ = layer.cut()
     rows, cols = np.flatnonzero(alpha.max(axis=1) > 0.03), np.flatnonzero(alpha.max(axis=0) > 0.03)
     return _png(ink[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1], alpha[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1])
@@ -1381,13 +1387,30 @@ def people(video, ranges, pack=None, options=None):
     return out
 
 
+def opaque(im):
+    """A picture that fills the frame has nothing to look through to: what is clear in it becomes white."""
+    if im is None or im.shape[2] == 3:
+        return im
+    a = im[..., 3:].astype(np.float32) / 255
+    return (im[..., :3] * a + 255 * (1 - a) + 0.5).astype(np.uint8)
+
+
+@lru_cache(maxsize=256)
+def _see_through(path):
+    try:
+        with Image.open(path) as im:
+            return im.mode in ("RGBA", "LA", "PA", "P") and im.convert("RGBA").getextrema()[3][0] < 250
+    except (OSError, ValueError):
+        return False
+
+
 def proxy(pack, name, folder, seconds=120):
     """A small copy of a library picture or clip that every browser can show, with the colours of the export."""
     path = clients.media_path(pack, name)
     if not path:
         return None
     moving = os.path.splitext(path)[1].lower() in MOVING
-    out = os.path.join(folder, f"proxy_{_name('v3', path, os.path.getmtime(path), os.path.getsize(path))}.{'mp4' if moving else 'jpg'}")
+    out = os.path.join(folder, f"proxy_{_name('v3', path, os.path.getmtime(path), os.path.getsize(path))}.{'mp4' if moving else 'png' if _see_through(path) else 'jpg'}")
     if os.path.isfile(out):
         return out
     part = f"{out}.{threading.get_ident()}{os.path.splitext(out)[1]}"
@@ -1398,9 +1421,11 @@ def proxy(pack, name, folder, seconds=120):
                         f"{_untagged(path, info)}scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)':flags=lanczos{tone_map(info.get('transfer', '')) or ':out_color_matrix=bt709'},format=yuv420p,setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-g", "8", "-bf", "0", "-movflags", "+faststart", part], check=True, capture_output=True)
     else:
-        im = Image.open(path).convert("RGB")
+        im = Image.open(path)
+        clear = out.endswith(".png")
+        im = im.convert("RGBA" if clear else "RGB")
         im.thumbnail((1600, 1600), Image.LANCZOS)
-        im.save(part, quality=90)
+        im.save(part, **({} if clear else {"quality": 90}))
     try:
         os.replace(part, out)
     except PermissionError:  # somebody else finished the same copy first and it is being played already

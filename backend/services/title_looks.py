@@ -3,12 +3,18 @@ REELIX — looks for the titles of a client edit. The client's own look is the d
 shadows, never the words, their timing or their place.
 
 A look names a font for each kind of line (lead: the white one, accent: the coloured one under it, tech: models and specs)
-and the colours that take the place of the client's. Fonts are "Family:weight[:i]" from the app's library.
+and the colours that take the place of the client's. Fonts are "Family:weight[:i]" from the app's library, or "client:Role".
+
+The client's own look is a mix: white and lime for a two-line title, slanted yellow for a model, pale gold for specs. Each of those
+is also a look of its own ("yellow", "goldspec", "lime"), so any title can wear it.
 """
 
 OWN = "ameen"
 
 SNOW = ((255, 255, 255), (255, 255, 255), (222, 227, 235))
+LIME = ((226, 255, 142), (182, 255, 72), (126, 222, 26))  # these three as in compositor.py
+YELLOW, SPEC = ((255, 252, 150), (252, 240, 0), (246, 186, 0)), ((255, 252, 226), (254, 222, 134), (222, 152, 44))
+PALE = ((255, 255, 246), (255, 246, 142), (245, 200, 44))
 SILVER = ((255, 255, 255), (224, 230, 237), (128, 139, 153), (244, 247, 250))
 ORANGE = ((255, 216, 98), (255, 150, 28), (238, 66, 0))
 LUXE = ((255, 247, 210), (247, 201, 85), (188, 120, 18), (255, 224, 142))
@@ -20,11 +26,14 @@ VIOLET, MINT = ((142, 188, 255), (122, 98, 255), (188, 72, 255)), ((206, 255, 24
 
 def _look(name, lead, accent, tech, color, **more):
     return {"name": name, "lead": lead, "accent": accent, "tech": tech, "fills": {"accent": color, "spec": color, "tech": color, **more.pop("fills", {})},
-            "caps": (), "apart": 0.0, "big": 1.0, "glow": None, "shadow": None, **more}
+            "caps": (), "apart": 0.0, "big": 1.0, "glow": None, "shadow": None, "slant": {}, **more}
 
 
 LOOKS = {
     OWN: None,
+    "yellow": _look("Ameen Yellow", "client:Wide", "client:Wide", "client:Wide", YELLOW, apart=0.34, shadow="block", slant={"lead": 0.2, "accent": 0.2, "tech": 0.2}),
+    "goldspec": _look("Ameen Gold", "client:ThinSerif", "client:Wide", "client:Wide", SPEC, apart=0.3, slant={"accent": 0.2, "tech": 0.2}, fills={"lead": PALE}),
+    "lime": _look("Ameen Lime", "client:Heavy", "client:Italic", "client:Italic", LIME),
     "sunset": _look("Sunset", "DM Serif Display:400", "Anton:400", "Anton:400", ORANGE, caps=("accent", "tech"), apart=0.5, big=1.4),
     "gold": _look("Gold Luxe", "Montserrat:800", "Playfair Display:900:i", "Montserrat:900", LUXE, caps=("lead",), apart=0.12),
     "chrome": _look("Chrome", "Archivo Expanded:900", "Instrument Serif:400:i", "Archivo Expanded:900", SILVER, caps=("lead",), apart=0.1, fills={"lead": SILVER, "accent": SNOW}),

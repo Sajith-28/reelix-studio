@@ -29,6 +29,7 @@ export default function NegativeTextCanvas({
   videoDimensions,
   displaySize,
   onFallback,
+  under = null, // draws the added pictures between the video and the text
 }) {
   const canvasRef = useRef(null);
   const paintersRef = useRef([]);
@@ -100,6 +101,7 @@ export default function NegativeTextCanvas({
       const t = typeof mediaTime === 'number' ? mediaTime : video.currentTime;
       try {
         ctx.drawImage(video, 0, 0, dims.w, dims.h);
+        under?.current?.(ctx, dims.w, dims.h, t);
         const frame = Math.max(0, Math.round(t * fpsRef.current));
         for (const p of paintersRef.current) {
           if (p.covers(frame)) p.render(ctx, frame);
@@ -148,7 +150,7 @@ export default function NegativeTextCanvas({
       clearTimeout(t);
       video.removeEventListener('seeked', onSeeked);
     };
-  }, [videoRef, dims, isPlaying]);
+  }, [videoRef, dims, isPlaying, under]);
 
   // Paused seeks through state (timeline, ±3s) repaint the new frame.
   useEffect(() => {

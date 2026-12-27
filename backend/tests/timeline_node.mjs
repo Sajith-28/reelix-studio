@@ -84,6 +84,10 @@ assert.deepEqual(t.setLevel([[0, 100, 0]], one, 1), []);
 assert.deepEqual(t.toEdit(p.segments, [[90, 160, 0.5]], 30), [[3, 100 / 30, 0.5], [100 / 30, 110 / 30, 0.5]]);
 assert.equal(t.frameAt(p.segments, 5, 30), 200);
 
+assert.deepEqual(t.quieter([[0, 2, 0.5]], [{ start: 1, end: 3, main: 0.25 }, { start: 5, end: 6 }]), [[0, 1, 0.5], [1, 2, 0.125], [2, 3, 0.25]]);
+assert.deepEqual(t.quieter([], [{ start: 1, end: 3, main: 0, vol: 0 }]), []);
+assert.deepEqual([t.trimTo({ ...c(1, 2, 3), lo: 1.5 }, 'start', 0).time, t.trimTo({ ...c(1, 2, 3), hi: 3.5 }, 'end', 9, { duration: 20 }).time], [1.5, 3.5]);
+
 // the ruler
 assert.deepEqual([t.ruler(20).big, t.ruler(200).big, t.clock(65.25), t.clock(5, false), t.clock(0.5, false)], [5, 0.5, '1:05.2', '0:05', '0:00.5']);
 console.log('ok');

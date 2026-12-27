@@ -11,6 +11,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 import uuid
 from functools import partial
 
@@ -739,32 +740,42 @@ def render_captioned_video(
     resolution: str = "original",
     matte_dir: str = None,
     progress=None,
+    placed=(),
 ) -> str:
     """
-    Full export. Captions flagged `behind` are drawn first in the roto style, the person is laid back
+    Full export. `placed` are pictures and clips (services/inserts.py): they lie under every caption, some of them behind the person.
+    Captions flagged `behind` are drawn first in the roto style, the person is laid back
     on top through the matte, then the ordinary captions are burned in over everything.
     """
-    from services import roto
+    from services import inserts, roto
 
     report = progress or (lambda stage, fraction: None)
     hero = [c for c in captions if c.get("behind")]
     normal = [c for c in captions if not c.get("behind")]
     scraps = []
     try:
-        source = video_path
+        source, matte, start = video_path, None, 0.05
+        back = [e for e in placed if inserts.is_behind(e)]
+
+        def scrap(kind):
+            scraps.append(os.path.join(output_dir, f"{kind}_{uuid.uuid4().hex[:8]}.mp4"))
+            return scraps[-1]
+        if hero or back:
+            spans = [*hero, *({"start": e["start"], "end": e["end"], "behind": True} for e in back)]
+            matte = roto.matte_for(video_path, spans, matte_dir or output_dir,
+                                   lambda f: report("Cutting out the person", 0.45 * f))["path"]
+            start = 0.45
         if hero:
-            matte = roto.matte_for(video_path, captions, matte_dir or output_dir,
-                                   lambda f: report("Cutting out the person", 0.55 * f))["path"]
+            under = video_path
+            if back:
+                under = inserts.draw(video_path, back, scrap("placed"), lambda f: report("Placing pictures behind the person", 0.45 + 0.1 * f))
             report("Placing text behind the person", 0.58)
-            behind = _render_captions(video_path, hero, tamil_safe_style(roto.hero_style(style_config), hero), output_dir, crf=12)
-            scraps.append(behind)
-            source = os.path.join(output_dir, f"roto_{uuid.uuid4().hex[:8]}.mp4")
-            scraps.append(source)
-            roto.put_person_in_front(behind, video_path, matte, source)
-        report("Burning in captions", 0.7 if hero else 0.1)
-        start = 0.7 if hero else 0.05
-        return _render_captions(source, normal, tamil_safe_style(style_config, normal), output_dir, resolution,
-                                progress=lambda f: report("Burning in captions", start + (1 - start) * f))
+            scraps.append(_render_captions(under, hero, tamil_safe_style(roto.hero_style(style_config), hero), output_dir, crf=12))
+            source = roto.put_person_in_front(scraps[-1], video_path, matte, scrap("roto"))
+            placed, matte, start = [e for e in placed if not inserts.is_behind(e)], None, 0.7
+        # Without text behind the person, pictures, person and captions all go into the video in one go.
+        return _render_captions(source, normal, tamil_safe_style(style_config, normal), output_dir, resolution, placed=placed, matte=matte,
+                                progress=lambda f: report("Burning in captions" if not placed else "Placing your pictures and captions", start + (1 - start) * f))
     finally:
         for path in scraps:
             if os.path.exists(path):
@@ -779,12 +790,23 @@ def _render_captions(
     resolution: str = "original",
     crf: int = 18,
     progress=None,
+    placed=(),
+    matte=None,
 ) -> str:
     """
     Burns one set of captions in one style. The Negative Text renderer and difference
     blending route to the pixel compositors; everything else goes through LibASS.
     Captions on another text line stand a step higher (services/lanes.py).
     """
+    if placed and (style_config.get("renderer") == "negative" or style_config.get("mixBlendMode") == "difference"):
+        from services import inserts
+        under = os.path.join(output_dir, f"placed_{uuid.uuid4().hex[:8]}.mp4")
+        try:
+            inserts.draw(video_path, placed, under, matte=matte, progress=progress and (lambda f: progress(f / 2)))
+            return _render_captions(under, captions, style_config, output_dir, resolution, crf)
+        finally:
+            if os.path.exists(under):
+                os.remove(under)
     if style_config.get("renderer") == "negative":
         from services.negative_text import render_negative_text_video
         return render_negative_text_video(
@@ -809,7 +831,7 @@ def _render_captions(
     for line, own in lanes.by_line(captions) or [(0, captions)]:
         part = draw(own, lanes.lifted(style_config, line), vid_w, vid_h)
         script = part if script is None else script.rstrip("\n") + "\n" + "\n".join(x for x in part.splitlines() if x.startswith("Dialogue:"))
-    return _burn(video_path, script, v_info, output_dir, resolution, crf, progress)
+    return _burn(video_path, script, v_info, output_dir, resolution, crf, progress, placed, matte)
 
 
 def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
@@ -1284,8 +1306,8 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
     return "\n".join(ass_lines)
 
 
-def _burn(video_path, script, v_info, output_dir, resolution, crf, progress) -> str:
-    """Encodes the video with a finished subtitle file drawn into it."""
+def _burn(video_path, script, v_info, output_dir, resolution, crf, progress, placed=(), matte=None) -> str:
+    """Encodes the video with a finished subtitle file drawn into it, over the pictures in `placed`."""
     job_id = str(uuid.uuid4())[:8]
     res_label = resolution.lower().replace("p", "").strip()
     ass_path = os.path.join(output_dir, f"sub_{job_id}.ass")
@@ -1302,6 +1324,13 @@ def _burn(video_path, script, v_info, output_dir, resolution, crf, progress) -> 
         scale_filter = f",scale='if(gt(ih,iw),{target_dim},-2)':'if(gt(ih,iw),-2,{target_dim})':flags=lanczos"
 
     def build_cmd(vf):
+        if placed:
+            inputs, graph, last = scene
+            with open(os.path.join(folder, "graph.txt"), "w", encoding="utf-8") as f:
+                f.write(f"{graph};[{last}]{vf},format=yuv420p[out]")
+            return [*host.ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", *host.reading(), "-i", video_path, *inputs,
+                    "-/filter_complex", os.path.join(folder, "graph.txt"), "-map", "[out]", "-map", "0:a?", *host.h264("fast", crf),
+                    "-t", f"{v_info['duration']:.4f}", "-c:a", "copy", "-movflags", "+faststart", output_mp4_path]
         return [*host.ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", *host.reading(), "-i", video_path, "-vf", vf,
                 *host.h264("fast", crf), "-pix_fmt", "yuv420p",
                 "-c:a", "copy", "-movflags", "+faststart", output_mp4_path]
@@ -1319,7 +1348,12 @@ def _burn(video_path, script, v_info, output_dir, resolution, crf, progress) -> 
         return code, detail
 
     # shaping=complex: Tamil (and every Indic script) needs HarfBuzz to join vowel signs.
-    code, detail = encode(f"ass='{ass_filter_path}':fontsdir='{fonts_dir}':shaping=complex{scale_filter}")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = tmp
+        if placed:
+            from services import inserts
+            scene = inserts.scene(list(placed), v_info["width"], v_info["height"], v_info["fps"], tmp, matte)
+        code, detail = encode(f"ass='{ass_filter_path}':fontsdir='{fonts_dir}':shaping=complex{scale_filter}")
     if code != 0:
         raise RuntimeError(f"FFmpeg rendering error: {detail}")
 

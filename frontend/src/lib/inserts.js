@@ -1,0 +1,54 @@
+/** REELIX — pictures, clips and sounds that were added on the timeline. backend/services/inserts.py draws and mixes the same things. */
+import { apiFetch, resolveMediaUrl } from './api';
+
+export const isMoving = (file) => /\.(mp4|mov|webm|m4v)$/i.test(file || '');
+const FADE = 0.18;
+const RISE = 0.05;
+const RISE_TIME = 0.3;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/** Where a picture can be. `band` is the client's own look: across the top behind the speaker, over the waving line. */
+export const PLACES = [['band', 'Top band'], ['behind', 'Behind person'], ['front', 'In front'], ['full', 'Full screen']];
+export const SPOTS = [['Top', 0.2], ['Center', 0.5], ['Bottom', 0.78]];
+export const placeOf = (e) => (e.layout === 'full' ? 'full' : e.layout === 'behind' ? 'band' : e.behind ? 'behind' : 'front');
+export const placeValues = (place) => ({ band: { layout: 'behind' }, behind: { layout: 'card', behind: true }, front: { layout: 'card', behind: false }, full: { layout: 'full', behind: false } })[place];
+
+/** The size a new picture starts with: as large as it can be without covering everything. */
+export function startSize(ratio) {
+  const ar = clamp(ratio || 1.5, 0.2, 5);
+  return { ar, cw: Math.round(clamp(Math.min(0.8, 0.62 * ar), 0.25, 0.8) * 100) / 100 }; // a tall one is limited by its height
+}
+
+/** What a picture looks like `t` seconds after its start: { opacity, rise: share of the height }. */
+export function entrance(t, life, full) {
+  const fade = Math.min(FADE, life / 3);
+  return { opacity: clamp(Math.min(t / fade, (life - t) / fade), 0, 1), rise: full ? 0 : RISE * (1 - clamp(t / RISE_TIME, 0, 1)) ** 3 };
+}
+
+/** Which second of a clip is on screen: the chosen part, again and again when its block is longer. */
+export function clipTime(e, t, seconds) {
+  const all = seconds || e.seconds || 8;
+  const from = e.c1 != null ? Math.min(e.c0 || 0, Math.max(0, all - 0.2)) : 0;
+  return from + (Math.max(0, t) % Math.max(0.2, (e.c1 != null ? Math.min(e.c1, all) : all) - from));
+}
+
+export const pictureUrl = (project, file) => resolveMediaUrl(project.client ? `/api/clients/${project.client}/proxy/${encodeURIComponent(file)}` : `/api/pictures/${project.job_id}/file/${encodeURIComponent(file)}`);
+
+/** Everything added that can be heard: [{ id, sound, url, start, end, from, vol, main }]. `main`: how loud the video itself stays meanwhile. */
+export function soundsOf(project, clips = []) {
+  const url = (name) => resolveMediaUrl(`/uploads/media_${project.job_id}/sound/${encodeURIComponent(name)}`);
+  return [...(project.audio || []).map((a) => ({ ...a, from: a.from || 0 })), ...clips.filter((c) => c.sound).map((c) => ({ ...c, from: c.c0 || 0, end: Math.min(c.end, c.start + (c.seconds || 1e6) - (c.c0 || 0)) }))]
+    .filter((s) => s.end > s.start).map((s) => ({ id: s.id, sound: s.sound, url: url(s.sound), start: s.start, end: s.end, from: s.from, vol: s.vol ?? 1, main: s.main ?? 1 }));
+}
+
+async function send(path, fields) {
+  const form = new FormData();
+  Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+  const res = await apiFetch(path, { method: 'POST', body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'The file could not be added.');
+  return data;
+}
+export const sendPicture = (project, file) => send('/api/pictures/upload', { file, job_id: project.job_id, client: project.client || '' });
+export const sendAudio = (project, file) => send('/api/audio/upload', { file, job_id: project.job_id });
+export const isSoundFile = (file) => file.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|ogg|opus|flac|amr)$/i.test(file.name);

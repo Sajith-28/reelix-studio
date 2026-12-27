@@ -20,11 +20,13 @@ import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
 import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
+import AddMedia from './components/AddMedia';
+import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
 import FilmScene from './components/FilmScene';
 import { cleanWord, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
-import { discarded, frameAt, pendingOf, piecesOf, renumber, setLevel, settle, shifted, soundOf, splitAt, toEdit, toggleClip, trimClip, trimSound } from './lib/timeline';
+import { discarded, frameAt, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, toEdit, toggleClip, trimClip, trimSound } from './lib/timeline';
 import './App.css';
 
 const DEFAULT_TEMPLATE = TEMPLATE_PRESETS.find((t) => t.id === 'trend_editorial_mix') || TEMPLATE_PRESETS[0];
@@ -238,7 +240,7 @@ export default function App() {
   // Caption times belong to one cut, so their steps start fresh with a new one; titles hang on words and go through
   const [cutNo, setCutNo] = useState(0); // counts new cuts that moved titles with times of their own
   const stepsOf = project ? `${project.job_id}|${isClient ? cutNo : project.server_video_url || project.video_url}` : null;
-  const onTimeline = { clips: project?.clips || [], splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1 };
+  const onTimeline = { clips: project?.clips || [], splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, pictures: project?.pictures || [], audio: project?.audio || [] };
   const editState = !project ? '' : JSON.stringify(isClient ? { plan: project.plan, options: project.options, ...onTimeline } : { captions: project.captions, style: styleConfig, ...onTimeline });
   const keepStep = () => {
     const s = steps.current;
@@ -409,6 +411,7 @@ export default function App() {
         e.preventDefault();
         // the stage deletes a title it is showing itself; this is for one that is not on screen
         if (deleteChosen()) return;
+        if (insertId) { handleDeleteBlocks([insertId]); return; }
         if (isClient ? selectedElement : selectedCaptionId) { if (isClient) deleteElement(selectedElement); else handleDeleteCaptionLine(selectedCaptionId); }
       }
     };
@@ -428,7 +431,7 @@ export default function App() {
 
   // Everything the editor does is kept with the project on this computer, so it can be opened again later
   const kept = useRef({ job: null, state: '' });
-  const editsOf = (p, style, name) => JSON.stringify({ video: p.server_video_url || p.video_url, captions: p.captions, style, name, clips: p.clips || [], splits: p.splits || [], sound: p.sound || [], lines: p.lines || 1, ...(p.client ? { plan: p.plan, options: p.options } : {}) });
+  const editsOf = (p, style, name) => JSON.stringify({ video: p.server_video_url || p.video_url, captions: p.captions, style, name, clips: p.clips || [], splits: p.splits || [], sound: p.sound || [], lines: p.lines || 1, pictures: p.pictures || [], audio: p.audio || [], ...(p.client ? { plan: p.plan, options: p.options } : {}) });
   const edits = project?.job_id ? editsOf(project, styleConfig, projectName) : '';
   const latestEdits = useRef({ job: null, state: '' });
   latestEdits.current = { job: project?.job_id || null, state: edits };
@@ -548,6 +551,7 @@ export default function App() {
         job_id: project.job_id, captions: project.captions, enabled: cutDraft.enabled,
         overrides: cutDraft.overrides, settings: Object.keys(cutDraft.settings).length ? cutDraft.settings : null,
         clips: project.segments ? project.clips || [] : null, ...(isClient ? { plan: project.plan, options: project.options } : {}),
+        pictures: project.pictures || [], audio: project.audio || [],
       }, setCutJob);
       const next = { ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, ...(isClient ? { clientName: project.clientName } : {}) };
       if (isClient && JSON.stringify(data.plan) !== JSON.stringify(project.plan)) setCutNo((n) => n + 1);
@@ -589,26 +593,38 @@ export default function App() {
   const setBehind = (captions) => {
     setProject({ ...project, captions });
   };
-  const currentRotoKey = project ? rotoKey(project.server_video_url, project.captions) : '';
+  const behindNow = useMemo(() => [...(project?.captions || []).filter((c) => c.behind), ...(isClient ? [] : project?.pictures || []).filter((e) => e.behind && e.layout !== 'full').map((e) => ({ start: e.start, end: e.end, behind: true }))],
+    [project?.captions, project?.pictures, isClient]);
+  const currentRotoKey = project ? rotoKey(project.server_video_url, behindNow) : '';
   const matteReady = matte?.key === currentRotoKey;
   const handleBuildRoto = async () => {
     const key = currentRotoKey;
     setRotoJob({ stage: 'Starting', progress: 0 });
     setMatte(null);
     try {
-      const out = await runJob('/api/roto', { video_url: project.server_video_url, captions: project.captions }, setRotoJob);
+      const out = await runJob('/api/roto', { video_url: project.server_video_url, captions: behindNow }, setRotoJob);
       setMatte({ key, url: resolveMediaUrl(out.matte_url),
         notice: out.person_found ? null : 'No person was found in these shots, so the text will stay fully visible.' });
       // First time: tuck the text behind the top of the head. Never override a position the editor chose.
-      if (out.suggest_y != null) setStyleConfig((prev) => (prev.rotoY == null ? { ...prev, rotoY: out.suggest_y } : prev));
+      if (out.suggest_y != null && project.captions.some((c) => c.behind)) setStyleConfig((prev) => (prev.rotoY == null ? { ...prev, rotoY: out.suggest_y } : prev));
       const first = project.captions.find((c) => c.behind);
       if (first) setCurrentTime(first.start + 0.3);
     } catch (err) {
-      setMatte({ key: null, url: null, notice: err.message });
+      setMatte({ key: null, url: null, notice: err.message, failed: key });
+      if (behindNow.some((c) => !c.id)) setCutError(err.message);
     } finally {
       setRotoJob(null);
     }
   };
+
+  // A picture behind the person needs the person cut out. It starts by itself once the block has come to rest.
+  const picturesBehind = !isClient && (project?.pictures || []).some((e) => e.behind && e.layout !== 'full');
+  useEffect(() => {
+    if (!picturesBehind || matteReady || rotoJob || matte?.failed === currentRotoKey) return undefined;
+    const timer = setTimeout(handleBuildRoto, 1200);
+    return () => clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picturesBehind, matteReady, rotoJob, currentRotoKey, matte]);
 
   // Update caption text; word timings follow the edit (see withText)
   const handleUpdateCaptionText = (id, newText) => {
@@ -646,9 +662,9 @@ export default function App() {
   const setVideo = (values) => setProject((p) => ({ ...p, ...values })); // clips, splits, sound, lines
 
   /** Captions in order of time, on lines of their own where they overlap. `follow` is the caption that stays chosen. */
-  const putCaptions = (list, movedIds = [], follow = selectedCaptionId) => {
+  const putCaptions = (list, movedIds = [], follow = selectedCaptionId, more = {}) => {
     const { captions, ids } = renumber(settle(list, movedIds));
-    setProject({ ...project, captions });
+    setProject({ ...project, ...more, captions });
     setSelectedCaptionId(ids.get(follow) ?? null);
     return ids;
   };
@@ -661,31 +677,184 @@ export default function App() {
   // Choosing a text lets go of the clip
   useEffect(() => { if (isClient ? selectedElement : selectedCaptionId) setClip(null); }, [isClient, selectedElement, selectedCaptionId]);
 
-  const timelineItems = useMemo(() => (!project || !Array.isArray(project.captions) ? NO_CAPTIONS : isClient ? clientTrack(project.plan, layers?.elements, duration)
-    : project.captions.map((c) => ({ id: c.id, start: c.start, end: c.end, line: c.line || 0, rest: c.start + Math.min(0.35, (c.end - c.start) / 2), text: c.translated_text || '', fields: [{ key: 'text', value: c.translated_text || '' }] }))),
-  [project, isClient, layers, duration]);
+  // ── pictures, clips and sounds that were added ──
+  // In a client's edit pictures are part of the plan; in an ordinary project they have a list of their own. Added sounds always do.
+  const [insertId, setInsertId] = useState(null); // the chosen sound, or picture of an ordinary project
+  useEffect(() => { if (isClient ? selectedElement : selectedCaptionId) setInsertId(null); }, [isClient, selectedElement, selectedCaptionId]);
+  const kindOf = (id) => ((project?.audio || []).some((a) => a.id === id) ? 'sound' : (project?.pictures || []).some((a) => a.id === id) ? 'media' : isClient && project?.plan?.find((e) => e.id === id)?.type === 'media' ? 'plan' : 'text');
+  const listOf = (kind) => (kind === 'sound' ? 'audio' : kind === 'media' ? 'pictures' : 'plan');
+  const changeInsert = (id, values) => { const key = listOf(kindOf(id)); setProject((p) => ({ ...p, [key]: p[key].map((e) => (e.id === id ? { ...e, ...values } : e)) })); };
+
+  const timelineItems = useMemo(() => {
+    if (!project || !Array.isArray(project.captions)) return NO_CAPTIONS;
+    const texts = isClient ? clientTrack(project.plan, layers?.elements, duration)
+      : project.captions.map((c) => ({ id: c.id, start: c.start, end: c.end, line: c.line || 0, rest: c.start + Math.min(0.35, (c.end - c.start) / 2), text: c.translated_text || '', fields: [{ key: 'text', value: c.translated_text || '' }] }));
+    const clips = (project.pictures || []).map((e) => ({ id: e.id, kind: 'media', tone: 'picture', start: e.start, end: e.end, line: e.line || 0, text: e.name || 'Picture', rest: e.start + Math.min(0.3, (e.end - e.start) / 2), peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds }));
+    const sounds = (project.audio || []).map((e) => ({ id: e.id, kind: 'sound', tone: 'sound', start: e.start, end: e.end, line: e.line || 0, text: e.name || 'Audio', peaks: e.peaks, from: e.from || 0, seconds: e.seconds, lo: e.start - (e.from || 0), hi: e.start + e.seconds - (e.from || 0) }));
+    return [...texts, ...clips, ...sounds];
+  }, [project, isClient, layers, duration]);
+
+  /** What moving or trimming does to a picture or a sound. Pulling at the start of a clip also starts it later in its file. */
+  const placed = (e, c, how, [from, to] = ['start', 'end']) => {
+    const [start, end] = [roundThree(c.start), roundThree(c.end)];
+    const later = how === 'start' && e.seconds && (e.sound || e.seconds) ? c.by : 0;
+    const inner = !later ? {} : from === 'start' && e.from !== undefined ? { from: roundThree(Math.max(0, (e.from || 0) + later)) }
+      : { c0: roundThree(Math.max(0, Math.min(e.seconds - 0.2, (e.c0 || 0) + later))), c1: e.c1 ?? e.seconds };
+    return { ...e, line: c.line, ...(how !== 'end' ? { [from]: start } : {}), ...(how !== 'start' ? { [to]: end } : {}), ...inner };
+  };
 
   const handleMoveBlocks = (changes, how) => {
     const by = new Map(changes.map((c) => [c.id, c]));
+    const still = how === 'move' && changes.every((c) => Math.abs(c.by) < 0.001);
+    const inserts = { pictures: (project.pictures || []).map((e) => (by.has(e.id) ? placed(e, by.get(e.id), how) : e)), audio: (project.audio || []).map((e) => (by.has(e.id) ? placed({ from: 0, ...e }, by.get(e.id), how) : e)) };
     if (isClient) {
-      setProject((p) => ({ ...p, plan: p.plan.map((e) => {
+      setProject((p) => ({ ...p, ...inserts, plan: p.plan.map((e) => {
         const c = by.get(e.id);
         if (!c) return e;
+        if (e.type === 'media') return still ? { ...e, line: c.line } : placed(e, c, how, ['t0', 't1']);
         const [t0, t1] = [roundThree(c.start), roundThree(c.end)];
-        return { ...e, line: c.line, ...(how === 'start' ? { t0 } : how === 'end' ? { t1 } : Math.abs(c.by) < 0.001 ? {} : { t0, t1, moved: roundThree((e.moved || 0) + c.by) }) };
+        return { ...e, line: c.line, ...(how === 'start' ? { t0 } : how === 'end' ? { t1 } : still ? {} : { t0, t1, moved: roundThree((e.moved || 0) + c.by) }) };
       }) }));
       return null;
     }
+    if (!project.captions.some((c) => by.has(c.id))) { setVideo(inserts); return null; }
     return putCaptions(project.captions.map((x) => {
       const c = by.get(x.id);
       return !c ? x : { ...(how === 'move' ? shifted(x, c.by) : { ...x, start: roundThree(c.start), end: roundThree(c.end) }), line: c.line };
-    }), [...by.keys()]);
+    }), [...by.keys()], selectedCaptionId, inserts);
   };
 
   const handleBlockText = (id, key, value) => {
     if (!isClient) { handleUpdateCaptionText(id, value); return; }
     setProject((p) => ({ ...p, plan: p.plan.map((e) => (e.id === id ? { ...e, ...retype(e, key, value) } : e)) }));
   };
+
+  const chosenInsert = insertId ?? (isClient && kindOf(selectedElement?.split('/')[0]) === 'plan' ? selectedElement.split('/')[0] : null);
+  const insert = (() => {
+    const kind = chosenInsert ? kindOf(chosenInsert) : null;
+    const e = kind && kind !== 'text' && project[listOf(kind)].find((x) => x.id === chosenInsert);
+    return e ? { kind: kind === 'sound' ? 'sound' : 'media', e } : null;
+  })();
+  const pickInsert = (id) => { setClip(null); setSelectedCaptionId(null); if (kindOf(id) === 'plan') { setInsertId(null); setSelectedElement(id); } else { setSelectedElement(null); setInsertId(id); } };
+
+  const [adding, setAdding] = useState(null); // { time, replace }: the window that adds a picture is open
+  const [busyWith, setBusyWith] = useState(null); // { text, progress }: something is being added or listened to
+  const wordAt = (t) => {
+    const words = (project.transcript || []).filter((w) => !w.cut);
+    return words.length ? words.reduce((best, w, i) => (Math.abs(w.at - t) < Math.abs(words[best].at - t) ? i : best), 0) : -1;
+  };
+  const spokenAt = (t) => (project.transcript || []).filter((w) => !w.cut && w.at > t - 1.5 && w.at < t + 3.5).map((w) => w.text).join(' ');
+
+  /** Puts a stored picture or clip on the timeline. `place`: band, behind, front or full. */
+  const putPicture = (got, time, place, name) => {
+    const id = `m${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
+    const film = duration || project.duration;
+    const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
+    const end = roundThree(Math.min(film, start + (got.video ? Math.min(got.seconds || 4, got.sound ? 600 : 5) : 3)));
+    const base = { id, file: got.file, name, cx: 0.5, cy: 0.5, rot: 0, pz: 1, px: 0, py: 0, ...startSize(got.ratio), ...placeValues(place),
+      ...(got.video ? { seconds: got.seconds } : {}), ...(got.sound ? { sound: got.sound, peaks: got.peaks, vol: 1, main: 1 } : {}) };
+    setIsPlaying(false);
+    setCurrentTime(start + Math.min(0.7, (end - start) / 2));
+    if (isClient) {
+      const at = wordAt(start);
+      const n = project.transcript?.[0] ? (project.transcript.filter((w) => !w.cut)[at]?.i ?? 0) : 0;
+      setProject((p) => ({ ...p, plan: [...p.plan, { ...base, type: 'media', query: got.topic || name, scene: '', source: 'own', enabled: true, w0: n, w1: n, t0: start, t1: end }] }));
+      setInsertId(null);
+      setSelectedElement(id);
+    } else {
+      setProject((p) => ({ ...p, pictures: [...(p.pictures || []), { ...base, start, end }] }));
+      setSelectedCaptionId(null);
+      setInsertId(id);
+    }
+    setClip(null);
+  };
+  const nameOf = (file) => file.name.replace(/\.[^.]+$/, '').slice(0, 40);
+  const handleAdded = (got, place) => {
+    const { time, replace } = adding;
+    setAdding(null);
+    if (!replace) { putPicture(got, time, place, got.topic || got.file.replace(/\.[^.]+$/, '')); return; }
+    const old = project[listOf(kindOf(replace))].find((e) => e.id === replace);
+    if (!old) return;
+    changeInsert(replace, { file: got.file, name: got.topic || got.file.replace(/\.[^.]+$/, ''), ...(isClient ? { query: got.topic || old.query, source: 'own', unsure: false } : {}), ar: isClient && !old.ar ? old.ar : startSize(got.ratio).ar,
+      pz: 1, px: 0, py: 0, c0: null, c1: null, seconds: got.seconds, sound: got.sound || null, peaks: got.peaks || null, vol: 1, main: 1 });
+  };
+  const putAudio = async (file, time) => {
+    const at = project.job_id;
+    setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
+    try {
+      const got = await sendAudio(project, file);
+      const id = `a${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
+      const film = duration || project.duration;
+      const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
+      setProject((p) => (p?.job_id !== at ? p : { ...p, audio: [...(p.audio || []), { id, sound: got.file, name: nameOf(file), seconds: got.seconds, peaks: got.peaks, from: 0, start, end: roundThree(Math.min(film, start + got.seconds)), vol: 0.5, main: 1 }] }));
+      setClip(null);
+      setSelectedCaptionId(null);
+      setSelectedElement(null);
+      setInsertId(id);
+      setSaid({ text: 'Audio added at half loudness' });
+    } catch (err) {
+      setCutError(err.message);
+    } finally {
+      setBusyWith(null);
+    }
+  };
+  const handleAddAudio = (file) => putAudio(file, nowAt());
+  // Files dropped on the timeline land where they were let go
+  const handleFiles = async (files, time) => {
+    for (const file of files.slice(0, 6)) {
+      if (isSoundFile(file)) { await putAudio(file, time); continue; }
+      setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
+      try { putPicture(await sendPicture(project, file), time, 'front', nameOf(file)); } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
+    }
+  };
+
+  /** Listens to an added clip or sound and writes what is said: captions, or titles in a client's edit. */
+  const handleCaptionsFrom = async () => {
+    if (!insert?.e.sound || busyWith) return;
+    const { e, kind } = insert;
+    const item = timelineItems.find((x) => x.id === e.id);
+    const from = kind === 'sound' ? e.from || 0 : e.c0 || 0;
+    const seconds = Math.min(item.end - item.start, (e.seconds || 1e6) - from);
+    setBusyWith({ text: 'Listening to the added clip', progress: 0 });
+    try {
+      const { captions } = await runJob('/api/captions-for', { job_id: project.job_id, sound: e.sound, start: from, seconds }, (j) => setBusyWith({ text: j.stage || 'Listening', progress: j.progress || 0 }));
+      const cards = captions.map((c) => shifted(c, item.start)).filter((c) => c.start < item.end - 0.1).map((c) => ({ ...c, end: Math.min(c.end, item.end) }));
+      if (!cards.length) throw new Error('No clear speech was heard in this clip, so there is nothing to caption.');
+      if (isClient) {
+        const titles = cards.map((c, i) => {
+          const words = splitWords(c.translated_text);
+          const half = Math.ceil(words.length / 2);
+          const w = project.transcript?.filter((x) => !x.cut)[wordAt(c.start)]?.i ?? 0;
+          return { id: `n${Date.now()}${i}`, enabled: true, w0: w, w1: w, t0: roundThree(c.start), t1: roundThree(Math.max(c.end, c.start + 0.5)), ...(words.length > 1 ? { type: 'pair', top: words.slice(0, half).join(' '), bottom: words.slice(half).join(' ') } : { type: 'accent', bottom: words[0] }) };
+        });
+        setProject((p) => ({ ...p, plan: [...p.plan, ...titles] }));
+      } else {
+        const free = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
+        const own = cards.map((c, i) => ({ ...c, id: free + i, words: (c.words || []).map(({ wid: _, ...w }) => w) })); // these words are not part of the main talk
+        putCaptions([...project.captions, ...own], own.map((c) => c.id), null);
+      }
+      setSaid({ text: `${cards.length} ${isClient ? 'title' : 'caption'}${cards.length > 1 ? 's' : ''} added` });
+    } catch (err) {
+      setCutError(err.message);
+    } finally {
+      setBusyWith(null);
+    }
+  };
+
+  /** Two halves of a picture or a sound at `time`. */
+  const splitInsert = (id, time) => {
+    const item = timelineItems.find((x) => x.id === id);
+    if (!item || time < item.start + 0.1 || time > item.end - 0.1) { setSaid({ text: 'Move the playhead into the block first' }); return; }
+    const kind = kindOf(id);
+    const key = listOf(kind);
+    const names = kind === 'plan' ? ['t0', 't1'] : ['start', 'end'];
+    const next = `${kind === 'sound' ? 'a' : 'm'}${Date.now()}`;
+    const c = { by: time - item.start, line: item.line, start: item.start, end: item.end };
+    setProject((p) => ({ ...p, [key]: p[key].flatMap((e) => (e.id !== id ? [e] : [placed(placed(kind === 'sound' ? { from: 0, ...e } : e, { ...c, by: 0 }, 'move', names), { ...c, end: time }, 'end', names),
+      { ...placed(placed(kind === 'sound' ? { from: 0, ...e } : e, { ...c, by: 0 }, 'move', names), { ...c, start: time }, 'start', names), id: next }])) }));
+    pickLater(next, kind);
+  };
+  const pickLater = (id, kind) => { if (kind === 'plan') setSelectedElement(id); else setInsertId(id); };
 
   // A new text at the playhead, on the first line that is free there
   const handleAddText = () => {
@@ -708,6 +877,14 @@ export default function App() {
   const handleAddCaptionLine = handleAddText;
 
   const handleDuplicateBlock = (id) => {
+    const kind = kindOf(id);
+    if (kind === 'sound' || kind === 'media') {
+      const copy = `${kind === 'sound' ? 'a' : 'm'}${Date.now()}`;
+      const key = listOf(kind);
+      setProject((p) => ({ ...p, [key]: p[key].flatMap((e) => (e.id === id ? [e, { ...e, id: copy }] : [e])) }));
+      setInsertId(copy);
+      return;
+    }
     if (isClient) { duplicateElement(id); return; }
     const c = project.captions.find((x) => x.id === id);
     const copy = Math.max(...project.captions.map((x) => x.id)) + 1;
@@ -715,8 +892,10 @@ export default function App() {
   };
 
   const handleDeleteBlocks = (ids) => {
-    if (isClient) { setProject((p) => ({ ...p, plan: p.plan.filter((e) => !ids.includes(e.id)) })); setSelectedElement(null); return; }
-    putCaptions(project.captions.filter((c) => !ids.includes(c.id)), [], null);
+    const rest = { pictures: (project.pictures || []).filter((e) => !ids.includes(e.id)), audio: (project.audio || []).filter((e) => !ids.includes(e.id)) };
+    setInsertId(null);
+    if (isClient) { setProject((p) => ({ ...p, ...rest, plan: p.plan.filter((e) => !ids.includes(e.id)) })); setSelectedElement(null); return; }
+    putCaptions(project.captions.filter((c) => !ids.includes(c.id)), [], null, rest);
   };
 
   const canCut = Boolean(project?.segments?.length);
@@ -731,6 +910,7 @@ export default function App() {
   const handleSplitCaption = () => {
     if (!project) return;
     const time = nowAt();
+    if (chosenInsert && !clip) { splitInsert(chosenInsert, time); return; }
     const text = isClient || clip ? null : project.captions.find((c) => c.id === selectedCaptionId && time > c.start && time < c.end) || project.captions.find((c) => time > c.start && time < c.end);
     if (!text) {
       const splits = canCut ? splitAt(project, time) : null;
@@ -764,11 +944,11 @@ export default function App() {
       setVideo(clip.track === 'sound' ? { sound: trimSound(project.sound, p, side, frame) } : { clips: trimClip(project, pieces, at, side, frame) });
       return;
     }
-    const id = isClient ? selectedElement?.split('/')[0] : selectedCaptionId || currentCaption?.id;
+    const id = insertId ?? (isClient ? selectedElement?.split('/')[0] : selectedCaptionId || currentCaption?.id);
     const item = timelineItems.find((x) => x.id === id);
     if (!item) return;
     if (side === 'start' ? time > item.end - 0.1 : time < item.start + 0.1) { setSaid({ text: `The ${side} has to be ${side === 'start' ? 'before the end' : 'after the start'}` }); return; }
-    handleMoveBlocks([{ id, by: 0, line: item.line, start: side === 'start' ? time : item.start, end: side === 'end' ? time : item.end }], side);
+    handleMoveBlocks([{ id, by: side === 'start' ? time - item.start : 0, line: item.line, start: side === 'start' ? time : item.start, end: side === 'end' ? time : item.end }], side);
   };
   const handleTrimStart = () => handleTrimHere('start');
   const handleTrimEnd = () => handleTrimHere('end');
@@ -976,12 +1156,21 @@ export default function App() {
     }
   };
 
+  // What is heard: the video with its own levels, quieter where something added asks for it, and the added sounds
+  const levels = useMemo(() => toEdit(project?.segments, project?.sound, project?.fps || 30), [project?.segments, project?.sound, project?.fps]);
+  const sounds = useMemo(() => (!project ? NO_CAPTIONS : soundsOf(project, isClient
+    ? (project.plan || []).filter((e) => e.type === 'media' && e.sound && e.enabled !== false && e.t0 != null && e.t1 != null).map((e) => ({ ...e, start: e.t0, end: e.t1 })) : project.pictures || [])),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [project?.audio, project?.pictures, project?.plan, project?.job_id, isClient]);
+  const mainLevels = useMemo(() => quieter(levels, sounds), [levels, sounds]);
+
   // Export Captioned Video MP4 with Resolution
   const [exportedResolution, setExportedResolution] = useState('original');
   const handleExportVideo = async (resolution = 'original') => {
     if (!project) return;
     if (cutDirty && !window.confirm('Some of your cuts are not in the video yet. To include them, press Cancel and then "Apply cuts" on the timeline.\n\nExport without them?')) return;
-    const sound = toEdit(project.segments, project.sound, project.fps || 30);
+    const sound = mainLevels;
+    const audio = sounds.map(({ sound: file, start, end, from, vol }) => ({ sound: file, start, end, from, vol }));
     setIsExportingVideo(true);
     setExportedVideoUrl(null);
     setExportedResolution(resolution);
@@ -989,13 +1178,14 @@ export default function App() {
     setExportJob({ stage: 'Starting', progress: 0 });
     try {
       if (isClient) {
-        const out = await runJob('/api/client-render', { job_id: project.job_id, plan: project.plan, options: project.options, quality: resolution === '4k' ? '4k' : 'full', sound }, setExportJob);
+        const out = await runJob('/api/client-render', { job_id: project.job_id, plan: project.plan, options: project.options, quality: resolution === '4k' ? '4k' : 'full', sound, audio }, setExportJob);
         setExportedVideoUrl(resolveMediaUrl(out.url));
         notify('Your export is ready', `${projectName} is finished. Click to download it.`);
         return;
       }
       const data = await runJob('/api/export-video', {
-        video_url: project.server_video_url || project.video_url, captions: project.captions, style: styleConfig, resolution, sound,
+        video_url: project.server_video_url || project.video_url, captions: project.captions, style: styleConfig, resolution, sound, audio,
+        job_id: project.job_id, pictures: (project.pictures || []).map(({ peaks: _, ...e }) => e),
       }, setExportJob);
       setExportedVideoUrl(resolveMediaUrl(data.export_url));
       notify('Your export is ready', `${projectName} is finished. Click to download it.`);
@@ -1012,8 +1202,6 @@ export default function App() {
         (c) => c && typeof c.start === 'number' && typeof c.end === 'number' && currentTime >= c.start && currentTime <= c.end
       )
     : null;
-
-  const levels = useMemo(() => toEdit(project?.segments, project?.sound, project?.fps || 30), [project?.segments, project?.sound, project?.fps]);
 
   // Render Upload Screen if no valid project is loaded
   if (!project || !Array.isArray(project.captions)) {
@@ -1076,6 +1264,8 @@ export default function App() {
           setPlate(null);
           setLayers(null);
           setSelectedElement(null);
+          setInsertId(null);
+          setClip(null);
           preparing.current = '';
           setProjectName('Untitled edit');
         }}
@@ -1191,10 +1381,17 @@ export default function App() {
           onTrimEnd={handleTrimEnd}
           onOpenShortcuts={() => setShowShortcutsModal(true)}
           selectedId={selectedCaptionId}
-          onPick={setSelectedCaptionId}
+          onPick={(id) => { setInsertId(null); setSelectedCaptionId(id); }}
           clockRef={clockRef}
           skips={pending.skips}
-          levels={levels}
+          levels={mainLevels}
+          project={project}
+          pictures={isClient ? NO_CAPTIONS : project.pictures || NO_CAPTIONS}
+          picture={insertId}
+          onPicture={pickInsert}
+          onPictureChange={changeInsert}
+          sounds={sounds}
+          busy={busyWith || (picturesBehind && rotoJob ? { text: 'Cutting out the person', progress: rotoJob.progress } : null)}
           onWord={handleWord}
           onUpdateStyle={(key, val) => setStyleConfig((prev) => ({ ...prev, [key]: val }))}
           onUpdateStyleBatch={(updates) => setStyleConfig((prev) => ({ ...prev, ...updates }))}
@@ -1223,6 +1420,7 @@ export default function App() {
             onSelect={setSelectedElement}
             onElement={updateElement}
             onFontSaved={() => setFontsVersion((v) => v + 1)}
+            onAddMedia={() => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null }); }}
             onPlan={(plan) => setProject((p) => ({ ...p, plan }))}
             onOptions={(options) => setProject((p) => ({ ...p, options }))}
             onSeek={(t) => { if (t !== undefined) { setIsPlaying(false); setCurrentTime(t); } return currentTime; }}
@@ -1264,10 +1462,18 @@ export default function App() {
         isPlaying={isPlaying}
         clockRef={clockRef}
         videoUrl={isClient ? plate?.url : project.video_url}
-        selected={isClient ? selectedElement?.split('/')[0] ?? null : selectedCaptionId}
-        onSelect={(id) => { setClip(null); if (isClient) setSelectedElement(id); else setSelectedCaptionId(id); }}
+        selected={insertId ?? (isClient ? selectedElement?.split('/')[0] ?? null : selectedCaptionId)}
+        onSelect={(id) => { setClip(null); if (id !== null && ['sound', 'media'].includes(kindOf(id))) { pickInsert(id); return; } setInsertId(null); if (isClient) setSelectedElement(id); else setSelectedCaptionId(id); }}
+        insert={insert}
+        busy={Boolean(busyWith)}
+        onAddMedia={() => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null }); }}
+        onAddAudio={handleAddAudio}
+        onFiles={handleFiles}
+        onInsert={(values) => changeInsert(chosenInsert, values)}
+        onReplace={() => setAdding({ time: nowAt(), replace: chosenInsert })}
+        onCaptions={handleCaptionsFrom}
         clip={clip}
-        onClip={(c) => { setClip(c); if (c) { setSelectedElement(null); setSelectedCaptionId(null); } }}
+        onClip={(c) => { setClip(c); if (c) { setInsertId(null); setSelectedElement(null); setSelectedCaptionId(null); } }}
         onSeek={setCurrentTime}
         onPause={pause}
         onMove={handleMoveBlocks}
@@ -1284,6 +1490,10 @@ export default function App() {
         onDiscard={() => setVideo({ clips: discarded(project) })}
       />
       </div>
+
+      {adding && (
+        <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} place={insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />
+      )}
 
       {clientJob && !cutJob && (clientJob.stage === 'Repairing the preview' || plate?.key.split('|')[1] !== plateKey.split('|')[1]) && (
         <div className="fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4">
@@ -1428,7 +1638,7 @@ function clientTrack(plan = [], elements = [], duration = 0) {
     if (end <= start) return [];
     const fields = ['media', 'follow'].includes(e.type) ? [] : linesOf(e).map((key) => ({ key, value: textOf(e, key) }));
     const names = { media: 'Picture', follow: 'Follow button', bye: 'Goodbye' };
-    return [{ id: e.id, start, end, line: e.line || 0, fields, tone: e.type === 'media' ? 'picture' : e.type === 'follow' || e.type === 'bye' ? 'extra' : 'text',
+    return [{ id: e.id, start, end, line: e.line || 0, fields, kind: e.type === 'media' ? 'media' : 'text', peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds, tone: e.type === 'media' ? 'picture' : e.type === 'follow' || e.type === 'bye' ? 'extra' : 'text',
       text: e.query || fields.map((f) => f.value).filter(Boolean).join(' ') || names[e.type] || 'Title', rest: Math.min(start + 0.6, (start + end) / 2) }]; // `rest`: past its entrance, so it can be taken hold of
   });
 }

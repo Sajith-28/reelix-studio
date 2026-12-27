@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services import access, clients, host, jobs, lanes, pictures, pipeline, roto
+from services import access, clients, host, inserts, jobs, pictures, pipeline, roto
 from services.audio import get_video_info
 from services.keys import key_status
 from services.rendering import render_captioned_video
@@ -168,6 +168,8 @@ class SavedEdits(BaseModel):
     splits: list | None = None
     sound: list | None = None
     lines: int | None = None
+    pictures: list | None = None
+    audio: list | None = None
 
 
 @app.post("/api/projects/{job_id}/save")
@@ -317,11 +319,13 @@ class RecutRequest(BaseModel):
     clips: list | None = None
     plan: list | None = None
     options: dict | None = None
+    pictures: list | None = None
+    audio: list | None = None
 
 
 @app.post("/api/recut")
 def recut(req: RecutRequest):
-    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings, req.clips, req.plan, req.options)}
+    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings, req.clips, req.plan, req.options, req.pictures, req.audio)}
 
 
 class RegroupRequest(BaseModel):
@@ -346,13 +350,14 @@ class ClientRender(BaseModel):
     options: dict = {}
     quality: str = "draft"
     sound: list = []
+    audio: list = []
 
 
 @app.post("/api/client-render")
 def client_render(req: ClientRender):
     """Saves the title plan and renders the client edit: a quick draft for the editor, or the full export."""
     full = req.quality in ("full", "4k")
-    return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality, req.sound)}
+    return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality, req.sound, req.audio)}
 
 
 @app.get("/api/clients/{client}/looks")
@@ -560,6 +565,136 @@ def find_picture(client: str, req: PictureRequest):
     return {"job": jobs.start(run)}
 
 
+# ───────────── pictures placed by hand, in a client's edit or an ordinary one ─────────────
+
+def picture_pack(job_id: str, client: str):
+    try:
+        return inserts.pack_of(job_id, client)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/pictures/search")
+def search_pictures(q: str, kind: str = "photos"):
+    """Free photos or clips to choose from."""
+    if kind not in ("photos", "videos"):
+        raise HTTPException(status_code=400, detail="Unknown kind of picture.")
+    if not pictures.sources()["video"]:
+        raise HTTPException(status_code=400, detail="The free picture search needs PIXABAY_API_KEY (free at pixabay.com/api/docs) in the .env file.")
+    return inserts.search(q, kind)
+
+
+class IdeaRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/pictures/idea")
+def picture_idea(req: IdeaRequest):
+    return {"search": inserts.idea(req.text)}
+
+
+class TakeRequest(BaseModel):
+    job_id: str
+    client: str = ""
+    link: str = ""
+    kind: str = "photos"
+    topic: str = ""
+    credit: str = ""
+    thumb: str = ""
+    scene: str = ""
+
+
+@app.post("/api/pictures/take")
+def take_picture(req: TakeRequest):
+    """Downloads one search result, or generates a picture of `scene`. Returns {"job"}; its result is {"file", "video", "ratio", "seconds"}."""
+    pack, topic = picture_pack(req.job_id, req.client), req.topic.strip()[:40]
+    if req.scene and not pictures.sources()["generate"]:
+        raise HTTPException(status_code=400, detail="This needs a free Cloudflare key: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the .env file.")
+
+    def run(report):
+        if req.scene:
+            report("Generating the picture", 0.3)
+            data = pictures.generate(req.scene.strip()[:400])
+            if not data:
+                raise ValueError("The picture could not be generated. Describe it differently, or try again in a minute.")
+            return inserts.store(pack, (topic or "generated") + ".png", data, topic, "Generated picture")
+        report("Downloading", 0.4)
+        return inserts.fetch(pack, req.link, req.kind, topic, req.credit[:200], req.thumb)
+    return {"job": jobs.start(run)}
+
+
+@app.post("/api/pictures/upload")
+def upload_picture(file: UploadFile = File(...), job_id: str = Form(...), client: str = Form("")):
+    """A photo or clip from the editor's own device."""
+    data = file.file.read(120_000_001)
+    if len(data) > 120_000_000:
+        raise HTTPException(status_code=400, detail="That file is over 120 MB. Trim it to a few seconds first.")
+    try:
+        pack = picture_pack(job_id, client)
+        return inserts.with_sound(job_id, pack, inserts.store(pack, file.filename, data))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/pictures/{job_id}/list")
+def list_pictures(job_id: str, client: str = ""):
+    """Everything that was used before."""
+    return [{"file": k, "tags": v.get("tags", [])} for k, v in clients.library(picture_pack(job_id, client)).items()]
+
+
+@app.get("/api/pictures/{job_id}/facts/{name}")
+def picture_facts(job_id: str, name: str, client: str = ""):
+    try:
+        pack = picture_pack(job_id, client)
+        return inserts.with_sound(job_id, pack, inserts.facts(pack, name))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/pictures/{job_id}/file/{name}")
+def picture_file(job_id: str, name: str):
+    """A picture of an ordinary project in a form every browser can show."""
+    from services import compositor
+    path = compositor.proxy(picture_pack(job_id, ""), name, UPLOADS_DIR)
+    if not path:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(path)
+
+
+@app.post("/api/audio/upload")
+def upload_audio(file: UploadFile = File(...), job_id: str = Form(...)):
+    """Music, a voice note or the sound of a video, for the timeline of any project."""
+    data = file.file.read(120_000_001)
+    if len(data) > 120_000_000:
+        raise HTTPException(status_code=400, detail="That file is over 120 MB. Trim it first.")
+    path = os.path.join(UPLOADS_DIR, f"part_{uuid.uuid4().hex}")
+    try:
+        with open(path, "wb") as out:
+            out.write(data)
+        got = inserts.add_sound(job_id, file.filename, path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    if not got:
+        raise HTTPException(status_code=400, detail="No sound was found in this file. Try another one.")
+    return got
+
+
+class CaptionsForRequest(BaseModel):
+    job_id: str
+    sound: str
+    start: float = 0.0
+    seconds: float
+
+
+@app.post("/api/captions-for")
+def captions_for(req: CaptionsForRequest):
+    """Captions for a clip or an audio file that was added on the timeline. Returns {"job"}; its result is {"captions"}, starting at 0."""
+    return {"job": jobs.start(pipeline.captions_for, req.job_id, req.sound, req.start, req.seconds)}
+
+
 class PremiereRequest(BaseModel):
     job_id: str
     name: str = ""
@@ -626,21 +761,29 @@ class ExportVideoRequest(BaseModel):
     style: dict
     resolution: str = "original"
     sound: list = []
+    job_id: str = ""
+    pictures: list = []
+    audio: list = []
 
 
 @app.post("/api/export-video")
 def export_video(req: ExportVideoRequest):
     """Starts the final render. Returns {"job"}; its result is {"export_url", "resolution"}."""
     video = uploaded_video(req.video_url)
+    try:
+        placed = inserts.usable(req.pictures, inserts.pack_of(req.job_id), get_video_info(video)["duration"]) if req.pictures else []
+        added = inserts.tracks(req.job_id, req.audio, get_video_info(video)["duration"]) if req.audio else []
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
     def run(report):
         path = render_captioned_video(
             video_path=video, captions=req.captions, style_config=req.style, output_dir=EXPORTS_DIR,
-            resolution=req.resolution or "original", matte_dir=UPLOADS_DIR, progress=report,
+            resolution=req.resolution or "original", matte_dir=UPLOADS_DIR, progress=report, placed=placed,
         )
-        if req.sound:
-            report("Setting the sound", 0.98)
-            lanes.set_sound(path, req.sound, get_video_info(video)["duration"])
+        if req.sound or added:
+            report("Mixing the sound", 0.98)
+            inserts.mix(path, req.sound, added)
         return {"export_url": f"/exports/{os.path.basename(path)}", "resolution": req.resolution or "original"}
     return {"job": jobs.start(run)}
 

@@ -25,6 +25,8 @@ import { refScale } from '../lib/negativeText';
 import { isKinetic } from '../lib/kinetic';
 import KineticCaption from './KineticCaption';
 import { lifted, wordsOf } from '../lib/timeline';
+import { useSounds } from '../lib/useSounds';
+import PictureLayer, { isBackPicture } from './PictureLayer';
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
 const TRANSITIONS = {
@@ -83,6 +85,13 @@ export default function VideoPreview({
   onPick,
   clockRef,
   skips = NOTHING, // [[start, end]]: clips that will be removed are jumped over
+  project,
+  pictures = NOTHING, // added pictures and clips of an ordinary project; a client's stage draws its own
+  picture = null, // the chosen one
+  onPicture,
+  onPictureChange,
+  sounds = NOTHING, // everything added that can be heard
+  busy = null, // { text, progress }: something that is being prepared for the video
   levels = NOTHING, // [[start, end, loudness]]: parts of the sound that are quieter
 }) {
   const videoRef = useRef(null);
@@ -132,6 +141,9 @@ export default function VideoPreview({
   );
   const onUpdateStyleBatch = (updates) => updateBaseBatch?.(isHero ? toRotoUpdates(updates) : updates);
   const onUpdateStyle = (key, value) => (isHero ? onUpdateStyleBatch({ [key]: value }) : updateBase?.(key, value));
+  useSounds(videoRef, { sounds, isPlaying, volume, muted: isMuted, rate: playbackRate });
+  const painter = useRef(null);
+  const backNow = pictures.some((e) => isBackPicture(e) && currentTime >= e.start && currentTime < e.end);
   const containerRef = useRef(null);
   const reportedRef = useRef(null);
   const [videoDimensions, setVideoDimensions] = useState({ width: 0, height: 0, aspect: '' });
@@ -578,7 +590,7 @@ export default function VideoPreview({
           e.stopPropagation();
           setIsSelected(true);
         }}
-        className={`absolute z-30 cursor-grab active:cursor-grabbing select-none touch-none ${isSelected && main ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
+        className={`absolute ${currentCaption.behind ? 'z-[15]' : 'z-30'} cursor-grab active:cursor-grabbing select-none touch-none ${isSelected && main ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
         style={{
           left: `${styleConfig.xPercent ?? 50}%`,
           top: `${lifted({ ...styleConfig, yPercent: styleConfig.yPercent ?? (styleConfig.position === 'top' ? 15 : styleConfig.position === 'center' ? 50 : 82) }, currentCaption.line).yPercent}%`,
@@ -734,16 +746,24 @@ export default function VideoPreview({
               videoDimensions={videoDimensions}
               displaySize={displaySize}
               onFallback={() => setNegativeFallback(true)}
+              under={painter}
             />
           )}
 
           {/* Real-time Interactive & Draggable Reels Subtitle Overlay */}
           {onScreen.map((shownCaption) => { const main = shownCaption === currentCaption; return drawCaption(shownCaption, main, main ? styleConfig : styleOf(shownCaption), main ? wordsList : wordsOf(shownCaption), main ? live : null); })}
+          {pictures.length > 0 && ['back', 'front'].map((layer) => (
+            <PictureLayer key={layer} layer={layer} project={project} pictures={pictures} time={currentTime} isPlaying={isPlaying} rate={playbackRate} width={displaySize.width} height={displaySize.height}
+              selected={picture} onSelect={(id) => { if (isPlaying) onTogglePlay(); setIsSelected(false); onPicture(id); }} onChange={onPictureChange} painter={layer === 'front' ? painter : null} hidden={effectiveNegative && layer === 'front'} raised={effectiveNegative} />
+          ))}
+
           {matteUrl && (
-            <RotoCanvas videoRef={videoRef} matteUrl={matteUrl} active={isHero} width={displaySize.width} height={displaySize.height} />
+            <RotoCanvas videoRef={videoRef} matteUrl={matteUrl} active={isHero || backNow} width={displaySize.width} height={displaySize.height} />
           )}
 
           {stage && displaySize.width > 0 && stage({ videoRef, width: displaySize.width, height: displaySize.height })}
+
+          {busy && <p role="status" className="absolute z-40 left-1/2 -translate-x-1/2 bottom-3 px-3 py-1.5 rounded-xl bg-slate-950/90 text-xs font-bold text-slate-50 whitespace-nowrap pointer-events-none">{busy.text}{busy.progress > 0.01 ? ` ${Math.round(busy.progress * 100)}%` : '…'}</p>}
 
           <AlignmentGuides
             visible={isDragging || showGrid}

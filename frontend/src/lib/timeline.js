@@ -117,7 +117,7 @@ export function moveBy(items, by, { points = [], reach = 0, duration = Infinity 
 /** Where a dragged edge ends up. { time, snap } */
 export function trimTo(item, side, time, { points = [], reach = 0, duration = Infinity, least = SHORTEST } = {}) {
   const snap = nearest(time, points, reach);
-  const [lo, hi] = side === 'start' ? [0, item.end - least] : [item.start + least, duration];
+  const [lo, hi] = side === 'start' ? [Math.max(0, item.lo ?? 0), item.end - least] : [item.start + least, Math.min(duration, item.hi ?? duration)]; // `lo`, `hi`: a sound cannot be longer than its file
   const t = clamp(snap ?? time, lo, hi);
   return { time: t, snap: t === snap ? snap : null };
 }
@@ -313,6 +313,23 @@ export function trimSound(sound, piece, side, frame) {
   }
   const at = clamp(f, now.from + CLIP_MIN, piece.b);
   return paint(paint(sound, now.from, at, v), at, piece.b, at < piece.b ? 0 : null);
+}
+
+/** The loudness of the video with the parts where something added asks it to be quieter: [[start, end, loudness]]. */
+export function quieter(levels, sounds) {
+  const asks = (sounds || []).filter((s) => (s.main ?? 1) < 1 && (s.vol ?? 1) > 0);
+  if (!asks.length) return levels;
+  const at = [...new Set([...levels.flatMap(([a, b]) => [a, b]), ...asks.flatMap((s) => [s.start, s.end])])].sort((a, b) => a - b);
+  const out = [];
+  at.slice(0, -1).forEach((a, i) => {
+    const mid = (a + at[i + 1]) / 2;
+    const own = levels.find(([x, y]) => mid >= x && mid < y)?.[2] ?? 1;
+    const v = own * Math.min(1, ...asks.filter((s) => mid >= s.start && mid < s.end).map((s) => s.main));
+    if (v >= 1) return;
+    if (out.length && out.at(-1)[1] === a && out.at(-1)[2] === v) out.at(-1)[1] = at[i + 1];
+    else out.push([a, at[i + 1], v]);
+  });
+  return out;
 }
 
 // ───────────── the ruler ─────────────

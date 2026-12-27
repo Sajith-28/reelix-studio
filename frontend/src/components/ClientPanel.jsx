@@ -20,7 +20,7 @@ const LAYOUTS = { behind: 'Top, behind', full: 'Full screen', card: 'Place freel
 const NEW_FILE = { unsure: false, enabled: true, px: 0, py: 0, pz: 1, c0: null, c1: null };
 const input = 'w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500';
 
-export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek, moments, hand, onHand }) {
+export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek, moments, hand, onHand, onAddMedia }) {
   const [library, setLibrary] = useState([]);
   const [sources, setSources] = useState({});
   const [working, setWorking] = useState(null);
@@ -41,6 +41,13 @@ export default function ClientPanel({ project, plan, options, times, selected, o
   useEffect(() => { if (open) document.getElementById(`title-${open}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [open]);
   const change = onElement;
   const time = (id) => times.find((t) => t.id === id);
+  /** All means all: a title with a style or a font of its own takes the new one as well. Ctrl + Z brings them back. */
+  const allWear = (look) => {
+    onOptions({ ...options, look: look || OWN_LOOK });
+    if (plan.some((e) => e.look || Object.values(e.parts || {}).some((q) => q?.font))) {
+      onPlan(plan.map((e) => (e.type === 'media' ? e : { ...e, look: null, ...(e.parts ? { parts: Object.fromEntries(Object.entries(e.parts).map(([k, q]) => [k, { ...q, font: null }])) } : {}) })));
+    }
+  };
 
   const send = async (id, path, options_) => {
     setWorking(id);
@@ -101,7 +108,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
         <details className="rounded-xl border border-slate-700 bg-slate-950/40" open>
           <summary className="px-3 py-2.5 text-sm font-bold text-slate-100 cursor-pointer">Title style for all titles</summary>
           <div className="px-2.5 pb-2.5 max-h-72 overflow-y-auto">
-            <LookChoice client={project.client} value={options.look} onChange={(look) => onOptions({ ...options, look: look || OWN_LOOK })} label="Title style for all titles" />
+            <LookChoice client={project.client} value={options.look} onChange={allWear} label="Title style for all titles" />
           </div>
         </details>
         <CameraPanel moments={moments} options={options} onOptions={onOptions} onSeek={onSeek} hand={hand} onHand={onHand} />
@@ -269,7 +276,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
         })}
         <div className="flex gap-2 pt-1">
           {[['pair', 'Add title'], ['model', 'Add model'], ['media', 'Add picture']].map(([k, name]) => (
-            <button key={k} onClick={() => add(k)} className="flex-1 py-2 rounded-lg text-xs font-bold text-slate-200 border border-dashed border-slate-600 hover:border-emerald-500 cursor-pointer">{name}</button>
+            <button key={k} onClick={() => (k === 'media' ? onAddMedia() : add(k))} className="flex-1 py-2 rounded-lg text-xs font-bold text-slate-200 border border-dashed border-slate-600 hover:border-emerald-500 cursor-pointer">{name}</button>
           ))}
         </div>
 

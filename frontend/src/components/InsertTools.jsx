@@ -1,0 +1,40 @@
+/** REELIX — the row under the timeline's buttons while an added picture, clip or sound is chosen: where it stands, how large, how loud. */
+import { placeOf, placeValues, PLACES, SPOTS } from '../lib/inserts';
+
+const chip = (on) => `h-7 px-2.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${on ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`;
+const Slide = ({ name, value, min = 0, max = 100, onChange }) => (
+  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 whitespace-nowrap">{name}
+    <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-24" /><span className="w-9 tabular-nums text-slate-100">{value}%</span>
+  </label>
+);
+
+export default function InsertTools({ kind, e, client, busy, onChange, onReplace, onCaptions }) {
+  const place = kind === 'media' ? placeOf(e) : null;
+  const card = place === 'front' || place === 'behind';
+  return (
+    <div data-insert-tools className="px-2 sm:px-3 py-1.5 border-b border-slate-800 bg-slate-900 flex items-center gap-1.5 overflow-x-auto">
+      {kind === 'media' && (
+        <>
+          {PLACES.filter(([id]) => client || id !== 'band').map(([id, name]) => <button key={id} type="button" aria-pressed={place === id} onClick={() => onChange({ ...placeValues(id), ...(['front', 'behind'].includes(id) && e.cy == null ? { cx: 0.5, cy: 0.5 } : {}) })} className={chip(place === id)}>{name}</button>)}
+          {card && <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />}
+          {card && SPOTS.map(([name, cy]) => <button key={name} type="button" aria-pressed={Math.abs((e.cy ?? 0.5) - cy) < 0.004 && (e.cx ?? 0.5) === 0.5} onClick={() => onChange({ cx: 0.5, cy })} className={chip(Math.abs((e.cy ?? 0.5) - cy) < 0.004 && (e.cx ?? 0.5) === 0.5)}>{name}</button>)}
+          {card && <Slide name="Size" value={Math.round((e.cw ?? 0.76) * 100)} min={20} max={100} onChange={(v) => onChange({ cw: v / 100 })} />}
+          <Slide name="Zoom in" value={Math.round((e.pz || 1) * 100)} min={100} max={400} onChange={(v) => onChange({ pz: v / 100 })} />
+          <button type="button" onClick={onReplace} className={chip(false)}>Change picture</button>
+        </>
+      )}
+      {e.sound && (
+        <>
+          {kind === 'media' && <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />}
+          <Slide name="Its sound" value={Math.round((e.vol ?? 1) * 100)} onChange={(v) => onChange({ vol: v / 100 })} />
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 whitespace-nowrap">Main video meanwhile
+            <select value={String(e.main ?? 1)} onChange={(ev) => onChange({ main: Number(ev.target.value) })} className="h-7 px-1.5 rounded-lg bg-slate-950 border border-slate-600 text-xs font-bold text-slate-50">
+              <option value="1">Normal</option><option value="0.25">Quiet</option><option value="0">Silent</option>
+            </select>
+          </label>
+          <button type="button" onClick={onCaptions} disabled={busy} title="Listens to it and writes what is said" className="btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50">{client ? 'Make titles from its speech' : 'Make captions from its speech'}</button>
+        </>
+      )}
+    </div>
+  );
+}

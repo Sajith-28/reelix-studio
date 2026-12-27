@@ -60,7 +60,7 @@ export default function RotoCanvas({ videoRef, matteUrl, active, width, height }
         ref={canvasRef}
         width={Math.max(2, Math.round((width || 2) * dpr))}
         height={Math.max(2, Math.round((height || 2) * dpr))}
-        className="absolute inset-0 w-full h-full pointer-events-none z-30"
+        className="absolute inset-0 w-full h-full pointer-events-none z-20"
         style={{ visibility: active ? 'visible' : 'hidden' }}
       />
     </>
