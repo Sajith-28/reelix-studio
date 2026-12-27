@@ -11,3 +11,10 @@ createRoot(document.getElementById('root')).render(
     </ErrorBoundary>
   </StrictMode>,
 )
+
+// The opening picture leaves as soon as the app is on screen, but is never just a flicker.
+const splash = document.getElementById('splash')
+setTimeout(() => {
+  splash?.classList.add('gone')
+  setTimeout(() => splash?.remove(), 500)
+}, Math.max(0, 900 - performance.now()))

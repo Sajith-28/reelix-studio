@@ -51,7 +51,7 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
   });
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div className="flex-1 flex flex-col min-h-0 max-lg:block max-lg:overflow-y-auto">
       <div className="p-3 border-b border-slate-800 space-y-3">
         <div className="flex items-baseline gap-2 tabular-nums">
           <span className="text-slate-400 text-xs line-through">{clock(project.source_duration)}</span>
@@ -92,7 +92,7 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3">
+      <div className="flex-1 lg:overflow-y-auto p-3">
         {view === 'transcript' ? (
           <>
             <p className="text-xs text-slate-400 mb-2">Click a word to remove it or bring it back. Use the button on a line for the whole sentence.</p>
@@ -150,7 +150,7 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
         )}
       </div>
 
-      <div className="p-3 border-t border-slate-800">
+      <div className="p-3 border-t border-slate-800 bg-slate-900 max-lg:sticky max-lg:bottom-0">
         <button onClick={onApply} disabled={!dirty || busy}
           className="w-full py-2.5 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed">
           {busy ? 'Cutting…' : dirty ? 'Apply changes' : 'Cut is up to date'}

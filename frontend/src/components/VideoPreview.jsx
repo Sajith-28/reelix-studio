@@ -389,12 +389,12 @@ export default function VideoPreview({
   })();
 
   return (
-    <main className="flex-1 bg-slate-950 flex flex-col justify-between items-center relative overflow-hidden select-none">
+    <main className="studio-video flex-1 min-w-0 bg-slate-950 flex flex-col justify-between items-center relative overflow-hidden select-none">
       {/* First-run tip */}
       {showTip && currentCaption && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900/95 border border-emerald-500/40 text-slate-200 text-[11px] font-semibold px-3 py-1.5 rounded-full shadow-xl">
-          <span>💡 Click the caption to select it — drag to move, pull a corner to resize, <b>⊞ Grid</b> for guides. Everything you set here is exactly what gets exported.</span>
-          <button onClick={dismissTip} className="text-slate-400 hover:text-slate-100 font-bold cursor-pointer" title="Dismiss">✕</button>
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-lg:hidden w-max max-w-[92%] flex items-center gap-3 bg-slate-900/95 border border-emerald-500/40 text-slate-100 text-xs font-semibold px-4 py-2 rounded-2xl shadow-xl">
+          <span>Click a caption to select it. Drag to move it, pull a corner to resize it.</span>
+          <button onClick={dismissTip} className="text-slate-400 hover:text-slate-100 font-bold cursor-pointer" title="Dismiss" aria-label="Dismiss">✕</button>
         </div>
       )}
 
@@ -767,14 +767,14 @@ export default function VideoPreview({
       </div>
 
       {/* Rich Transport Controls Bar */}
-      <div className="w-full bg-slate-900 border-t border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="w-full bg-slate-900 border-t border-slate-700 px-2 sm:px-4 py-2 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         {/* Left: Playback & Step Controls */}
         <div className="flex items-center gap-2">
           {/* Start from beginning */}
           <button
             onClick={() => onSeek(0)}
-            title="Start from beginning (Home)"
-            className="w-9 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition-all cursor-pointer"
+            title="Start from beginning (Home)" aria-label="Back to the start"
+            className="max-sm:hidden w-9 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition-all cursor-pointer"
           >
             <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
               <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
@@ -793,8 +793,8 @@ export default function VideoPreview({
           {/* Play/Pause Button */}
           <button
             onClick={onTogglePlay}
-            title="Play / Pause (Tab or Space)"
-            className="w-9 h-9 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center font-bold transition-all shadow-md cursor-pointer"
+            title="Play / Pause (Tab or Space)" aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="w-11 h-11 rounded-2xl btn-film btn-film-sm flex items-center justify-center cursor-pointer"
           >
             {isPlaying ? (
               <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
@@ -818,7 +818,7 @@ export default function VideoPreview({
 
           {/* Caption tools */}
           {!stage && (
-            <>
+            <div className="hidden 2xl:flex items-center gap-2">
           {/* Cut / Split at Playhead */}
           <button
             onClick={onSplitCaption}
@@ -845,13 +845,13 @@ export default function VideoPreview({
           >
             Trim Out ]
           </button>
-            </>
+            </div>
           )}
         </div>
 
         {/* Center: Scrubber & Timecode */}
-        <div className="flex-1 max-w-md flex items-center gap-3">
-          <div className="text-xs font-mono font-semibold text-slate-300 min-w-[90px]">
+        <div className="flex-1 min-w-0 flex items-center gap-2 sm:gap-3">
+          <div className="text-xs font-bold tabular-nums text-slate-200 whitespace-nowrap max-sm:hidden">
             {formatTimecode(currentTime)} / {formatTimecode(duration)}
           </div>
           <input
@@ -861,7 +861,8 @@ export default function VideoPreview({
             step="0.02"
             value={currentTime}
             onChange={handleSeekChange}
-            className="flex-1 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-400"
+            aria-label="Position in the video"
+            className="flex-1 min-w-0 h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer"
           />
         </div>
 
@@ -871,8 +872,8 @@ export default function VideoPreview({
           <select
             value={playbackRate}
             onChange={(e) => onPlaybackRateChange(parseFloat(e.target.value))}
-            className="bg-slate-800 border border-slate-700 text-slate-300 text-xs font-bold rounded-lg px-2 py-1 focus:outline-none cursor-pointer"
-            title="Playback Speed"
+            className="bg-slate-800 border border-slate-700 text-slate-300 text-xs font-bold rounded-lg px-2 py-1 cursor-pointer max-sm:hidden"
+            title="Playback Speed" aria-label="Playback speed"
           >
             <option value="0.5">0.5x</option>
             <option value="0.75">0.75x</option>
@@ -886,7 +887,8 @@ export default function VideoPreview({
           <button
             onClick={onToggleMute}
             title="Toggle Mute (M key)"
-            className="text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
+            aria-label={isMuted ? 'Sound on' : 'Sound off'}
+            className="text-slate-300 hover:text-slate-50 p-1 cursor-pointer max-sm:hidden"
           >
             {isMuted || volume === 0 ? (
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -906,14 +908,14 @@ export default function VideoPreview({
             step="0.05"
             value={isMuted ? 0 : volume}
             onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-            className="w-14 h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-400 hidden sm:block"
+            aria-label="Volume" className="w-14 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer hidden xl:block"
           />
 
           {/* Shortcuts Modal Button */}
           <button
             onClick={onOpenShortcuts}
-            title="Keyboard Shortcuts (? key)"
-            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all cursor-pointer"
+            title="Keyboard Shortcuts (? key)" aria-label="Keyboard shortcuts"
+            className="max-lg:hidden p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all cursor-pointer"
           >
             ⌨️
           </button>
@@ -921,7 +923,7 @@ export default function VideoPreview({
           {/* Fullscreen Button */}
           <button
             onClick={handleToggleFullscreen}
-            title="Toggle Fullscreen (F key)"
+            title="Toggle Fullscreen (F key)" aria-label="Full screen"
             className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all cursor-pointer"
           >
             ⛶

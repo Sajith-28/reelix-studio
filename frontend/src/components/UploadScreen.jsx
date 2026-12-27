@@ -7,6 +7,9 @@ import { useState, useEffect } from 'react';
 import ProgressCard from './ProgressCard';
 import BackendSettingsModal from './BackendSettingsModal';
 import SavedProjects from './SavedProjects';
+import DropStage from './DropStage';
+import Logo from './Logo';
+import StyleChoice from './StyleChoice';
 import StudioCode from './StudioCode';
 import { apiFetch, connect, serverInfo } from '../lib/api';
 
@@ -39,7 +42,6 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
   const [client, setClient] = useState(() => localStorage.getItem('reelix_client') || '');
   const [dragActive, setDragActive] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [hasSaved, setHasSaved] = useState(false);
   const [backendStatus, setBackendStatus] = useState('checking'); // 'checking' | 'online' | 'offline'
 
   const refreshBackendHealth = async () => {
@@ -92,195 +94,106 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
     }
   };
 
+  const chosen = clients.find((c) => c.id === client);
+  const field = 'w-full bg-slate-950 border border-slate-600 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:border-marigold';
+  const cutting = [options.silence && 'silences', options.mistakes && 'bloopers and stammers', options.fillers && 'umms'].filter(Boolean);
+
   return (
-    <div className="h-screen overflow-y-auto bg-slate-950 text-slate-100 px-4 py-8 relative overflow-x-hidden">
-      {/* Background Studio Cybernetic Gradients & Mesh */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[700px] h-[700px] bg-emerald-500/10 rounded-full blur-[150px] pointer-events-none" />
-      <div className="absolute bottom-10 right-10 w-[500px] h-[500px] bg-cyan-500/10 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute top-10 left-10 w-96 h-96 bg-purple-500/5 rounded-full blur-[130px] pointer-events-none" />
+    <div className="h-dvh overflow-y-auto overflow-x-hidden bg-slate-950 text-slate-100 relative">
+      <div className="leaks" aria-hidden="true" />
 
-      {/* Brand Header */}
-      <div className="text-center mb-6 relative z-10 max-w-3xl mx-auto">
-        <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
-          <div className="inline-flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 rounded-full text-emerald-400 text-xs font-extrabold tracking-wider uppercase shadow-lg shadow-emerald-500/10">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span>REELIX STUDIO AI PIPELINE</span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/30">
-              ROUGH CUT &bull; TANGLISH
-            </span>
-          </div>
+      <header className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 flex items-center justify-between gap-3">
+        <Logo />
+        <button
+          onClick={() => setIsSettingsOpen(true)}
+          title="Server connection and settings"
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-sm font-bold border cursor-pointer min-w-0 ${
+            backendStatus === 'online' ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-200 hover:bg-emerald-900'
+              : backendStatus === 'checking' ? 'bg-marigold/10 border-marigold/50 text-marigold'
+                : 'bg-hotpink/15 border-hotpink/60 text-rose-200 hover:bg-hotpink/25'}`}
+        >
+          <span className={`shrink-0 w-2.5 h-2.5 rounded-full ${backendStatus === 'online' ? 'bg-emerald-400' : backendStatus === 'checking' ? 'bg-marigold animate-pulse' : 'bg-hotpink animate-pulse'}`} />
+          <span className="truncate">
+            {backendStatus === 'online'
+              ? serverInfo().private ? 'Online (private studio)' : 'Online'
+              : backendStatus === 'checking' ? 'Connecting, can take a minute' : 'Offline, tap to set up'}
+          </span>
+        </button>
+      </header>
 
-          {/* Backend Connection Status Pill */}
-          <button
-            onClick={() => setIsSettingsOpen(true)}
-            title="Configure Backend API Server (FastAPI / FFmpeg)"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer backdrop-blur-md ${
-              backendStatus === 'online'
-                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60'
-                : 'bg-rose-950/60 border-rose-500/40 text-rose-300 hover:bg-rose-900/60 animate-pulse'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                backendStatus === 'online'
-                  ? 'bg-emerald-400 animate-pulse'
-                  : 'bg-rose-500'
-              }`}
-            />
-            <span>
-              {backendStatus === 'online'
-                ? serverInfo().private ? 'Backend: Online (private studio)' : 'Backend: Online'
-                : backendStatus === 'checking'
-                ? 'Connecting, can take a minute...'
-                : 'Backend Offline (Click to setup)'}
-            </span>
-            <span className="text-[10px] opacity-75">⚙️</span>
-          </button>
-        </div>
-
-        <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white font-['Satoshi'] drop-shadow-md">
-          REELIX <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400">STUDIO</span>
+      <div className={`relative z-10 mx-auto px-4 sm:px-6 pt-3 sm:pt-4 pb-10 ${isProcessing ? 'max-w-3xl' : 'max-w-6xl'}`}>
+      {!isProcessing && (
+        <h1 className="font-display font-black text-slate-50 text-[clamp(1.35rem,3.1vw,2.3rem)] leading-[1.12] tracking-[-0.02em] text-balance mb-3 sm:mb-4">
+          Drop a raw take. Get a finished reel.
         </h1>
-        <p className="text-slate-400 text-sm sm:text-base mt-2 max-w-lg mx-auto leading-relaxed">
-          Drop a raw take. Silences, stammers and retakes are cut out, and Tanglish captions are written for you.
-        </p>
-      </div>
-
-      {/* Main Upload / Processing Card, with the earlier projects beside it */}
-      <div className={`relative z-10 mx-auto flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6 ${hasSaved && !isProcessing ? 'max-w-5xl' : ''}`}>
-      <div
-        className={`w-full ${hasSaved && !isProcessing ? '' : 'mx-auto'} ${isProcessing ? 'max-w-2xl' : 'max-w-xl'
-          } bg-slate-900/90 border border-slate-800/90 rounded-3xl p-6 sm:p-8 backdrop-blur-2xl shadow-[0_0_50px_rgba(0,0,0,0.5)] relative z-10 transition-all duration-500 ease-out`}
-      >
-        {/* Glow Border accents */}
-        <div className="absolute -top-px left-10 right-10 h-px bg-gradient-to-r from-transparent via-emerald-500/50 to-transparent" />
-        <div className="absolute -bottom-px left-10 right-10 h-px bg-gradient-to-r from-transparent via-cyan-500/50 to-transparent" />
-
+      )}
+      <div className={isProcessing ? '' : 'flex flex-col lg:flex-row items-stretch lg:items-start gap-5 lg:gap-6'}>
+      <div className="flex-1 min-w-0 panel-3d rounded-[28px] p-4 sm:p-5 relative">
         {!isProcessing ? (
           <>
-            {/* Dropzone */}
-            <div
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              className={`border-2 border-dashed rounded-2xl p-8 text-center transition-all cursor-pointer relative group ${dragActive
-                ? 'border-emerald-400 bg-emerald-500/15 scale-[1.01] shadow-[0_0_25px_rgba(16,185,129,0.2)]'
-                : selectedFile
-                  ? 'border-emerald-500/50 bg-slate-850/80 shadow-[0_0_20px_rgba(16,185,129,0.1)]'
-                  : 'border-slate-700/80 hover:border-emerald-500/50 bg-slate-950/60 hover:bg-slate-950/80'
-                }`}
-              onClick={() => document.getElementById('video-input').click()}
-            >
-              <input
-                id="video-input"
-                type="file"
-                accept="video/*,.mkv,.mov,.mts"
-                className="hidden"
-                onChange={handleFileChange}
-              />
-
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-4 shadow-lg group-hover:scale-105 transition-transform duration-200">
-                <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                </svg>
-              </div>
-
-              {selectedFile ? (
-                <div>
-                  <div className="text-base font-bold text-emerald-400 truncate max-w-md mx-auto flex items-center justify-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span>{selectedFile.name}</span>
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB &bull; Ready to process &bull; Click to replace
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <div className="text-base font-bold text-slate-100 group-hover:text-emerald-400 transition-colors">
-                    Drag & drop your video here
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1.5">
-                    MP4, MOV, WEBM or MKV, straight from your phone or camera
-                  </div>
-                </div>
-              )}
-            </div>
+            <input id="video-input" type="file" accept="video/*,.mkv,.mov,.mts" className="hidden" onChange={handleFileChange} />
+            <DropStage file={selectedFile} dragActive={dragActive} onPick={() => document.getElementById('video-input').click()}
+              onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop} />
 
             {backendStatus === 'online' && <StudioCode info={serverInfo()} onOpen={refreshBackendHealth} />}
 
             {clients.length > 0 && (
-              <label className="block mt-6">
-                <span className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Client style</span>
-                <select value={clients.some((c) => c.id === client) ? client : ''}
-                  onChange={(e) => { setClient(e.target.value); localStorage.setItem('reelix_client', e.target.value); }}
-                  className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500 font-medium">
-                  <option value="">No client: subtitles in my own style</option>
-                  {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-              </label>
+              <StyleChoice clients={clients} value={chosen ? client : ''} onChange={(id) => { setClient(id); localStorage.setItem('reelix_client', id); }} />
             )}
 
-            {/* Language Controls */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-6">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Spoken Language
-                </label>
-                <select
-                  value={spokenLang}
-                  onChange={(e) => setSpokenLang(e.target.value)}
-                  className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all font-medium"
-                >
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.25fr] gap-3 mt-4">
+              <label className="block">
+                <span className="block text-sm font-bold text-slate-200 mb-1.5">Spoken language</span>
+                <select value={spokenLang} disabled={Boolean(chosen)} onChange={(e) => setSpokenLang(e.target.value)} className={field}>
                   {SPOKEN_LANGUAGES.map((l) => (
                     <option key={l} value={l}>{l === 'Tamil' ? 'Tamil / Tanglish' : l}</option>
                   ))}
                   <option value="Auto Detect">Auto detect</option>
                 </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Caption Language
-                </label>
-                <select
-                  value={targetLang}
-                  onChange={(e) => setTargetLang(e.target.value)}
-                  className="w-full bg-slate-950/80 border border-slate-700/80 rounded-xl px-3.5 py-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all font-medium"
-                >
+              </label>
+              <label className="block">
+                <span className="block text-sm font-bold text-slate-200 mb-1.5">Caption language</span>
+                <select value={targetLang} disabled={Boolean(chosen)} onChange={(e) => setTargetLang(e.target.value)} className={field}>
                   {TARGET_LANGUAGES.map((l) => (
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
-              </div>
+              </label>
+              <label className="block sm:col-span-2 xl:col-span-1">
+                <span className="block text-sm font-bold text-slate-200 mb-1.5">Names and brands <span className="font-medium text-slate-400">(optional)</span></span>
+                <input type="text" value={keyterms} onChange={(e) => setKeyterms(e.target.value)} placeholder="Kaushik, Premiere Pro"
+                  aria-label="Names and brands in this video, comma separated, so they are spelled right" title="So they are spelled right in the captions and titles"
+                  className="w-full bg-slate-950 border border-slate-600 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-marigold" />
+              </label>
             </div>
+            {chosen && <p className="mt-1.5 text-sm text-slate-400">{chosen.name} brings its own languages.</p>}
 
-            {/* Rough cut options */}
-            <fieldset className="mt-5 rounded-xl border border-slate-800 bg-slate-950/50 p-4">
-              <legend className="px-1.5 text-xs font-bold text-slate-300">Rough cut</legend>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm text-slate-200">
-                {[['silence', 'Trim silences'], ['mistakes', 'Bloopers, retakes, stammers'], ['fillers', 'Umm, uh, அ…']].map(([key, label]) => (
-                  <label key={key} className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" className="accent-emerald-400 w-4 h-4" checked={options[key]}
-                      onChange={(e) => setOptions({ ...options, [key]: e.target.checked })} />
-                    {label}
-                  </label>
-                ))}
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm text-slate-300">
+            {/* Rough cut options: the usual ones are set, so they stay folded */}
+            <details className="group mt-3 rounded-xl border border-slate-700 bg-slate-950/50">
+              <summary className="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer list-none text-sm rounded-xl [&::-webkit-details-marker]:hidden">
+                <span className="min-w-0"><b className="text-slate-100">Rough cut</b> <span className="text-slate-400">{cutting.length ? `removes ${cutting.join(', ')}` : 'removes nothing'}</span></span>
+                <span className="shrink-0 font-bold text-emerald-300 group-open:hidden">Change</span>
+                <span className="shrink-0 font-bold text-emerald-300 hidden group-open:inline">Close</span>
+              </summary>
+              <div className="px-4 pb-4 space-y-3 text-sm text-slate-200">
+                <div className="flex flex-wrap gap-x-6 gap-y-3">
+                  {[['silence', 'Trim silences'], ['mistakes', 'Bloopers, retakes, stammers'], ['fillers', 'Umm, uh, அ…']].map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2 cursor-pointer py-1">
+                      <input type="checkbox" className="accent-emerald-400 w-5 h-5" checked={options[key]}
+                        onChange={(e) => setOptions({ ...options, [key]: e.target.checked })} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
                 <label className={`flex items-center gap-2 ${options.silence ? '' : 'opacity-40'}`}>
                   Cut pauses of
                   <input type="number" min="2" max="30" disabled={!options.silence} value={options.min_silence_frames}
                     onChange={(e) => setOptions({ ...options, min_silence_frames: e.target.value === '' ? '' : Number(e.target.value) })}
-                    className="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500" />
+                    className="w-16 bg-slate-950 border border-slate-600 rounded-lg px-2 py-1 text-slate-100 tabular-nums focus:outline-none focus:border-marigold" />
                   frames or longer
                 </label>
               </div>
-              <input type="text" value={keyterms} onChange={(e) => setKeyterms(e.target.value)}
-                aria-label="Names and brands in this video, comma separated"
-                placeholder="Names and brands in this video, e.g. Sajith, Premiere Pro (optional)"
-                className="mt-3 w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
-            </fieldset>
+            </details>
 
             {engines && !engines.gemini && (
               <p className="mt-4 text-sm text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 leading-relaxed">
@@ -323,20 +236,20 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
               </div>
             )}
 
-            {/* Submit Button */}
-            <button
-              onClick={handleSubmit}
-              disabled={!selectedFile}
-              className="w-full mt-6 py-4 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 hover:from-emerald-400 hover:to-teal-300 disabled:from-slate-800 disabled:to-slate-800 disabled:text-slate-600 text-slate-950 font-black rounded-xl text-sm transition-all duration-200 cursor-pointer disabled:cursor-not-allowed shadow-[0_0_25px_rgba(16,185,129,0.3)] hover:shadow-[0_0_35px_rgba(16,185,129,0.5)] uppercase tracking-wider active:scale-[0.99]"
-            >
-              {clients.some((c) => c.id === client) ? `Make the ${clients.find((c) => c.id === client).name} edit` : 'Cut and caption'}
-            </button>
+            {/* Always in reach, however long the page is */}
+            <div className="sticky bottom-0 -mx-4 sm:-mx-5 px-4 sm:px-5 pt-4 pb-3 -mb-4 sm:-mb-5 rounded-b-[28px] bg-[linear-gradient(0deg,var(--color-slate-900)_72%,transparent)] z-10">
+              <button onClick={handleSubmit} disabled={!selectedFile} className="btn-film w-full py-3.5 rounded-2xl text-base font-black cursor-pointer disabled:cursor-not-allowed">
+                {!selectedFile ? 'Choose a video to start' : chosen ? `Make the ${chosen.name} edit` : 'Cut and caption'}
+              </button>
+            </div>
           </>
         ) : (
-          <ProgressCard title={title || selectedFile?.name || 'Your video'} stage={currentStage} progress={progress} onCancel={onCancel} />
+          <ProgressCard title={title || selectedFile?.name || 'Your video'} stage={currentStage} progress={progress} onCancel={onCancel}
+            steps={title ? null : chosen ? 'client' : 'own'} />
         )}
       </div>
-      {!isProcessing && <SavedProjects online={backendStatus === 'online'} clients={clients} onOpen={onOpenSaved} onCount={(n) => setHasSaved(n > 0)} />}
+      {!isProcessing && <SavedProjects online={backendStatus === 'online'} clients={clients} onOpen={onOpenSaved} />}
+      </div>
       </div>
 
       {/* Backend Connection Modal */}

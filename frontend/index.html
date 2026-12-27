@@ -5,10 +5,27 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="REELIX — AI-powered video captioning, translation, and subtitle studio editor for viral Reels & TikToks." />
+    <meta name="theme-color" content="#0e080c" />
     <title>REELIX — Studio AI Video Captioning & Subtitle Editor</title>
   </head>
   <body>
     <div id="root"></div>
+    <!-- Seen while the app itself is still loading: a ring of film turning around the logo. -->
+    <div id="splash" aria-hidden="true">
+      <style>
+        #splash { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: radial-gradient(60vmax 40vmax at 50% 45%, #3a1522, #0e080c 70%); transition: opacity .45s, visibility .45s; perspective: 900px; }
+        #splash.gone { opacity: 0; visibility: hidden; }
+        #splash img { grid-area: 1 / 1; width: 92px; height: 92px; animation: s-pop .7s cubic-bezier(.2, 1.4, .4, 1) backwards; }
+        #splash div { grid-area: 1 / 1; width: 0; height: 0; transform-style: preserve-3d; animation: s-turn 5s linear infinite; }
+        #splash i { position: absolute; width: 56px; height: 38px; margin: -19px -28px; border-radius: 6px; border: solid #1c1418; border-width: 7px 4px; background: linear-gradient(120deg, #ffc53d, #ff7a1a 50%, #ff3d7f); transform: rotateY(calc(var(--i) * 36deg)) translateZ(120px); }
+        #splash i:nth-child(3n) { background: linear-gradient(120deg, #2ee6c9, #4aa8ff); }
+        @keyframes s-turn { from { transform: rotateX(-16deg) rotateZ(-8deg) rotateY(0); } to { transform: rotateX(-16deg) rotateZ(-8deg) rotateY(360deg); } }
+        @keyframes s-pop { from { transform: scale(.3) rotate(-25deg); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { #splash div, #splash img { animation: none; } }
+      </style>
+      <div><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i><i style="--i:7"></i><i style="--i:8"></i><i style="--i:9"></i></div>
+      <img src="/favicon.svg" alt="" />
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

@@ -13,7 +13,7 @@ export default function StudioCode({ info, onOpen }) {
 
   if (info.hasPass) {
     return (
-      <p className="mt-6 text-sm text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 leading-relaxed">
+      <p className="mt-4 text-sm text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 leading-relaxed">
         {info.note || 'The private studio does not answer.'} Until then videos get subtitles in 720p, without client styles.{' '}
         <button type="button" onClick={onOpen} className="underline font-semibold cursor-pointer">Try again</button>
       </p>
@@ -31,7 +31,7 @@ export default function StudioCode({ info, onOpen }) {
   };
 
   return (
-    <div className="mt-6 border border-emerald-500/30 bg-emerald-500/5 rounded-xl px-4 py-3">
+    <div className="mt-4 border border-emerald-500/40 bg-emerald-500/5 rounded-xl px-4 py-3">
       <label htmlFor="studio-code" className="block text-sm font-semibold text-emerald-200">Password for client styles, saved projects and full quality</label>
       <div className="mt-2 flex gap-2">
         <input id="studio-code" type="password" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} disabled={busy}

@@ -34,20 +34,13 @@ export default function Timeline({
   const playheadPercent = duration ? (currentTime / duration) * 100 : 0;
 
   return (
-    <div className="h-40 bg-slate-900 border-t border-slate-800 flex flex-col shrink-0 select-none">
+    <div className="h-40 bg-slate-900 border-t border-slate-700 flex flex-col shrink-0 select-none">
       {/* Timeline Controls Header */}
-      <div className="h-8 px-4 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400 font-mono bg-slate-950/40">
-        <div className="flex items-center gap-4">
-          <span className="font-bold text-slate-300">TIMELINE</span>
-          <div className="flex items-center gap-2 text-[11px]">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" /> {titles ? 'Titles' : 'Captions'}
-            <span className="w-2 h-2 rounded-full bg-indigo-400" /> Video
-            <span className="w-2 h-2 rounded-full bg-cyan-400" /> Audio
-          </div>
-        </div>
+      <div className="h-8 px-4 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400 bg-slate-950/40">
+        <span className="hidden sm:block font-bold text-slate-200">Timeline</span>
 
         {/* Action buttons & Zoom */}
-        <div className="flex items-center gap-3">
+        <div className="flex-1 sm:flex-none flex items-center justify-between sm:justify-end gap-3 whitespace-nowrap">
           <div className={titles ? 'hidden' : 'flex items-center gap-1'}>
             <button
               onClick={onSplitCaption}
@@ -75,48 +68,48 @@ export default function Timeline({
           <div className="flex items-center gap-1 border-l border-slate-800 pl-3">
             <button
               onClick={() => setZoomLevel((z) => Math.max(1, z - 0.5))}
-              className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold text-xs cursor-pointer"
-              title="Zoom Out"
+              className="w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 flex items-center justify-center font-bold text-xs cursor-pointer"
+              title="Zoom out" aria-label="Zoom out"
             >
               -
             </button>
             <span className="text-[10px] text-slate-400 font-bold">{zoomLevel}x</span>
             <button
               onClick={() => setZoomLevel((z) => Math.min(3, z + 0.5))}
-              className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold text-xs cursor-pointer"
-              title="Zoom In"
+              className="w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 flex items-center justify-center font-bold text-xs cursor-pointer"
+              title="Zoom in" aria-label="Zoom in"
             >
               +
             </button>
           </div>
 
-          <div className="text-emerald-400 font-bold text-xs">
+          <div className="text-marigold font-bold text-xs tabular-nums whitespace-nowrap">
             {formatTime(currentTime)} / {formatTime(duration)}
           </div>
         </div>
       </div>
 
-      {/* Track Area Container with Horizontal Scroll Support for Zoom */}
-      <div className="flex-1 overflow-x-auto overflow-y-hidden relative bg-slate-950">
+      {/* The labels stand still; everything on the right shares one ruler */}
+      <div className="flex-1 min-h-0 flex bg-slate-950">
+        <div className="shrink-0 w-[68px] sm:w-20 py-2 px-2 space-y-1.5 text-xs font-bold border-r border-slate-700 bg-slate-900">
+          <div className="h-8 flex items-center text-emerald-300">{titles ? 'Titles' : 'Captions'}</div>
+          <div className="h-8 flex items-center text-indigo-300">Video</div>
+          <div className="h-8 flex items-center text-cyan-300">Audio</div>
+        </div>
+      <div className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden relative">
         <div
           ref={timelineRef}
           onClick={handleTimelineClick}
-          className="h-full relative cursor-crosshair p-2 space-y-1.5"
+          className="h-full relative cursor-crosshair py-2 space-y-1.5"
           style={{ width: `${zoomLevel * 100}%`, minWidth: '100%' }}
         >
-          {/* Interactive Playhead Vertical Marker */}
-          <div
-            className="absolute top-0 bottom-0 w-0.5 bg-emerald-400 z-20 pointer-events-none shadow-[0_0_12px_#10b981]"
-            style={{ left: `${playheadPercent}%` }}
-          >
-            <div className="w-3.5 h-3.5 bg-emerald-400 -translate-x-1.5 rotate-45 rounded-sm shadow-md" />
+          {/* Playhead */}
+          <div className="absolute top-0 bottom-0 w-0.5 -ml-px bg-marigold z-20 pointer-events-none shadow-[0_0_12px_#ff7a1a]" style={{ left: `${playheadPercent}%` }}>
+            <div className="w-3.5 h-3.5 bg-marigold -translate-x-1.5 rotate-45 rounded-sm shadow-md" />
           </div>
 
-          {/* Track 1: Captions Track */}
-          <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center">
-            <div className="text-[10px] font-bold text-emerald-400 px-2 z-10 sticky left-0 bg-slate-900/95 border-r border-slate-800/80">
-              {titles ? 'TITLES' : 'CAPTIONS'}
-            </div>
+          {/* Track 1: captions or titles */}
+          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
             {safeCaptions.map((cap) => {
               const leftPct = duration ? (cap.start / duration) * 100 : 0;
               const widthPct = duration ? ((cap.end - cap.start) / duration) * 100 : 0;
@@ -149,35 +142,26 @@ export default function Timeline({
             })}
           </div>
 
-          {/* Track 2: Video 1 Track */}
-          <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center px-2">
-            <div className="text-[10px] font-bold text-indigo-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
-              VIDEO 1
-            </div>
+          {/* Track 2: the clips of the cut */}
+          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
             {duration > 0 && joints.map((t) => (
-              <div key={t} className="absolute top-1 bottom-1 w-px bg-indigo-200/70 z-10 pointer-events-none" style={{ left: `${(t / duration) * 100}%` }} />
+              <div key={t} className="absolute top-1 bottom-1 w-0.5 -ml-px bg-slate-950 z-10 pointer-events-none" style={{ left: `${(t / duration) * 100}%` }} />
             ))}
-            <div className="flex-1 h-5 bg-indigo-500/20 border border-indigo-500/40 rounded flex items-center justify-between px-2 text-[10px] text-indigo-300 font-mono">
-              <span>{joints.length + 1} clips</span>
-              <span>{formatTime(duration)}</span>
+            <div className="flex-1 h-6 bg-indigo-400/30 border-y border-indigo-300/60 flex items-center justify-between px-2 text-xs text-indigo-100 font-semibold tabular-nums">
+              <span className="relative z-10 bg-[#33305e] px-1 rounded">{joints.length + 1} clips</span>
+              <span className="relative z-10 bg-[#33305e] px-1 rounded">{formatTime(duration)}</span>
             </div>
           </div>
 
           {/* Track 3: real waveform of the edited audio */}
-          <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center px-2">
-            <div className="text-[10px] font-bold text-cyan-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
-              AUDIO 1
-            </div>
-            <div className="flex-1 h-5 bg-cyan-500/10 border border-cyan-500/30 rounded flex items-center overflow-hidden px-1">
-              {/* Waveform graphic bars */}
-              <div className="w-full h-full flex items-center gap-px opacity-80">
-                {peaks.map((p, i) => (
-                  <div key={i} className="flex-1 min-w-0 bg-cyan-400" style={{ height: `${Math.max(3, p * 100)}%` }} />
-                ))}
-              </div>
-            </div>
+          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
+            {/* One drawing instead of hundreds of boxes: those had no width left on a phone */}
+            <svg className="w-full h-6 bg-cyan-400/10 text-cyan-300" viewBox={`0 0 ${Math.max(1, peaks.length)} 100`} preserveAspectRatio="none" aria-hidden="true">
+              <path fill="currentColor" d={peaks.map((p, i) => { const h = Math.max(3, p * 100); return `M${i} ${50 - h / 2}h.62v${h}h-.62z`; }).join('')} />
+            </svg>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

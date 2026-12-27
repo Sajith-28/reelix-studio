@@ -112,7 +112,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                   <span className="block text-sm font-semibold text-slate-100 truncate">{label}</span>
                   <span className="block text-xs text-slate-400">{KINDS[e.type]}{e.type === 'media' ? `, ${LAYOUTS[e.layout].toLowerCase()}` : ''}{e.type === 'media' && !e.file ? ', empty' : ''}{e.unsure && <b className="text-amber-300"> · check the picture</b>}{e.check && <b className="text-amber-300"> · check the numbers</b>}</span>
                 </button>
-                <span className="text-xs tabular-nums text-slate-400">{t ? `${t.start.toFixed(1)}s` : 'off'}</span>
+                <span className="text-xs tabular-nums text-slate-400">{t ? `${t.start.toFixed(1)}s` : times.length || !on ? 'off' : '…'}</span>
               </div>
               {open === e.id && (
                 <div className="px-3 pb-3 space-y-2.5">

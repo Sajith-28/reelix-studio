@@ -80,15 +80,13 @@ export default function StyleInspector({
   return (
     <aside className="w-80 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 overflow-hidden select-none">
       {/* Tab Navigation Bar */}
-      <div className="flex border-b border-slate-800 bg-slate-950/60 overflow-x-auto">
+      <div className="flex flex-wrap gap-1.5 p-2 border-b border-slate-700 bg-slate-950/50" role="tablist">
         {tabs.map((tab) => (
           <button
-            key={tab}
+            key={tab} role="tab" aria-selected={activeTab === tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-3 py-3 text-xs font-bold transition-all cursor-pointer border-b-2 shrink-0 whitespace-nowrap ${
-              activeTab === tab
-                ? 'border-emerald-400 text-emerald-400 bg-slate-900'
-                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/50'
+            className={`px-3 h-8 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+              activeTab === tab ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
             }`}
           >
             {tab}

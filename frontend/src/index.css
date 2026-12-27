@@ -4,23 +4,102 @@
 /* Caption fonts are registered by ./fonts.generated.css (see backend/tools/sync_fonts.py). */
 
 /* SUBLYX Dark Studio Theme */
-:root {
-  --studio-bg: #0b0f17;
-  --studio-panel: #131b29;
-  --studio-card: #1c273c;
-  --studio-border: #2a3852;
-  --studio-accent: #10b981; /* Kalakaar Neon Green */
-  --studio-accent-hover: #059669;
-  --studio-yellow: #f59e0b;
+/*
+  REELIX look: a dark, warm projection room (ink with a little red in it) and the light of burning film (marigold, tangerine,
+  hot pink) for everything you press to get ahead. Aqua marks what is on or chosen. The Tailwind scales are redefined here,
+  so every screen follows.
+*/
+@theme {
+  --color-slate-50: #fdf9fa;
+  --color-slate-100: #f8f1f3;
+  --color-slate-200: #eadfe3;
+  --color-slate-300: #d5c6cc;
+  --color-slate-400: #b39ea7;
+  --color-slate-500: #927b85;
+  --color-slate-600: #5f4954;
+  --color-slate-700: #402e38;
+  --color-slate-800: #291c24;
+  --color-slate-850: #20151b;
+  --color-slate-900: #180f15;
+  --color-slate-950: #0e080c;
+  --color-emerald-100: #d8fff7;
+  --color-emerald-200: #b0fbec;
+  --color-emerald-300: #7df3dd;
+  --color-emerald-400: #2ee6c9;
+  --color-emerald-500: #16cfb3;
+  --color-emerald-600: #0fa890;
+  --color-emerald-700: #0d7f6e;
+  --color-emerald-900: #07443b;
+  --color-emerald-950: #04251f;
+  --color-marigold: #ffc53d;
+  --color-tangerine: #ff7a1a;
+  --color-hotpink: #ff3d7f;
+  --color-ultra: #a57bff;
+  --font-display: 'Unbounded', 'Satoshi', system-ui, sans-serif;
 }
 
 body {
   font-family: 'Satoshi', 'Inter', system-ui, -apple-system, sans-serif;
-  background-color: var(--studio-bg);
-  color: #f1f5f9;
+  background-color: var(--color-slate-950);
+  color: var(--color-slate-100);
   margin: 0;
   overflow: hidden;
   user-select: none;
+}
+
+/* Nothing smaller than this can be read comfortably. */
+.text-\[9px\], .text-\[10px\] { font-size: 11px; }
+
+:where(button, a, select, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--color-marigold); outline-offset: 2px; }
+
+/* The one thing to press next: lit like film in the gate, with an edge you can push down. */
+.btn-film {
+  color: #1d0a08;
+  background: linear-gradient(100deg, #ffcf4d, #ff8a1f 46%, #ff4a80);
+  box-shadow: 0 5px 0 #96233f, 0 14px 30px -8px rgb(255 74 100 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.55);
+  transition: transform 0.12s, box-shadow 0.12s, filter 0.2s;
+}
+.btn-film:hover:not(:disabled) { filter: brightness(1.07) saturate(1.05); transform: translateY(-1px); box-shadow: 0 6px 0 #96233f, 0 18px 34px -8px rgb(255 74 100 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.55); }
+.btn-film:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 1px 0 #96233f, 0 6px 14px -6px rgb(255 74 100 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.4); }
+.btn-film:disabled { color: var(--color-slate-400); background: var(--color-slate-800); box-shadow: 0 5px 0 #1b1218, inset 0 1px 0 rgb(255 255 255 / 0.05); }
+.btn-film-sm { box-shadow: 0 3px 0 #96233f, inset 0 1px 0 rgb(255 255 255 / 0.5); }
+.btn-film-sm:hover:not(:disabled) { box-shadow: 0 4px 0 #96233f, inset 0 1px 0 rgb(255 255 255 / 0.5); }
+.btn-film-sm:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 0 0 #96233f; }
+
+/* A panel with some thickness. */
+.panel-3d {
+  background: linear-gradient(180deg, #21161d, var(--color-slate-900) 38%);
+  border: 1px solid var(--color-slate-700);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 2px 0 #0a0508, 0 30px 60px -24px rgb(0 0 0 / 0.85);
+}
+
+/* Light leaking into the room. */
+.leaks { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.leaks::before, .leaks::after { content: ''; position: absolute; width: 90vmax; height: 60vmax; border-radius: 50%; filter: blur(60px); opacity: 0.34; animation: leak 26s ease-in-out infinite alternate; }
+.leaks::before { left: -38vmax; top: -34vmax; background: radial-gradient(closest-side, #ff7a1a, #ff3d7f55 55%, transparent); }
+.leaks::after { right: -42vmax; bottom: -40vmax; background: radial-gradient(closest-side, #2ee6c9aa, #4aa8ff44 55%, transparent); animation-duration: 34s; animation-delay: -12s; opacity: 0.26; }
+@keyframes leak { to { transform: translate(6vmax, 5vmax) scale(1.12); } }
+
+/* A card that turns a little towards you. */
+.tilt { transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s, background-color 0.2s; }
+.tilt:hover { transform: perspective(700px) rotateX(3deg) rotateY(-4deg) translateY(-2px); }
+
+.logo-breathe { animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.08) rotate(-3deg); } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(14px); } }
+.rise-in { animation: rise-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+
+input[type='range'] { accent-color: var(--color-marigold); }
+
+/* On phones and tablets the side columns become one sheet below the video (see `sheet` in App.jsx). */
+@media (max-width: 1023px) {
+  .studio-side > aside { width: 100%; border: 0; height: 100%; }
+  .studio-video { flex: none; height: 50dvh; order: 1; }
+  [data-sheet='timeline'] .studio-video { flex: 1; height: auto; min-height: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
 /* Custom Studio Scrollbar */
@@ -30,16 +109,16 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: var(--color-slate-700);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: var(--color-slate-600);
 }
 
 /* Studio Glow Effects */

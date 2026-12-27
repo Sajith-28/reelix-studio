@@ -18,6 +18,7 @@ import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
 import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
+import FilmScene from './components/FilmScene';
 import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
@@ -94,11 +95,14 @@ export default function App() {
     try {
       if (project && Array.isArray(project.captions) && project.captions.length > 0) {
         sessionStorage.setItem('reelix_project', JSON.stringify(project));
+        // Without these two a refresh would come back with a default name and look, and save them over the real ones.
+        sessionStorage.setItem('reelix_projectName', projectName);
+        sessionStorage.setItem('reelix_styleConfig', JSON.stringify(styleConfig));
       }
     } catch (e) {
       console.warn('Session persistence notice:', e);
     }
-  }, [project]);
+  }, [project, projectName, styleConfig]);
 
   // Upload Processing & Export States
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
@@ -110,6 +114,7 @@ export default function App() {
 
   // Rough cut: pending changes are collected in a draft and rendered together
   const [leftTab, setLeftTab] = useState('captions');
+  const [sheet, setSheet] = useState('cut'); // small screens show one of: cut, style, timeline
   const [cutDraft, setCutDraft] = useState(() => ({ ...NO_DRAFT, overrides: project?.overrides || {} }));
   const [cutJob, setCutJob] = useState(null);
   const [cutError, setCutError] = useState(null);
@@ -936,7 +941,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden font-['Satoshi']">
+    <div data-sheet={sheet} className="h-dvh w-full flex flex-col bg-slate-950 text-slate-100 overflow-hidden font-['Satoshi']">
       {/* Top Header */}
       <EditorHeader
         projectName={projectName}
@@ -983,9 +988,9 @@ export default function App() {
       />
 
       {/* Main Studio 3-Column Workspace */}
-      <div className="flex-1 flex overflow-hidden relative">
+      <div className="flex-1 min-h-0 flex max-lg:flex-col overflow-hidden relative">
         {/* Left column: rough cut and captions */}
-        <aside className="w-80 sm:w-96 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 overflow-hidden">
+        <aside className={`w-full lg:w-80 2xl:w-96 max-lg:order-2 max-lg:flex-1 max-lg:min-h-0 bg-slate-900 lg:border-r border-slate-700 flex-col lg:shrink-0 overflow-hidden ${sheet === 'cut' ? 'flex' : 'hidden lg:flex'}`}>
         {project.cuts && (
           <div className="flex shrink-0 border-b border-slate-800 bg-slate-950/40" role="tablist">
             {[['cuts', 'Rough cut'], ...(isClient ? [] : [['captions', 'Captions']])].map(([id, label]) => (
@@ -1090,7 +1095,16 @@ export default function App() {
           onUpdateStyleBatch={(updates) => setStyleConfig((prev) => ({ ...prev, ...updates }))}
         />
 
+        {/* Small screens: what is shown below the video */}
+        <nav className="lg:hidden order-1 shrink-0 grid grid-cols-3 gap-1.5 p-1.5 bg-slate-900 border-y border-slate-700" aria-label="Tools">
+          {[['cut', isClient ? 'Cut' : 'Cut and captions'], ['style', isClient ? 'Titles' : 'Style'], ['timeline', 'Timeline']].map(([id, label]) => (
+            <button key={id} aria-pressed={sheet === id} onClick={() => setSheet(id)}
+              className={`h-10 rounded-xl text-sm font-bold cursor-pointer ${sheet === id ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200'}`}>{label}</button>
+          ))}
+        </nav>
+
         {/* Right Column: Style & Template Inspector */}
+        <div className={`studio-side lg:contents max-lg:order-2 max-lg:flex-1 max-lg:min-h-0 ${sheet === 'style' ? '' : 'hidden'}`}>
         {isClient ? (
           <ClientPanel
             project={project}
@@ -1125,9 +1139,11 @@ export default function App() {
           }}
         />
         )}
+        </div>
       </div>
 
       {/* Bottom Panel: Multi-Track Timeline */}
+      <div className={sheet === 'timeline' ? '' : 'max-lg:hidden'}>
       <Timeline
         captions={isClient ? clientTrack(project.plan, layers?.elements) : project.captions}
         currentTime={currentTime}
@@ -1152,19 +1168,20 @@ export default function App() {
         peaks={project.peaks}
         joints={project.joints}
       />
+      </div>
 
       {clientJob && !cutJob && (clientJob.stage === 'Repairing the preview' || plate?.key.split('|')[1] !== plateKey.split('|')[1]) && (
         <div className="fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl px-6 w-full max-w-md">
-            <ProgressCard title={`Opening the ${project.clientName} edit`} stage={clientJob.stage} progress={clientJob.progress} />
+          <div className="panel-3d rounded-[28px] p-4 w-full max-w-lg">
+            <ProgressCard title={`Opening the ${project.clientName} edit`} stage={clientJob.stage} progress={clientJob.progress} compact />
           </div>
         </div>
       )}
 
       {cutJob && (
         <div className="fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl px-6 w-full max-w-md">
-            <ProgressCard title="Updating the rough cut" stage={cutJob.stage} progress={cutJob.progress} />
+          <div className="panel-3d rounded-[28px] p-4 w-full max-w-lg">
+            <ProgressCard title="Updating the rough cut" stage={cutJob.stage} progress={cutJob.progress} compact />
           </div>
         </div>
       )}
@@ -1246,34 +1263,20 @@ export default function App() {
         />
       )}
 
-      {/* Export Completed Download Modal */}
+      {/* Export finished */}
       {exportedVideoUrl && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-md w-full text-center space-y-4 shadow-2xl">
-            <div className="w-12 h-12 bg-emerald-500/20 text-emerald-400 rounded-full mx-auto flex items-center justify-center text-xl">
-              ✓
+        <div className="fixed inset-0 bg-slate-950/85 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Your export is ready">
+          <div className="panel-3d rounded-[28px] p-4 sm:p-5 max-w-lg w-full text-center rise-in">
+            <div className="relative h-56 rounded-3xl overflow-hidden bg-[radial-gradient(80%_110%_at_50%_10%,#123b38,#120a0f_72%)]">
+              <FilmScene mood="done" progress={1} energy={0.25} playSize={1.25} onPop={() => {}} className="absolute inset-0" />
             </div>
-            <h3 className="text-xl font-bold text-slate-100">Export Complete!</h3>
-            <p className="text-xs text-slate-400">
-              Your video with burned-in AI captions is ready for download in{' '}
-              <span className="text-emerald-400 font-bold uppercase font-mono">
-                {exportedResolution === 'original' ? 'Full quality' : `${exportedResolution} HD`}
-              </span>.
+            <h3 className="mt-4 font-display text-2xl font-black text-slate-50">Your reel is ready</h3>
+            <p className="mt-1.5 text-sm text-slate-300">
+              {projectName}, {exportedResolution === 'original' || exportedResolution === 'full' ? 'in full quality' : `in ${exportedResolution}`}. Save it now, then it is yours.
             </p>
-            <div className="flex gap-2 pt-2">
-              <a
-                href={exportedVideoUrl}
-                download
-                className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs tracking-wider uppercase transition-all"
-              >
-                Download MP4 Video
-              </a>
-              <button
-                onClick={() => setExportedVideoUrl(null)}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-lg text-xs cursor-pointer"
-              >
-                Close
-              </button>
+            <div className="flex gap-3 mt-5">
+              <a href={exportedVideoUrl} download className="btn-film flex-1 py-3 rounded-2xl text-base font-black">Download MP4 Video</a>
+              <button onClick={() => setExportedVideoUrl(null)} className="px-5 py-3 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-bold rounded-2xl text-sm cursor-pointer">Close</button>
             </div>
           </div>
         </div>
