@@ -38,18 +38,23 @@ def parse_json(text: str) -> dict:
     return out
 
 
-def _first_answer(ask, models, reasons, patience=25.0):
+def _first_answer(ask, models, reasons, patience=25.0, together=1):
     """
     Free-tier models sometimes hang for minutes. The next model starts when the current one fails, or
-    after `patience` seconds without an answer; whichever replies first wins. Returns (answer, model).
+    after `patience` seconds without an answer; whichever replies first wins. `together` models start at once; the last one, a
+    stopgap then, waits twice as long for them. Returns (answer, model).
     """
     pool, waiting, queue = ThreadPoolExecutor(len(models)), {}, list(models)
     try:
+        fresh = together
         while queue or waiting:
-            if queue:
+            for _ in range(min(fresh, len(queue))):
                 model = queue.pop(0)
                 waiting[pool.submit(ask, model)] = model
-            done, _ = wait(waiting, timeout=patience if queue else None, return_when=FIRST_COMPLETED)
+            pause = None if not queue else patience * 2 if together > 1 and len(queue) == 1 else patience
+            done, _ = wait(waiting, timeout=pause, return_when=FIRST_COMPLETED)
+            # Something else is still thinking: one that failed at once must not bring the stopgap in early.
+            fresh = 0 if done and len(waiting) > len(done) and together > 1 and len(queue) == 1 else 1
             for f in done:
                 model = waiting.pop(f)
                 try:
@@ -105,7 +110,7 @@ def ask_json(prompt: str, audio=None, patience=25.0, quick=False):
         queue = (*models, *(("groq",) if get_key("GROQ_API_KEY") else ())) if quick else (*models[:3], LITE)
         if not gemini_ready(LITE):
             queue = tuple(m for m in queue if m != LITE)  # no key left for it: straight to Groq
-        answer, model = _first_answer(ask, queue, reasons, patience) if queue else (None, None)
+        answer, model = _first_answer(ask, queue, reasons, patience, 1 if quick or len(models) < 2 else 2) if queue else (None, None)
         if answer is not None:
             print(f"[llm] answered by {model}")
             return answer, "groq" if model == "groq" else "gemini-lite" if model == LITE else "gemini"

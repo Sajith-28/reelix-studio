@@ -22,6 +22,6 @@ find backend/uploads backend/exports -type f -printf '%T@ %s %p\n' 2>/dev/null |
 set -a; . ./.env; set +a
 [ -n "$REELIX_ACCESS_CODE" ] || { echo "no access code set" >&2; exit 1; }
 cd backend || exit 1
-setsid nohup ../.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log >/tmp/reelix.log 2>&1 9>&- </dev/null &
+PYTHONUNBUFFERED=1 setsid nohup ../.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log >/tmp/reelix.log 2>&1 9>&- </dev/null &
 for _ in $(seq 60); do up && exit 0; sleep 0.5; done
 tail -20 /tmp/reelix.log >&2; exit 1

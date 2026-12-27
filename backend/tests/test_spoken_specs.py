@@ -36,3 +36,26 @@ def test_a_number_said_twice_is_not_one_big_number():
 
 def test_the_quick_model_is_never_the_first_way_out():
     assert "gemini-3.6-flash" in llm.STRONG[:2]  # the newest models are often overloaded
+
+
+def test_strong_models_start_together_and_the_stopgap_waits():
+    import time
+    from services.asr import SpeechError
+    started, t0 = {}, time.monotonic()
+
+    def ask(model):
+        started[model] = time.monotonic() - t0
+        if model == "newest":
+            raise SpeechError("HTTP 503")
+        if model == "stuck":
+            time.sleep(1.5)
+        time.sleep({"steady": 0.35}.get(model, 0))
+        return {"from": model}
+    assert llm._first_answer(ask, ("newest", "steady", "third", "lite"), [], 0.1, 2)[1] in ("steady", "third")
+    assert started["steady"] < 0.08 and "lite" not in started
+    started.clear()
+    t0 = time.monotonic()
+    assert llm._first_answer(ask, ("newest", "steady", "stuck", "lite"), [], 0.3, 2)[1] == "steady"  # not the quick, weak one
+    t0 = time.monotonic()
+    assert llm._first_answer(ask, ("newest", "stuck", "lite"), [], 0.1, 2)[1] == "lite" and time.monotonic() - t0 < 1.2
+    assert llm._first_answer(ask, ("newest", "newest", "lite"), [], 5.0, 2)[1] == "lite"  # all failed: no waiting at all
