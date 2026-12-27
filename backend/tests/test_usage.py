@@ -90,6 +90,17 @@ def test_cloud_time_is_added_up_over_every_start(monkeypatch):
     assert left()["videos"] == 0
 
 
+def test_the_cloud_number_goes_down_with_every_video_as_well(monkeypatch):
+    seen = [("a", 5000, 40000)]
+    monkeypatch.setattr(usage, "_machine", lambda: seen[-1])
+    said = [left()["videos"]]
+    for n in range(6):  # short videos that cost next to nothing
+        usage.video(usage.before())
+        seen.append(("a", 5000 + 20 * n, 40000 + 60 * n))
+        said.append(left()["videos"])
+    assert all(a > b for a, b in zip(said, said[1:])), said
+
+
 def test_a_full_disk_costs_nobody_a_video(monkeypatch):
     monkeypatch.setattr(usage, "FILE", "\0/nowhere/x")
     monkeypatch.setattr(usage.os, "makedirs", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))

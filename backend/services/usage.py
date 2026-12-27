@@ -181,6 +181,11 @@ def left(strong, keys):
         share = min(1.0, max(c["cpu"] / CLOUD["cpu"], c["memory"] / CLOUD["memory"]))
         each = (3 * FIRST_CLOUD + share) / (3 + c["videos"])
         more = int((1 - share) / each)
+        said = c.get("told")  # as above: down with every video, never up
+        if said and more and said[0] - (c["videos"] - said[1]) >= 3:
+            more = min(more, said[0] - (c["videos"] - said[1]))
+        if said != [more, c["videos"]]:
+            _change(lambda x: x["cloud"].update(told=[more, x["cloud"]["videos"]]))
         out["cloud"] = {"used": round(share, 3), "videos": more}
         if more < best:
             out.update(videos=more, bound="cloud")
