@@ -226,41 +226,74 @@ export default function App() {
     setSelectedElement(copy);
   };
 
-  // Undo for client edits: a step is stored once the hand has rested for a moment
-  const steps = useRef({ job: null, list: [], at: -1 });
+  // Undo and redo for everything that is edited: words, times, places and style, or the titles, pictures and look of a client edit.
+  // A step is stored once the hand has rested for a moment, so a whole drag is one step.
+  const steps = useRef({ of: null, list: [], at: -1 });
   const [, showSteps] = useState(0);
-  const editState = isClient ? JSON.stringify({ plan: project.plan, options: project.options }) : '';
-  const keepStep = (state) => {
+  // Caption times belong to one cut, so their steps start fresh with a new one; titles hang on words and go through
+  const stepsOf = project ? `${project.job_id}|${isClient ? '' : project.server_video_url || project.video_url}` : null;
+  const editState = !project ? '' : JSON.stringify(isClient ? { plan: project.plan, options: project.options } : { captions: project.captions, style: styleConfig });
+  const keepStep = () => {
     const s = steps.current;
-    if (s.job !== project?.job_id) steps.current = { job: project?.job_id, list: [state], at: 0 };
-    else if (s.list[s.at] !== state) {
-      s.list = [...s.list.slice(Math.max(0, s.at - 98), s.at + 1), state];
+    if (!editState) return;
+    if (s.of !== stepsOf) steps.current = { of: stepsOf, list: [editState], at: 0 };
+    else if (s.list[s.at] !== editState) {
+      s.list = [...s.list.slice(Math.max(0, s.at - 98), s.at + 1), editState];
       s.at = s.list.length - 1;
     } else return;
     showSteps((n) => n + 1);
   };
   useEffect(() => {
     if (!editState) return undefined;
-    const timer = setTimeout(() => keepStep(editState), steps.current.job === project?.job_id ? 350 : 0);
+    const timer = setTimeout(keepStep, steps.current.of === stepsOf ? 350 : 0);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editState]);
-  const stepClient = (by) => {
-    keepStep(editState);
+  }, [editState, stepsOf]);
+  const [said, setSaid] = useState(null); // { text, n }: a short answer to the keys, also when there is nothing left
+  useEffect(() => {
+    if (!said) return undefined;
+    const timer = setTimeout(() => setSaid(null), 1400);
+    return () => clearTimeout(timer);
+  }, [said]);
+  const step = (by) => {
+    keepStep(); // a change made just now counts as well
     const s = steps.current;
-    if (!s.list[s.at + by]) return;
+    const state = s.list[s.at + by];
+    setSaid({ text: state ? (by < 0 ? 'Undone' : 'Redone') : by < 0 ? 'Nothing more to undo' : 'Nothing more to redo' });
+    if (!state) return;
     s.at += by;
-    setProject((p) => ({ ...p, ...JSON.parse(s.list[s.at]) }));
+    const { style, ...rest } = JSON.parse(state);
+    setProject((p) => ({ ...p, ...rest }));
+    if (style) setStyleConfig(style);
     showSteps((n) => n + 1);
   };
+
+  // Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, wherever the pointer or the focus is
+  const undoKeys = useRef(null);
+  const typedFrom = useRef(null); // the text of the field that has the focus, as it was
+  undoKeys.current = (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || !project) return;
+    const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : { KeyZ: 'z', KeyY: 'y' }[e.code]; // a Tamil keyboard says another letter
+    if (key !== 'z' && key !== 'y') return;
+    const el = e.target;
+    const writing = el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(range|checkbox|radio|button|color|file)$/.test(el.type));
+    if (writing && typedFrom.current?.el === el && typedFrom.current.value !== el.value) return; // the browser undoes the typing
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (isExportingVideo || cutJob) return;
+    step(key === 'y' || e.shiftKey ? 1 : -1);
+  };
+  useEffect(() => {
+    const press = (e) => undoKeys.current(e);
+    const focus = (e) => { typedFrom.current = { el: e.target, value: e.target.value }; };
+    window.addEventListener('keydown', press, true);
+    window.addEventListener('focusin', focus);
+    return () => { window.removeEventListener('keydown', press, true); window.removeEventListener('focusin', focus); };
+  }, []);
 
   // Playback Rate / Speed
   const [playbackRate, setPlaybackRate] = useState(1);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
-
-  // Undo / Redo History Stack
-  const [history, setHistory] = useState([]);
-  const [historyIdx, setHistoryIdx] = useState(-1);
 
   // Save & Auto-Save Project States
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
@@ -318,14 +351,6 @@ export default function App() {
   }, [project?.captions, styleConfig, projectName, autoSaveEnabled]);
 
 
-  // Save State Snapshot to History
-  const pushHistory = (newCaptions) => {
-    const updatedHistory = history.slice(0, historyIdx + 1);
-    updatedHistory.push(JSON.stringify(newCaptions));
-    setHistory(updatedHistory);
-    setHistoryIdx(updatedHistory.length - 1);
-  };
-
   // Keyboard Shortcuts (Tab for play/pause, Space, C/S for split, [ ] for trim, J/L seek, Ctrl+Z/Y)
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -339,6 +364,7 @@ export default function App() {
       }
 
       if (isInput) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+C or Ctrl+S must not cut a caption in two
 
       if (e.code === 'KeyK') {
         e.preventDefault();
@@ -351,12 +377,6 @@ export default function App() {
         e.preventDefault();
         const step = e.shiftKey ? 3 : 1;
         setCurrentTime((prev) => Math.min(duration, prev + step));
-      } else if (e.ctrlKey && e.key === 'z') {
-        e.preventDefault();
-        handleUndo();
-      } else if (e.ctrlKey && (e.key === 'y' || e.key === 'Z')) {
-        e.preventDefault();
-        handleRedo();
       } else if (isClient && ['KeyC', 'KeyS', 'BracketLeft', 'BracketRight', 'Delete', 'Backspace'].includes(e.code)) {
         // caption tools: a client edit has titles instead, and the stage handles their keys
         return;
@@ -391,16 +411,13 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [historyIdx, history, currentTime, duration, selectedCaptionId, project]);
+  }, [currentTime, duration, selectedCaptionId, project]);
 
   // Takes the backend's view of a project (after upload or re-cut) into the editor
   const openProject = (data) => {
     setProject({ ...data, ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
     setDuration(data.duration || 0);
     setCutDraft({ ...NO_DRAFT, overrides: data.overrides || {} });
-    // Caption times belong to this cut, so undo starts fresh here.
-    setHistory([JSON.stringify(data.captions)]);
-    setHistoryIdx(0);
     setSelectedWord(null);
     setIsPlaying(false);
   };
@@ -562,7 +579,6 @@ export default function App() {
   // ── Roto text ──
   const setBehind = (captions) => {
     setProject({ ...project, captions });
-    pushHistory(captions);
   };
   const currentRotoKey = project ? rotoKey(project.server_video_url, project.captions) : '';
   const matteReady = matte?.key === currentRotoKey;
@@ -590,7 +606,6 @@ export default function App() {
     if (!project) return;
     const updatedCaptions = project.captions.map((c) => (c.id === id ? withText(c, newText) : c));
     setProject({ ...project, captions: updatedCaptions });
-    pushHistory(updatedCaptions);
   };
 
   // Words of a caption: { looks: { index: look or null } } for place, size, angle and font, or { text, index } to retype one
@@ -599,7 +614,6 @@ export default function App() {
     const updated = project.captions.map((c) => (c.id !== id ? c : change.text !== undefined ? withWord(c, change.index, change.text)
       : Object.entries(change.looks).reduce((x, [i, look]) => withLook(x, Number(i), look), c)));
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
   };
 
   // Update Caption Timestamps directly
@@ -614,7 +628,6 @@ export default function App() {
       return c;
     });
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
   };
 
   // Split / Cut Caption at current playhead time
@@ -649,7 +662,6 @@ export default function App() {
 
     setProject({ ...project, captions: sorted });
     setSelectedCaptionId(sorted.find((c) => c.start === cap2.start)?.id ?? null);
-    pushHistory(sorted);
   };
 
   // Trim Start to current playhead
@@ -664,7 +676,6 @@ export default function App() {
       return c;
     });
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
   };
 
   // Trim End to current playhead
@@ -679,7 +690,6 @@ export default function App() {
       return c;
     });
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
   };
 
   // Toggle Keyword Highlight on Word Click
@@ -696,7 +706,6 @@ export default function App() {
       return { ...c, keywords: newKws };
     });
     setProject({ ...project, captions: updatedCaptions });
-    pushHistory(updatedCaptions);
   };
 
   // Move selected word and its group (before/after) to previous or next caption line
@@ -790,7 +799,6 @@ export default function App() {
     setProject({ ...project, captions: reindexed });
     setSelectedCaptionId(destinationId);
     setSelectedWord({ captionId: destinationId, wordIndex: newWordIndex, wordText: wordToMove });
-    pushHistory(reindexed);
   };
 
 
@@ -815,7 +823,6 @@ export default function App() {
     const indexed = updatedCaptions.map((c, i) => ({ ...c, id: i + 1 }));
     setProject({ ...project, captions: indexed });
     setSelectedCaptionId(newId);
-    pushHistory(indexed);
   };
 
   // Delete Caption Line
@@ -825,7 +832,6 @@ export default function App() {
       .filter((c) => c.id !== id)
       .map((c, i) => ({ ...c, id: i + 1 }));
     setProject({ ...project, captions: updatedCaptions });
-    pushHistory(updatedCaptions);
   };
 
   // AI Magic: Auto-Highlight Viral Keywords on All Captions
@@ -838,7 +844,6 @@ export default function App() {
       return { ...c, keywords: [longest] };
     });
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
   };
 
   // AI Magic: Auto-Split Long Lines (> 3 words) into snappy Reels
@@ -857,7 +862,6 @@ export default function App() {
       .sort((a, b) => a.start - b.start)
       .map((c, i) => ({ ...c, id: i + 1 }));
     setProject({ ...project, captions: indexed });
-    pushHistory(indexed);
   };
 
   // AI Magic: Make All Text UPPERCASE
@@ -865,26 +869,6 @@ export default function App() {
     if (!project) return;
     const updated = project.captions.map((c) => withText(c, (c.translated_text || '').toUpperCase()));
     setProject({ ...project, captions: updated });
-    pushHistory(updated);
-  };
-
-  // Undo / Redo Actions
-  const handleUndo = () => {
-    if (isClient) { stepClient(-1); return; }
-    if (historyIdx > 0) {
-      const prevCaptions = JSON.parse(history[historyIdx - 1]);
-      setProject({ ...project, captions: prevCaptions });
-      setHistoryIdx(historyIdx - 1);
-    }
-  };
-
-  const handleRedo = () => {
-    if (isClient) { stepClient(1); return; }
-    if (historyIdx < history.length - 1) {
-      const nextCaptions = JSON.parse(history[historyIdx + 1]);
-      setProject({ ...project, captions: nextCaptions });
-      setHistoryIdx(historyIdx + 1);
-    }
   };
 
   // Export SRT Subtitle File
@@ -964,10 +948,10 @@ export default function App() {
       <EditorHeader
         projectName={projectName}
         onProjectNameChange={setProjectName}
-        canUndo={isClient ? steps.current.at > 0 : historyIdx > 0}
-        canRedo={isClient ? steps.current.at < steps.current.list.length - 1 : historyIdx < history.length - 1}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
+        canUndo={steps.current.of === stepsOf && (steps.current.at > 0 || steps.current.list[steps.current.at] !== editState)}
+        canRedo={steps.current.of === stepsOf && steps.current.at < steps.current.list.length - 1 && steps.current.list[steps.current.at] === editState}
+        onUndo={() => step(-1)}
+        onRedo={() => step(1)}
         onExportSrt={handleExportSrt}
         onExportVideo={handleExportVideo}
         exportOptions={isClient ? CLIENT_EXPORTS : undefined}
@@ -994,8 +978,7 @@ export default function App() {
           setDuration(0);
           setSelectedCaptionId(null);
           setStyleConfig(DEFAULT_STYLE);
-          setHistory([]);
-          setHistoryIdx(-1);
+          steps.current = { of: null, list: [], at: -1 };
           setMatte(null);
           setPlate(null);
           setLayers(null);
@@ -1205,6 +1188,8 @@ export default function App() {
         </div>
       )}
 
+      {said && <p role="status" className="fixed left-1/2 -translate-x-1/2 bottom-48 z-[60] px-4 py-2 rounded-full bg-slate-950/90 border border-slate-600 text-sm font-bold text-slate-50 pointer-events-none">{said.text}</p>}
+
       {/* Keyboard Shortcuts Modal */}
       {showShortcutsModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
@@ -1263,7 +1248,7 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
                 <span className="text-slate-300">Undo / Redo</span>
-                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Ctrl + Z / Y</span>
+                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Ctrl + Z / Ctrl + Shift + Z</span>
               </div>
             </div>
             <button
