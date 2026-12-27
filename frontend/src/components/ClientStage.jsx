@@ -212,9 +212,10 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     const now = current();
     const byId = new Map(now.plan.map((e) => [e.id, e]));
     const list = layers.elements.filter((l) => l.start <= t && t < l.end).map((l) => ({ id: l.id, e: byId.get(l.id), l })).filter(({ e }) => e && e.enabled !== false);
-    const full = list.find(({ e }) => e.type === 'media' && e.layout === 'full' && e.file);
-    const rank = ({ e }) => (isBack(e) ? 0 : 3) + (e.type === 'media' ? 0 : 1);
-    const order = full ? [full] : list.filter(({ e }) => !(e.type === 'media' && e.layout === 'full')).sort((a, b) => rank(a) - rank(b));
+    const filling = ({ e }) => e.type === 'media' && e.layout === 'full';
+    const full = list.find((x) => filling(x) && x.e.file && x.e.track !== 'video');
+    const rank = (x) => (filling(x) ? -9 + (x.e.line || 0) / 100 : isBack(x.e) ? 0 : 3) + (x.e.type === 'media' ? 0 : 1);
+    const order = full ? [full] : [...list].sort((a, b) => rank(a) - rank(b));
     const pieces = order.flatMap((x) => {
       if (!(x.l.parts?.length > 1) || level === 'title') return [x];
       const keys = level === 'word' ? x.l.parts.map((p) => p.key) : [...new Set(x.l.parts.map((p) => p.key.split('.')[0]))];

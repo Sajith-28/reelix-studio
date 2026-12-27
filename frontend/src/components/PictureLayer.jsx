@@ -106,7 +106,7 @@ function Picture({ project, e, time, isPlaying, rate, W, H, on, hidden, register
 export default function PictureLayer({ project, pictures, layer, time, isPlaying, rate = 1, width, height, selected, onSelect, onChange, painter = null, hidden = false, raised = false }) {
   const files = useRef(new Map());
   const [register] = useState(() => (id, ref) => { files.current.set(id, ref); return () => files.current.delete(id); });
-  const mine = pictures.filter((e) => e.file && isBackPicture(e) === (layer === 'back')).sort((a, b) => (b.layout === 'full') - (a.layout === 'full') || (a.line || 0) - (b.line || 0) || a.start - b.start);
+  const mine = pictures.filter((e) => e.file && isBackPicture(e) === (layer === 'back')).sort((a, b) => (b.track === 'video') - (a.track === 'video') || (b.layout === 'full') - (a.layout === 'full') || (a.line || 0) - (b.line || 0) || a.start - b.start);
   useEffect(() => {
     if (!painter) return undefined;
     painter.current = (ctx, W, H, at) => mine.forEach((e) => {

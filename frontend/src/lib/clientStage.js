@@ -27,7 +27,7 @@ export const LIVE_KEYS = ['dx', 'dy', 'rot', 'px', 'py', 'pz', 'h', 'cx', 'cy', 
 const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot', 'zoom', 'zooms', 'zoom_amount', 'keep_people', 'frame'];
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
 const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null]]).filter(([, [size, font]]) => size !== 1 || font));
-export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line', 'peaks', 'vol', 'main', 'name', 'ar']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
+export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line', 'peaks', 'vol', 'main', 'name', 'ar', 'track']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
 
 // ───────────── where things are ─────────────
 // A pose is a box in pixels of the stage: centre, size and angle. Every handle works on poses only.
@@ -412,13 +412,14 @@ export function drawStage(ctx, scratch, scene, n) {
     ctx.restore();
   };
   const flash = () => {
-    const full = layers.elements.filter((l) => { const e = byId.get(l.id); return e?.type === 'media' && e.layout === 'full' && e.file && e.enabled !== false; });
+    const full = layers.elements.filter((l) => { const e = byId.get(l.id); return e?.type === 'media' && e.layout === 'full' && e.track !== 'video' && e.file && e.enabled !== false; });
     let level = card ? pulse(t - layers.duration, 0.14, 0.4) : 0;
     full.forEach((l, i) => { if (!(full[i + 1] && full[i + 1].start - l.end < 0.3)) level = Math.max(level, pulse(t - l.end, 0.12, 0.3)); });
     white(level);
   };
 
-  const whole = now.find(({ e }) => e.type === 'media' && e.layout === 'full');
+  const wholes = now.filter(({ e }) => e.type === 'media' && e.layout === 'full').sort((a, b) => (b.e.line || 0) - (a.e.line || 0));
+  const whole = wholes.find(({ e }) => e.track !== 'video');
   const wholeMedia = whole && scene.media(whole.e, whole.s);
   if (wholeMedia) {
     drawPicture(ctx, wholeMedia, whole.e, W, H, whole.s, whole.l.end - whole.l.start);
@@ -430,7 +431,10 @@ export function drawStage(ctx, scratch, scene, n) {
 
   const [z, ox, oy] = viewAt(layers.zoom, layers.moments, options, t);
   const view = [ox * W, oy * H, W * z, H * z];
-  ctx.drawImage(video, ...view);
+  // A clip on another video line takes the place of the main video; titles, pictures and logo stay on top of it
+  const over = wholes.map((x) => ({ ...x, media: scene.media(x.e, x.s) })).find((x) => x.media);
+  if (over) drawPicture(ctx, over.media, over.e, W, H, over.s, over.l.end - over.l.start);
+  else ctx.drawImage(video, ...view);
   if (edges) ctx.drawImage(edges, 0, 0, W, H);
 
   const picture = ({ e, l, s }) => (e.layout === 'behind' ? drawBand(ctx, e, l, scene.media(e, s), s, layers)
@@ -441,7 +445,7 @@ export function drawStage(ctx, scratch, scene, n) {
   if (back.length) {
     back.filter(({ e }) => e.type === 'media').forEach(picture);
     back.filter(({ e }) => e.type !== 'media').forEach(title);
-    const person = scene.person(n);
+    const person = over ? null : scene.person(n);
     if (person) {
       // The cut-out carries clean colours for its soft edge; the sharp video goes on top wherever the speaker is solid.
       const [p, q] = scratch.map((c) => { const x = c.getContext('2d'); x.setTransform(c.width / W, 0, 0, c.height / H, 0, 0); return x; });

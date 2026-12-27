@@ -187,3 +187,34 @@ def test_pieces_have_the_right_frames_at_every_rate(tmp_path):
         want = [f % 200 for a, b in spans for f in range(a, b)]
         assert len(raw) == len(want) and np.abs(raw[:, 2000].astype(int) - want).max() <= 2, spans
     assert reel.fps_of(p) == Fraction(30000, 1001) and len(p["pieces"][0]) == 5 and cutter.RATE == 48000
+
+
+def test_a_clip_is_lifted_onto_a_line_of_its_own_and_put_back(shelf, tmp_path):
+    pipeline.reopen(quiet, A)  # makes the cut
+    got = pipeline.lift(quiet, A, "", 60, 90, "Clip")
+    assert got["video"] and got["seconds"] == 1.0 and got["sound"].endswith(".m4a")
+    folder = shelf / f"media_{A}" / "library"
+    assert set(np.round(grey(folder / got["file"]) / 20) * 20) == {100} and not list((shelf.parent / "TEMP").glob("lift_*"))
+    rest = pipeline.recut(quiet, A, cards(), {"clips": [[60, 90, 0]]})
+    assert shades(shelf, rest) == (90, [20, 60, 140])
+    with pytest.raises(ValueError, match="Apply the cuts first"):
+        pipeline.lift(quiet, A, "", 60, 90, "Clip")
+    back = pipeline.add_to_line(quiet, A, [{"path": str(folder / got["file"]), "name": "Clip", "copy": True, "from": 0.2, "to": 0.7}], None, rest["captions"], {"clips": rest["clips"]})
+    assert back["duration"] == 3.5 and back["total_frames"] == 150 and back["clips"][1:] == [[120, 126, 0], [141, 150, 0]]  # as it was trimmed there; the rest can be pulled out again
+
+
+def test_line_counts_are_kept(shelf):
+    pipeline.save_edits(A, {"rows": {"video": 2, "sound": 1}})
+    assert pipeline.view(pipeline.load(A))["rows"] == {"video": 2, "sound": 1}
+
+
+def test_people_are_cut_out_only_once_per_frame(tmp_path):
+    p = {"job_id": A, "segments": [(0, 10), (50, 60)]}
+    first, second = str(tmp_path / "cut_1.people"), str(tmp_path / "cut_2.people")
+    reel._write_people(first, {3: b"three", 12: b"fifty-two"})
+    reel.remember_people(p, str(tmp_path), first)
+    p["segments"] = [(48, 56), (2, 5)]  # moved and trimmed
+    reel.recall_people(p, str(tmp_path), second)
+    assert reel._read_people(second) == {4: b"fifty-two", 9: b"three"}
+    reel.recall_people({**p, "job_id": "b" * 12}, str(tmp_path), str(tmp_path / "other.people"))
+    assert reel._read_people(str(tmp_path / "other.people")) == {}

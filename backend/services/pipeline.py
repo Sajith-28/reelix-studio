@@ -47,7 +47,7 @@ def save(p):
 
 
 # ───────────────────────────── saved projects ─────────────────────────────
-EDITS = ("plan", "options", "style", "name", "clips", "splits", "sound", "lines")  # what the editor changes without a new cut
+EDITS = ("plan", "options", "style", "name", "clips", "splits", "sound", "lines", "rows")  # what the editor changes without a new cut
 
 
 def _here(name):
@@ -465,7 +465,7 @@ def view(p, cards=None, warnings=()):
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
         "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.blocks(p.get("order"), reel.length(p)),
         "recordings": [{k: m.get(k) for k in ("id", "name", "first", "frames", "heard", "photo", "silent")} for m in reel.recordings(p)],
-        "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
+        "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "rows": p.get("rows") or {}, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
         "transcript": [{"i": i, "text": cap.display_word(w, p["target"]), "at": round(tmap.to_edit(w["start"]), 3),
                         "src": round(w["start"], 2), "line": _new_line(p["words"], i),
@@ -686,10 +686,42 @@ def add_to_line(report, job_id, files, at, cards, edits):
             total = reel.length(p)
             p["order"] = reel.place([*p["order"], [first, total]], total, first, total, **where)
             where = {"after": total - 1}  # the next file follows this one
-            if m["photo"]:  # three seconds to begin with; it can be pulled out to ten
-                p["clips"] = lanes.paint(p.get("clips") or [], first + round(3 * fps), total, 0)
+            # A photo begins with three seconds and can be pulled out to ten. A clip that was trimmed where it stood before stays trimmed.
+            begin, end = float(f.get("from") or 0), f.get("to") if f.get("to") is not None else 3.0 if m["photo"] else None
+            a = min(total - 3, first + max(0, round(begin * fps)))
+            b = total if end is None else max(a + 3, min(total, first + round(float(end) * fps)))
+            for x, y in ((first, a), (b, total)):
+                if y > x:
+                    p["clips"] = lanes.paint(p.get("clips") or [], x, y, 0)
             first = total
     return recut(report, job_id, cards, edits, change)
+
+
+def lift(report, job_id, client, first, last, name):
+    """
+    A copy of frames [first, last) of the main line as a file of its own, with its sound, so the clip can stand on another video line.
+    The main line stays as it is; the editor takes the clip out afterwards.
+    """
+    p = load(job_id)
+    fps = float(_fps(p))
+    tmap = roughcut.TimeMap(p["segments"], fps)
+    start, length = tmap.to_edit(first / fps), (last - first) / fps
+    if tmap.kept(first / fps, last / fps) < 0.99:
+        raise ValueError("Apply the cuts first, then move this clip.")
+    report("Taking the clip out", 0.1)
+    path = os.path.join(TEMP, f"lift_{job_id}_{uuid.uuid4().hex[:8]}.mp4")
+    try:
+        done = stop.watch(subprocess.Popen([get_ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{start:.6f}", "-i", os.path.join(UPLOADS, p["cut"]), "-frames:v", str(last - first), "-t", f"{length:.6f}",
+                                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", path], stderr=subprocess.PIPE))
+        detail = done.communicate()[1].decode("utf-8", "ignore")
+        stop.check()
+        if done.returncode:
+            raise RuntimeError(f"The clip could not be taken out: {detail[-400:]}")
+        pack = inserts.pack_of(job_id, client)
+        return inserts.with_sound(job_id, pack, inserts.store_file(pack, (name or "clip") + ".mp4", path))
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
 
 
 def clip_captions(report, job_id, first, last, cards):
@@ -777,7 +809,10 @@ def client_prepare(report, job_id, plan, options, fresh=False):
                     pass
     compositor.seen_people(video, lambda f: report("Finding the people for the zooms", 0.6 if behind else 0.95))
     if behind:
-        compositor.person_mattes(video, behind, float(_fps(p)), os.path.splitext(video)[0] + ".people", lambda f: report("Cutting out the person", 0.6 + 0.4 * f))
+        cache = os.path.splitext(video)[0] + ".people"
+        reel.recall_people(p, UPLOADS, cache)
+        compositor.person_mattes(video, behind, float(_fps(p)), cache, lambda f: report("Cutting out the person", 0.6 + 0.4 * f))
+        reel.remember_people(p, UPLOADS, cache)
     return {"url": f"/uploads/{name}?v={int(os.path.getmtime(out))}"}
 
 
@@ -799,10 +834,12 @@ def client_render(report, job_id, plan, options, full, out_dir, quality="full", 
         p["plan"], p["options"] = plan, {**(p.get("options") or {}), **options}
         p["draft"] = p.get("draft", 0) + (0 if full else 1)
         save(p)
-    tmap = roughcut.TimeMap(p["segments"], float(_fps(p)))
+    tmap, people = roughcut.TimeMap(p["segments"], float(_fps(p))), os.path.join(UPLOADS, os.path.splitext(p["cut"])[0] + ".people")
+    reel.recall_people(p, UPLOADS, people)
     name = f"client_{job_id}_{'final' if full else p['draft']}.mp4"
     elements = compositor.render(p, os.path.join(UPLOADS, p["cut"]), os.path.join(out_dir, name), tmap, quality if full else "draft", report,
                                  os.path.join(UPLOADS, p["source"]), sound)
+    reel.remember_people(p, UPLOADS, people)
     added = inserts.tracks(job_id, audio, get_video_info(os.path.join(out_dir, name))["duration"]) if audio else []
     if added:
         report("Mixing the sound", 0.98)

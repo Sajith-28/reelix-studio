@@ -168,6 +168,7 @@ class SavedEdits(BaseModel):
     splits: list | None = None
     sound: list | None = None
     lines: int | None = None
+    rows: dict | None = None
     pictures: list | None = None
     audio: list | None = None
 
@@ -362,10 +363,24 @@ def add_to_line(req: LineRequest):
             path = clients.media_path(picture_pack(req.job_id, str(f.get("client") or "")), str(f.get("file") or ""))
             if not path:
                 raise HTTPException(status_code=404, detail="That file is not there any more.")
-            files.append({"path": path, "name": os.path.splitext(name)[0], "copy": True})
+            files.append({"path": path, "name": os.path.splitext(name)[0], "copy": True, "from": f.get("from"), "to": f.get("to")})
     if not files:
         raise HTTPException(status_code=400, detail="Choose a video or a photo first.")
     return {"job": jobs.start(pipeline.add_to_line, req.job_id, files, req.at, req.captions, req.edits())}
+
+
+class LiftRequest(BaseModel):
+    job_id: str
+    client: str = ""
+    first: int
+    last: int
+    name: str = ""
+
+
+@app.post("/api/line/lift")
+def lift_clip(req: LiftRequest):
+    """A clip of the main line as a file for another video line. Returns {"job"}; its result is like that of an uploaded picture."""
+    return {"job": jobs.start(pipeline.lift, req.job_id, req.client, req.first, req.last, req.name[:40])}
 
 
 class ClipCaptionsRequest(BaseModel):

@@ -869,7 +869,8 @@ class Studio:
         """`frame` is the graded picture; `matte(frame_time)` gives the person's coverage or None."""
         W, H = self.W, self.H
         now = [(e, t - e["start"]) for e in elements if e["start"] <= t < e["end"]]
-        full = next((x for x in now if x[0]["type"] == "media" and x[0]["layout"] == "full"), None)
+        whole = sorted((x for x in now if x[0]["type"] == "media" and x[0]["layout"] == "full"), key=lambda x: int(x[0].get("line") or 0))
+        full = next((x for x in reversed(whole) if x[0].get("track") != "video"), None)
         if full:
             im = opaque(self.framed(full[0], W, H, full[1], full[0]["end"] - full[0]["start"]))
             if im is not None:
@@ -880,8 +881,16 @@ class Studio:
                 self.stamp(frame)
                 return self.flash(frame, t, elements)
         back = [(e, s) for e, s in now if is_back(e)]
+        # A clip on another video line takes the place of the main video; titles, pictures and logo stay on top of it
+        covered = False
+        for e, s in reversed(whole):
+            im = opaque(self.framed(e, W, H, s, e["end"] - e["start"]))
+            if im is not None:
+                self.mark(0, 0, W, H, e.get("id"))
+                frame, covered = im.copy(), True
+                break
         raw = frame
-        z, ox, oy = self.zoom_at(keys, t)
+        z, ox, oy = (1.0, 0.0, 0.0) if covered else self.zoom_at(keys, t)
         M = np.float32([[z, 0, ox * W], [0, z, oy * H]])
         if z != 1.0:
             frame = cv2.warpAffine(frame, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -892,7 +901,7 @@ class Studio:
         if back:
             for e, s in sorted(back, key=lambda x: x[0]["type"] != "media"):
                 self.element(frame, e, s) if e["type"] != "media" else self.banner(frame, e, s) if e["layout"] == "behind" else self.inset(frame, e, s)
-            person = matte(t)
+            person = None if covered else matte(t)
             if person is not None:
                 low = max([self.boxes[e["id"]][3] for e, _ in back if e.get("id") in self.boxes and not e.get("rot") and not e.get("parts")] + [1.0 for e, _ in back if e.get("rot") or e.get("parts")] or [0.3])
                 rows = min(H, int((low + 0.12) * H))  # nothing behind the speaker reaches lower than this
@@ -930,7 +939,7 @@ class Studio:
     def flash(self, frame, t, elements):
         """White flash when the full-screen clips hand back to the speaker, and into the contact card."""
         level = 0.0
-        full = [e for e in elements if e["type"] == "media" and e["layout"] == "full" and e.get("file")]
+        full = [e for e in elements if e["type"] == "media" and e["layout"] == "full" and e.get("file") and e.get("track") != "video"]
         for i, e in enumerate(full):
             if i + 1 < len(full) and full[i + 1]["start"] - e["end"] < 0.3:
                 continue

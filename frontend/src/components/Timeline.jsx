@@ -21,7 +21,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const kept = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 const keep = (key, v) => { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* private mode */ } };
 
-const KINDS = ['text', 'media', 'sound'];
+const KINDS = ['text', 'media', 'video', 'sound'];
+const FAMILY = { text: ['text'], media: ['media', 'video'], video: ['media', 'video'], sound: ['sound'] }; // lines a block can be dropped on
 const TONES = {
   text: ['bg-emerald-500/25 text-emerald-100 border-emerald-400/50 hover:bg-emerald-500/40', 'bg-emerald-400 text-slate-950 border-emerald-100'],
   picture: ['bg-ultra/25 text-[#e6daff] border-ultra/60 hover:bg-ultra/40', 'bg-ultra text-slate-950 border-[#efe6ff]'],
@@ -48,7 +49,7 @@ function Tool({ icon, name, hint, onClick, disabled, on, wide }) {
 export default function Timeline({
   project, items = [], titles = false, duration = 0, currentTime = 0, isPlaying = false, clockRef, videoUrl,
   selected = null, onSelect, clip = null, onClip, onSeek, onPause,
-  onAddToLine, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
+  onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
   insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, busy = false, // insert: { kind, e } of the chosen picture or sound
   onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
@@ -62,7 +63,7 @@ export default function Timeline({
   const inner = useRef(null);
   const [room, setRoom] = useState(900);
   const [phone, setPhone] = useState(false);
-  const head = phone ? 58 : 92;
+  const head = phone ? 76 : 116;
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => { setRoom(e.contentRect.width); setPhone(window.innerWidth < 640); });
     ro.observe(view.current);
@@ -146,7 +147,7 @@ export default function Timeline({
     const list = drag?.list ? items.map((i) => ({ ...i, ...drag.list.get(i.id) })) : items;
     const moved = drag?.list ? [...drag.list.keys()] : [];
     return KINDS.flatMap((kind) => {
-      const own = list.filter((i) => (i.kind || 'text') === kind);
+      const own = list.map((i) => (i.kind ? i : { ...i, kind: 'text' })).filter((i) => i.kind === kind);
       const at = pack(own, moved);
       return own.map((i) => ({ ...i, kind, line: at.get(i.id) }));
     });
@@ -154,13 +155,14 @@ export default function Timeline({
   /** The rows of one kind: as many as are needed, one more while something is dragged there. */
   const rowsOf = (kind) => {
     const used = blocks.reduce((n, b) => (b.kind === kind ? Math.max(n, b.line + 1) : n), 0);
-    const least = kind === 'text' ? Math.max(1, project.lines || 1) : kind === 'media' ? 1 : 0;
-    const held = drag?.moving && blocks.some((b) => b.kind === kind && drag.list.has(b.id));
-    return { used, n: Math.max(least, used) + (held && used >= least ? 1 : 0) };
+    const floor = kind === 'text' || kind === 'media' ? 1 : 0;
+    const least = Math.max(floor, kind === 'text' ? project.lines || 1 : project.rows?.[kind] || 0);
+    const held = drag?.moving ? blocks.some((b) => b.kind === kind && drag.list.has(b.id)) : Boolean(drag?.lift || drag?.reorder) && kind === 'video';
+    const n = Math.max(least, used);
+    return { used, floor, n: n + (held && used >= n ? 1 : 0) }; // while something is held there is a free line below its own to drop it on; none above, that would move the target away
   };
-  const [texts, medias, heards] = KINDS.map(rowsOf);
-  const rows = texts.n + medias.n + heards.n;
-  const used = texts.used;
+  const [texts, medias, videos, heards] = KINDS.map(rowsOf);
+  const rows = texts.n + medias.n + videos.n + heards.n;
 
   const time = (e) => (e.clientX - inner.current.getBoundingClientRect().left - head) / scale;
   const points = (without = []) => [0, film, now(), ...pieces.flatMap((p) => [p.start, p.end]), ...items.filter((i) => !without.includes(i.id)).flatMap((i) => [i.start, i.end])];
@@ -217,12 +219,14 @@ export default function Timeline({
     onSelect(id);
   };
 
+  /** The line under the pointer: "text-0", "video-1", "main" for the main video. */
+  const laneAt = (x, y) => document.elementsFromPoint(x, y).map((el) => el.closest?.('[data-lane]')?.dataset.lane).find(Boolean) || null;
+
   const grabBlock = (e, item) => {
     if (e.button) return;
     const start = time(e);
-    const row = inner.current.getBoundingClientRect();
-    const lineOf = (y) => Math.floor((y - row.top - RULER) / ROW);
-    const most = { text: texts.n, media: medias.n, sound: heards.n };
+    const order = () => [...inner.current.querySelectorAll('[data-lane]')].map((el) => el.dataset.lane);
+    const from = order().indexOf(laneAt(e.clientX, e.clientY));
     const inGroup = chosen.includes(item.id) && chosen.length > 1;
     const add = e.shiftKey || e.ctrlKey || e.metaKey;
     const group = inGroup ? items.filter((i) => chosen.includes(i.id)) : [item];
@@ -230,10 +234,21 @@ export default function Timeline({
     const magnets = points(group.map((i) => i.id));
     follow(e, (ev) => {
       const { by, snap } = moveBy(group, time(ev) - start, { points: magnets, reach: snapping && !ev.altKey ? REACH / scale : 0, duration: total });
-      const down = lineOf(ev.clientY) - lineOf(e.clientY);
-      return { moving: true, by, snap, list: new Map(group.map((i) => [i.id, { start: i.start + by, end: i.end + by, line: clamp(lines.get(i.id) + down, 0, most[i.kind || 'text']) }])), note: { x: ev.clientX, y: ev.clientY, text: `${clock(group[0].start + by)}  (${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s)` } };
+      const under = laneAt(ev.clientX, ev.clientY);
+      const kind = item.kind || 'text';
+      if (under === 'main' && !inGroup && FAMILY.video.includes(kind)) { // let go here, it becomes a clip of the main video
+        const t = time(ev);
+        const to = pieces.findIndex((x) => t < (x.start + x.end) / 2);
+        return { main: true, reorder: { from: -1, to: to < 0 ? pieces.length : to }, note: { x: ev.clientX, y: ev.clientY, text: 'Let go to put it on the main line' } };
+      }
+      const [onto, line] = under && under !== 'main' ? [under.split('-')[0], Number(under.split('-')[1])] : [];
+      const lanes = order();
+      const down = under && from >= 0 ? lanes.indexOf(under) - from : 0;
+      return { moving: true, by, snap, list: new Map(group.map((i) => [i.id, { start: i.start + by, end: i.end + by,
+        ...(inGroup ? { line: Math.max(0, lines.get(i.id) + down) } : onto && FAMILY[kind].includes(onto) ? { kind: onto, line } : { line: lines.get(i.id) }) }])), note: { x: ev.clientX, y: ev.clientY, text: `${clock(group[0].start + by)}  (${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s)` } };
     }, (got) => {
       if (!inGroup && item.id !== selected) choose(item.id, false);
+      if (got.main) { onToMain(item.id, got.reorder.to < pieces.length ? pieces[got.reorder.to].start : null); return; }
       const ids = onMove([...got.list].map(([id, v]) => ({ id, by: got.by, ...v })), 'move'); // captions are numbered by time, so they may have new numbers
       if (ids && inGroup) setMore(more.map((id) => ids.get(id) ?? id), ids.get(selected) ?? selected);
     }, () => { choose(item.id, add); if (!add && !inGroup && (now() < item.start || now() >= item.end)) onSeek(item.rest ?? item.start); });
@@ -254,13 +269,19 @@ export default function Timeline({
   const grabClip = (e, track, index, side) => {
     const p = pieces[index];
     if (!side || !canCut) {
-      const moves = track === 'video' && canCut && pieces.length > 1 && e.pointerType !== 'touch'; // on a touch screen that swipe scrolls
+      const time0 = time(e);
+      const moves = track === 'video' && canCut && !p.gone && pieces.length > 1 && e.pointerType !== 'touch'; // on a touch screen that swipe scrolls
       follow(e, (ev) => {
         if (!moves) return null;
         const t = time(ev);
+        const under = laneAt(ev.clientX, ev.clientY);
+        if (under && /^(media|video)-/.test(under)) { // away from the main line, onto a line of its own
+          const start = clamp(p.start + t - time0, 0, total);
+          return { lift: { kind: under.split('-')[0], line: Number(under.split('-')[1]), start, end: start + p.end - p.start, from: index }, note: { x: ev.clientX, y: ev.clientY, text: `Let go to put the clip here, ${clock(start)}` } };
+        }
         const to = pieces.findIndex((x) => t < (x.start + x.end) / 2);
         return { reorder: { from: index, to: to < 0 ? pieces.length : to }, note: { x: ev.clientX, y: ev.clientY, text: 'Let go to put the clip here' } };
-      }, (got) => onMoveClip(got.reorder.from, got.reorder.to), () => { onClip({ track, a: p.a }); const t = time(e); if (t >= p.start && t < p.end) { onPause(); onSeek(clamp(t, 0, total)); } });
+      }, (got) => (got.lift ? onLift(p, got.lift) : onMoveClip(got.reorder.from, got.reorder.to)), () => { onClip({ track, a: p.a }); const t = time(e); if (t >= p.start && t < p.end) { onPause(); onSeek(clamp(t, 0, total)); } });
       return;
     }
     const magnets = [now(), ...items.flatMap((i) => [i.start, i.end])];
@@ -306,7 +327,7 @@ export default function Timeline({
   const blockMenu = (e, b) => {
     choose(b.id, false);
     openMenu(e, [...(b.fields?.length ? [['Type the text', () => setTyping((v) => v + 1), 'Enter']] : []), ['Split at the playhead', onSplit, 'S'], ['Start at the playhead', () => onTrimHere('start'), 'Q'], ['End at the playhead', () => onTrimHere('end'), 'W'],
-      ['Duplicate', () => onDuplicate(b.id), 'Ctrl D'], ['Delete', () => { onDelete([b.id]); setMore([]); }, 'Del']]);
+      ...(FAMILY.video.includes(b.kind) && canCut ? [['Put it on the main line', () => onToMain(b.id, b.start)]] : []), ['Duplicate', () => onDuplicate(b.id), 'Ctrl D'], ['Delete', () => { onDelete([b.id]); setMore([]); }, 'Del']]);
   };
   const clipMenu = (e, track, index) => {
     const p = pieces[index];
@@ -316,6 +337,7 @@ export default function Timeline({
     const quiet = soundOf(sound, p).silent;
     openMenu(e, [...(!m?.silent && !m?.photo && (m?.id !== 'main' || !titles) ? [[titles ? 'Generate titles from its speech' : 'Generate captions', () => onClipCaptions(p)]] : []), ['Split at the playhead', onSplit, 'S'],
       ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
+      ...(pieces.length > 1 && !p.gone ? [['Put it on a line of its own', () => onLift(p, { kind: 'video', line: videos.used, start: p.start })]] : []),
       [quiet ? 'Turn its sound on' : 'Mute its sound', () => onVideo({ sound: setLevel(sound, p, quiet ? 1 : 0) })], ['Add a video or photo after it', () => onAddToLine(p.end)], [p.gone ? 'Bring back' : 'Delete clip', () => onToggleClip(p), 'Del']]);
   };
 
@@ -323,7 +345,7 @@ export default function Timeline({
   const [tall, setTall] = useState(() => Number(kept(HEIGHT_KEY)) || null);
   const natural = RULER + rows * ROW + VIDEO + SOUND + 14;
   const [dropAt, setDropAt] = useState(null); // files from the computer are held over the timeline
-  const height = tall ? clamp(tall, 110, Math.round(window.innerHeight * 0.6)) : Math.min(natural, phone ? 250 : Math.max(190, Math.round(window.innerHeight * 0.33)));
+  const height = tall ? clamp(tall, 110, Math.round(window.innerHeight * 0.6)) : Math.min(natural, phone ? 250 : Math.max(190, Math.round(window.innerHeight * 0.36)));
   const resize = (e) => {
     const [y, h] = [e.clientY, height];
     follow(e, (ev) => { const v = clamp(h + y - ev.clientY, 110, Math.round(window.innerHeight * 0.6)); setTall(v); keep(HEIGHT_KEY, String(Math.round(v))); return null; }, () => {});
@@ -355,12 +377,30 @@ export default function Timeline({
   const lane = (kind, n) => (
     <div data-line={kind === 'text' ? n : undefined} data-lane={`${kind}-${n}`} onPointerDown={(e) => { if (e.pointerType !== 'touch') { onSelect(null); onClip(null); setMore([]); scrub(e); } }} onClick={(e) => { if (e.target === e.currentTarget) onSeek(clamp(time(e), 0, total - 0.02)); }}
       className={`relative flex-1 border-b border-slate-800/80 ${drag?.moving && blocks.some((b) => b.kind === kind && b.line === n && drag.list.has(b.id)) ? 'bg-emerald-400/10' : n % 2 ? 'bg-slate-900/70' : 'bg-slate-900/40'}`}>
-      {kind === 'media' && !medias.used && <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 whitespace-nowrap pointer-events-none">Photos and videos that lie over the main video. Drop a file here</span>}
+      {drag?.lift?.kind === kind && drag.lift.line === n && <div className="absolute top-[3px] bottom-[3px] rounded-md border-2 border-dashed border-marigold bg-marigold/20 pointer-events-none" style={{ left: drag.lift.start * scale, width: (drag.lift.end - drag.lift.start) * scale }} />}
+      {!drag && kind !== 'text' && !blocks.some((b) => b.kind === kind && b.line === n) && (kind === 'sound' ? (
+        <label className="absolute left-2 top-1/2 -translate-y-1/2 h-6 px-2 rounded-md flex items-center text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer" onPointerDown={(e) => e.stopPropagation()}>+ Add music or a voice here
+          <input type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.opus" aria-label={`Add audio to line ${n + 2}`} className="sr-only" onChange={(e) => { if (e.target.files[0]) onAddAudio(e.target.files[0], n); e.target.value = ''; }} />
+        </label>
+      ) : (
+        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onAddMedia({ kind, line: n }); }} className="absolute left-2 top-1/2 -translate-y-1/2 h-6 px-2 rounded-md text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer">{kind === 'video' ? '+ Add a video here, or drag a clip from the main line' : '+ Add a photo or video over the main video'}</button>
+      ))}
       {blocks.filter((b) => b.kind === kind && b.line === n).map((b) => (
         <Block key={b.id} block={b} scale={scale} on={chosen.includes(b.id)} held={Boolean(drag?.list?.has(b.id))} onGrab={stable.grabBlock} onEdge={stable.grabEdge} onType={stable.type} onMenu={stable.blockMenu} />
       ))}
     </div>
   );
+  /** "+" on the last line of a kind adds one more; "×" takes an empty one away again. */
+  const more_ = (kind, row, name) => {
+    if (drag) return null;
+    const small = 'w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 leading-none cursor-pointer shrink-0';
+    return (
+      <span className="flex gap-0.5 shrink-0">
+        {row.n > Math.max(row.floor, row.used) && <button type="button" onClick={() => onLines(kind, row.n - 1)} title="Remove this empty line" aria-label={kind === 'text' ? 'Remove this empty line' : `Remove this empty ${name} line`} className={`${small} text-slate-300`}>×</button>}
+        <button type="button" onClick={() => onLines(kind, row.n + 1)} title={`Add another ${name} line`} aria-label={`Add another ${name} line`} className={`${small} text-slate-100`}>+</button>
+      </span>
+    );
+  };
   const label = 'sticky left-0 z-30 shrink-0 flex items-center gap-1 px-2 text-xs font-bold bg-slate-900 border-r border-slate-700';
   const seconds = (v) => `${v.toFixed(1)}s`;
 
@@ -452,9 +492,7 @@ export default function Timeline({
             <div key={n} className="flex" style={{ height: ROW }}>
               <div className={`${label} text-emerald-300`} style={{ width: head }}>
                 <span className="flex-1 truncate">{phone ? `T${n + 1}` : `Text ${n + 1}`}</span>
-                {n === texts.n - 1 && !drag && (n >= used && n > 0
-                  ? <button type="button" onClick={() => onLines(texts.n - 1)} title="Remove this empty line" aria-label="Remove this empty line" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 leading-none cursor-pointer">×</button>
-                  : <button type="button" onClick={() => onLines(texts.n + 1)} title="Add another text line" aria-label="Add another text line" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 leading-none cursor-pointer">+</button>)}
+                {n === texts.n - 1 && more_('text', texts, 'text')}
               </div>
               {lane('text', n)}
             </div>
@@ -463,42 +501,53 @@ export default function Timeline({
             <div key={`media ${n}`} className="flex" style={{ height: ROW }}>
               <div className={`${label} text-[#cdb8ff]`} style={{ width: head }}>
                 <span className="flex-1 truncate">{phone ? `O${n + 1}` : `Overlay ${n + 1}`}</span>
-                {n === medias.n - 1 && !drag && <button type="button" onClick={() => onAddMedia()} title="Lay a photo or a video over the main video" aria-label="Add an overlay here" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 leading-none cursor-pointer">+</button>}
+                {n === medias.n - 1 && more_('media', medias, 'overlay')}
               </div>
               {lane('media', n)}
             </div>
           ))}
 
-          <div className="flex" data-lane="video" style={{ height: VIDEO }}>
+          <div className="flex" data-lane="main" style={{ height: VIDEO }}>
             <div className={`${label} text-[#cdb8ff]`} style={{ width: head }}>
-              <span className="flex-1 truncate">Video</span>
-              {canCut && <button type="button" onClick={() => onAddToLine()} title="Put a video or a photo on the main line" aria-label="Add media to the main line" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 leading-none cursor-pointer max-sm:hidden">+</button>}
+              <span className="flex-1 truncate" title="The main video">{phone ? 'V1' : 'Video 1'}</span>
+              {videos.n === 0 && more_('video', videos, 'video')}
             </div>
             <div className="relative flex-1 bg-slate-950 border-b border-slate-800">
               <div className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
-              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={drag?.reorder?.from === i} fresh={newOnes.has(i)} />)}
+              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={(drag?.reorder ?? drag?.lift)?.from === i} fresh={newOnes.has(i)} />)}
               {drag?.reorder && <div className="absolute -inset-y-1 w-1.5 -ml-[3px] rounded-full bg-marigold z-30 pointer-events-none shadow-[0_0_12px_#ffc53d]" style={{ left: (pieces[drag.reorder.to]?.start ?? film) * scale }} />}
               {canCut && total - film <= 0.3 && <button type="button" onClick={() => onAddToLine(null)} title="Add a video or a photo at the end" aria-label="Add media at the end" className="absolute inset-y-1 w-10 rounded-md border-2 border-dashed border-slate-500 text-slate-200 hover:border-marigold hover:text-marigold flex items-center justify-center text-lg leading-none cursor-pointer" style={{ left: film * scale + 5 }}>+</button>}
               {total - film > 0.3 && <div className="absolute inset-y-1 rounded-md border border-dashed border-slate-600 bg-slate-800/60 px-2 flex items-center text-[11px] font-semibold text-slate-300 overflow-hidden whitespace-nowrap" style={{ left: film * scale + 2, width: (total - film) * scale - 2 }}>End card</div>}
             </div>
           </div>
 
+          {Array.from({ length: videos.n }, (_, n) => (
+            <div key={`video ${n}`} className="flex" style={{ height: ROW }}>
+              <div className={`${label} text-[#cdb8ff]`} style={{ width: head }}>
+                <span className="flex-1 truncate">{phone ? `V${n + 2}` : `Video ${n + 2}`}</span>
+                {n === videos.n - 1 && more_('video', videos, 'video')}
+              </div>
+              {lane('video', n)}
+            </div>
+          ))}
+
           <div className="flex" style={{ height: SOUND }}>
             <div className={`${label} text-cyan-300`} style={{ width: head }}>
-              <span className="flex-1 truncate">{phone ? '' : 'Audio'}</span>
+              <span className="flex-1 truncate" title="The sound of the main video">{phone ? '' : 'Audio 1'}</span>
               <button type="button" aria-pressed={silent} aria-label={silent ? 'Turn the sound of the video on' : 'Mute the whole video'} title={silent ? 'Turn the sound of the video on' : 'Mute the whole video, also in the export'} disabled={!canCut}
                 onClick={() => onVideo({ sound: silent ? [] : paint([], 0, project.total_frames || pieces.at(-1).b, 0) })}
                 className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer ${silent ? 'bg-hotpink text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}`}><Icon d={PATHS[silent ? 'mute' : 'sound']} size={14} /></button>
+              {heards.n === 0 && more_('sound', heards, 'audio')}
             </div>
             <div className="relative flex-1 bg-slate-950">
               <div className="absolute inset-y-1 left-0 rounded-md bg-cyan-400/10 overflow-hidden" style={{ width: film * scale }}><Wave peaks={project.peaks} levels={levels} duration={film} width={film * scale} height={SOUND - 8} /></div>
-              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="sound" heard={heard[i]} scale={scale} fps={fps} on={clip?.track === 'sound' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={drag?.reorder?.from === i} fresh={newOnes.has(i)} />)}
+              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="sound" heard={heard[i]} scale={scale} fps={fps} on={clip?.track === 'sound' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={(drag?.reorder ?? drag?.lift)?.from === i} fresh={newOnes.has(i)} />)}
             </div>
           </div>
 
           {Array.from({ length: heards.n }, (_, n) => (
             <div key={`sound ${n}`} className="flex border-t border-slate-800" style={{ height: ROW }}>
-              <div className={`${label} text-[#ff9dbd]`} style={{ width: head }}><span className="truncate">{phone ? `S${n + 1}` : `Sound ${n + 1}`}</span></div>
+              <div className={`${label} text-[#ff9dbd]`} style={{ width: head }}><span className="flex-1 truncate">{phone ? `A${n + 2}` : `Audio ${n + 2}`}</span>{n === heards.n - 1 && more_('sound', heards, 'audio')}</div>
               {lane('sound', n)}
             </div>
           ))}
@@ -523,7 +572,7 @@ export default function Timeline({
   );
 }
 
-const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order.'], ['Pull an edge', 'to make anything shorter or longer.'],
+const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order, or down onto another video line.'], ['+', 'next to a line adds one more line of that kind.'], ['Pull an edge', 'to make anything shorter or longer.'],
   ['Right-click', 'any block to see all it can do.'], ['Shift + click', 'to choose several blocks.']];
 const KEYS = [['S', 'Split'], ['Q / W', 'Start / end at the playhead'], ['Del', 'Delete'], ['Ctrl + Z', 'Undo'], ['Ctrl + C / V', 'Copy and paste'], ['Ctrl + D', 'Duplicate'], ['↑ / ↓', 'Previous / next cut'], [', / .', 'One frame back / on'], ['Ctrl + scroll', 'Zoom']];
 function Help() {

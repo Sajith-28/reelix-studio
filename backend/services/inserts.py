@@ -147,7 +147,8 @@ def usable(items, pack, duration):
         a, b = _num(e.get("start"), 0.0, 0.0, duration), _num(e.get("end"), 0.0, 0.0, duration)
         if b - a >= 0.05:
             out.append({**e, "path": path, "start": a, "end": b})
-    return sorted(out, key=lambda e: (e.get("layout") != "full", int(_num(e.get("line"), 0, 0, 50)), e["start"]))
+    # The other video lines lie right on the main one, overlays on top of them; a lower line in the list lies above
+    return sorted(out, key=lambda e: (e.get("track") != "video", e.get("layout") != "full", int(_num(e.get("line"), 0, 0, 50)), e["start"]))
 
 
 def is_behind(e):

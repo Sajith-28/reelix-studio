@@ -240,7 +240,7 @@ export default function App() {
   // Times belong to one cut. A step remembers which one, and what it was made of (`done`), so going back also brings back an earlier cut.
   const pending = useMemo(() => (project?.segments ? pendingOf(project) : NOT_PENDING), [project]);
   const stepsOf = project?.job_id ?? null;
-  const onTimeline = { clips: project?.clips || [], order: project?.order || null, splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, pictures: project?.pictures || [], audio: project?.audio || [] };
+  const onTimeline = { clips: project?.clips || [], order: project?.order || null, splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, rows: project?.rows || {}, pictures: project?.pictures || [], audio: project?.audio || [] };
   const cutNow = project?.server_video_url || project?.video_url;
   const editState = !project ? '' : JSON.stringify({ ...(isClient ? { plan: project.plan, options: project.options } : { captions: project.captions, style: styleConfig }), ...onTimeline });
   const adopt = useRef(false); // the project was just brought to the step it stands on: that step takes its present form
@@ -487,7 +487,7 @@ export default function App() {
 
   // Everything the editor does is kept with the project on this computer, so it can be opened again later
   const kept = useRef({ job: null, state: '' });
-  const editsOf = (p, style, name) => JSON.stringify({ video: p.server_video_url || p.video_url, captions: p.captions, style, name, clips: p.clips || [], splits: p.splits || [], sound: p.sound || [], lines: p.lines || 1, pictures: p.pictures || [], audio: p.audio || [], ...(p.client ? { plan: p.plan, options: p.options } : {}) });
+  const editsOf = (p, style, name) => JSON.stringify({ video: p.server_video_url || p.video_url, captions: p.captions, style, name, clips: p.clips || [], splits: p.splits || [], sound: p.sound || [], lines: p.lines || 1, rows: p.rows || {}, pictures: p.pictures || [], audio: p.audio || [], ...(p.client ? { plan: p.plan, options: p.options } : {}) });
   const edits = project?.job_id ? editsOf(project, styleConfig, projectName) : '';
   const latestEdits = useRef({ job: null, state: '' });
   latestEdits.current = { job: project?.job_id || null, state: edits };
@@ -612,7 +612,7 @@ export default function App() {
         ...(project.segments ? { clips: project.clips || [], order: project.order || null } : {}), ...(isClient ? { plan: project.plan, options: project.options } : {}),
         pictures: project.pictures || [], audio: project.audio || [], ...more,
       }, (j) => setCutJob({ ...j, title, light }));
-      openProject({ ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, ...(isClient ? { clientName: project.clientName } : {}) });
+      openProject({ ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, rows: project.rows || {}, ...(isClient ? { clientName: project.clientName } : {}) });
       setClip(null);
       const at = shown ? shown(data) : here === null ? nowAt() : timeOf(data.segments, here, fps);
       setCurrentTime(Math.max(0, Math.min(at, data.duration - 0.05)));
@@ -646,9 +646,9 @@ export default function App() {
   };
 
   /** Videos and photos for the main line. `list`: [{ uploaded, size, name }] or [{ file, client, name }]; `at`: seconds, null for the end. */
-  const handleAddToLine = async (list, at) => {
+  const handleAddToLine = async (list, at, rest = {}) => {
     const known = (project.recordings || []).length;
-    const data = await applyCuts({ path: '/api/line/add', more: { files: list, at }, title: list.length > 1 ? 'Adding your clips to the video' : 'Adding your clip to the video', shown: (d) => timeOf(d.segments, d.recordings[known]?.first ?? 0, d.fps || 30) + 0.05 });
+    const data = await applyCuts({ path: '/api/line/add', more: { files: list, at, ...rest }, title: list.length > 1 ? 'Adding your clips to the video' : 'Adding your clip to the video', shown: (d) => timeOf(d.segments, d.recordings[known]?.first ?? 0, d.fps || 30) + 0.05 });
     if (!data) return;
     setSelectedCaptionId(null);
     setSelectedElement(null);
@@ -800,10 +800,13 @@ export default function App() {
     if (!project || !Array.isArray(project.captions)) return NO_CAPTIONS;
     const texts = isClient ? clientTrack(project.plan, layers?.elements, duration)
       : project.captions.map((c) => ({ id: c.id, start: c.start, end: c.end, line: c.line || 0, rest: c.start + Math.min(0.35, (c.end - c.start) / 2), text: c.translated_text || '', fields: [{ key: 'text', value: c.translated_text || '' }] }));
-    const clips = (project.pictures || []).map((e) => ({ id: e.id, kind: 'media', tone: 'picture', start: e.start, end: e.end, line: e.line || 0, text: e.name || 'Picture', rest: e.start + Math.min(0.3, (e.end - e.start) / 2), peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds }));
+    const clips = (project.pictures || []).map((e) => ({ id: e.id, kind: e.track === 'video' ? 'video' : 'media', tone: 'picture', start: e.start, end: e.end, line: e.line || 0, text: e.name || 'Picture', rest: e.start + Math.min(0.3, (e.end - e.start) / 2), peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds }));
     const sounds = (project.audio || []).map((e) => ({ id: e.id, kind: 'sound', tone: 'sound', start: e.start, end: e.end, line: e.line || 0, text: e.name || 'Audio', peaks: e.peaks, from: e.from || 0, seconds: e.seconds, lo: e.start - (e.from || 0), hi: e.start + e.seconds - (e.from || 0) }));
     return [...texts, ...clips, ...sounds];
   }, [project, isClient, layers, duration]);
+
+  /** A picture that goes to another kind of line: on a video line it fills the frame, as an overlay it lies over it. */
+  const ontoLine = (e, kind) => (!kind || kind === 'sound' || (kind === 'video') === (e.track === 'video') ? {} : kind === 'video' ? { track: 'video', ...placeValues('full') } : { track: null, ...placeValues('front'), cx: 0.5, cy: 0.5, ...startSize(e.ar) });
 
   /** What moving or trimming does to a picture or a sound. Pulling at the start of a clip also starts it later in its file. */
   const placed = (e, c, how, [from, to] = ['start', 'end']) => {
@@ -811,7 +814,7 @@ export default function App() {
     const later = how === 'start' && e.seconds && (e.sound || e.seconds) ? c.by : 0;
     const inner = !later ? {} : from === 'start' && e.from !== undefined ? { from: roundThree(Math.max(0, (e.from || 0) + later)) }
       : { c0: roundThree(Math.max(0, Math.min(e.seconds - 0.2, (e.c0 || 0) + later))), c1: e.c1 ?? e.seconds };
-    return { ...e, line: c.line, ...(how !== 'end' ? { [from]: start } : {}), ...(how !== 'start' ? { [to]: end } : {}), ...inner };
+    return { ...e, ...ontoLine(e, c.kind), line: c.line, ...(how !== 'end' ? { [from]: start } : {}), ...(how !== 'start' ? { [to]: end } : {}), ...inner };
   };
 
   const handleMoveBlocks = (changes, how) => {
@@ -822,7 +825,7 @@ export default function App() {
       setProject((p) => ({ ...p, ...inserts, plan: p.plan.map((e) => {
         const c = by.get(e.id);
         if (!c) return e;
-        if (e.type === 'media') return still ? { ...e, line: c.line } : placed(e, c, how, ['t0', 't1']);
+        if (e.type === 'media') return still ? { ...e, ...ontoLine(e, c.kind), line: c.line } : placed(e, c, how, ['t0', 't1']);
         const [t0, t1] = [roundThree(c.start), roundThree(c.end)];
         return { ...e, line: c.line, ...(how === 'start' ? { t0 } : how === 'end' ? { t1 } : still ? {} : { t0, t1, moved: roundThree((e.moved || 0) + c.by) }) };
       }) }));
@@ -857,12 +860,11 @@ export default function App() {
   const spokenAt = (t) => (project.transcript || []).filter((w) => !w.cut && w.at > t - 1.5 && w.at < t + 3.5).map((w) => w.text).join(' ');
 
   /** Puts a stored picture or clip on the timeline. `place`: band, behind, front or full. */
-  const putPicture = (got, time, place, name) => {
+  const putPicture = (got, time, place, name, { kind = 'media', line = 0, film = duration || project.duration, long = null } = {}) => {
     const id = `m${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
-    const film = duration || project.duration;
     const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
-    const end = roundThree(Math.min(film, start + (got.video ? Math.min(got.seconds || 4, got.sound ? 600 : 5) : 3)));
-    const base = { id, file: got.file, name, cx: 0.5, cy: 0.5, rot: 0, pz: 1, px: 0, py: 0, ...startSize(got.ratio), ...placeValues(place),
+    const end = roundThree(Math.min(film, start + (long ?? (got.video ? Math.min(got.seconds || 4, got.sound ? 36000 : 5) : 3))));
+    const base = { id, file: got.file, name, line, ...(kind === 'video' ? { track: 'video' } : {}), cx: 0.5, cy: 0.5, rot: 0, pz: 1, px: 0, py: 0, ...startSize(got.ratio), ...placeValues(place),
       ...(got.video ? { seconds: got.seconds } : {}), ...(got.sound ? { sound: got.sound, peaks: got.peaks, vol: 1, main: 1 } : {}) };
     setIsPlaying(false);
     setCurrentTime(start + Math.min(0.7, (end - start) / 2));
@@ -884,13 +886,13 @@ export default function App() {
     const { time, replace, line } = adding;
     setAdding(null);
     if (line) { handleAddToLine(Array.isArray(got) ? got : [{ file: got.file, client: project.client || '', name: got.topic || got.file.replace(/\.[^.]+$/, '') }], place === 'start' ? 0 : place === 'end' ? null : time); return; }
-    if (!replace) { putPicture(got, time, place, got.topic || got.file.replace(/\.[^.]+$/, '')); return; }
+    if (!replace) { putPicture(got, time, place, got.topic || got.file.replace(/\.[^.]+$/, ''), adding.target); return; }
     const old = project[listOf(kindOf(replace))].find((e) => e.id === replace);
     if (!old) return;
     changeInsert(replace, { file: got.file, name: got.topic || got.file.replace(/\.[^.]+$/, ''), ...(isClient ? { query: got.topic || old.query, source: 'own', unsure: false } : {}), ar: isClient && !old.ar ? old.ar : startSize(got.ratio).ar,
       pz: 1, px: 0, py: 0, c0: null, c1: null, seconds: got.seconds, sound: got.sound || null, peaks: got.peaks || null, vol: 1, main: 1 });
   };
-  const putAudio = async (file, time) => {
+  const putAudio = async (file, time, line = 0) => {
     const at = project.job_id;
     setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
     try {
@@ -898,7 +900,7 @@ export default function App() {
       const id = `a${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
       const film = duration || project.duration;
       const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
-      setProject((p) => (p?.job_id !== at ? p : { ...p, audio: [...(p.audio || []), { id, sound: got.file, name: nameOf(file), seconds: got.seconds, peaks: got.peaks, from: 0, start, end: roundThree(Math.min(film, start + got.seconds)), vol: 0.5, main: 1 }] }));
+      setProject((p) => (p?.job_id !== at ? p : { ...p, audio: [...(p.audio || []), { id, sound: got.file, name: nameOf(file), line, seconds: got.seconds, peaks: got.peaks, from: 0, start, end: roundThree(Math.min(film, start + got.seconds)), vol: 0.5, main: 1 }] }));
       setClip(null);
       setSelectedCaptionId(null);
       setSelectedElement(null);
@@ -910,10 +912,54 @@ export default function App() {
       setBusyWith(null);
     }
   };
-  const handleAddAudio = (file) => putAudio(file, nowAt());
+  const handleAddAudio = (file, line = 0) => putAudio(file, nowAt(), line);
+
+  /** A clip of the main video goes to a line of its own: it lies over the main video there, and what came after it moves up. */
+  const handleLift = async (piece, { kind, line, start }) => {
+    const clips = toggleClip(project, piece);
+    if (!clips) { setSaid({ text: 'At least one clip has to stay on the main line' }); return; }
+    if (busyWith) return;
+    setIsPlaying(false);
+    setBusyWith({ text: 'Taking the clip out', progress: 0 });
+    try {
+      const m = (project.recordings || []).find((x) => piece.a >= x.first && piece.a < x.first + x.frames);
+      const name = m && m.id !== 'main' && m.name ? m.name : 'Clip';
+      const got = await runJob('/api/line/lift', { job_id: project.job_id, client: project.client || '', first: piece.from, last: piece.to, name }, () => {});
+      setBusyWith(null);
+      // What was said and shown in the clip goes with it
+      const inside = (c) => (c.start + c.end) / 2 >= piece.start && (c.start + c.end) / 2 < piece.end;
+      const texts = isClient ? timelineItems.filter((i) => i.kind === 'text' && inside(i)) : project.captions.filter(inside);
+      const data = await applyCuts({ more: { clips }, title: 'Moving the clip to its own line', light: quick });
+      if (!data) return;
+      const by = start - piece.start;
+      putPicture(got, start, kind === 'video' ? 'full' : 'front', name, { kind, line, film: data.duration + (isClient ? clientDuration - project.duration : 0), long: (piece.to - piece.from) / (project.fps || 30) });
+      setProject((p) => {
+        if (isClient) { const at = new Map(texts.map((i) => [i.id, i])); return { ...p, plan: p.plan.map((e) => (at.has(e.id) && e.type !== 'media' ? { ...e, t0: roundThree(at.get(e.id).start + by), t1: roundThree(at.get(e.id).end + by) } : e)) }; }
+        const first = Math.max(0, ...p.captions.map((c) => c.id)) + 1;
+        const own = texts.map((c, i) => ({ ...shifted(c, by), id: first + i, words: (c.words || []).map(({ wid: _, ...w }) => ({ ...w, start: roundThree(w.start + by), end: roundThree(w.end + by) })) })).filter((c) => c.start < p.duration - 0.1);
+        return { ...p, captions: renumber(settle([...p.captions, ...own], own.map((c) => c.id))).captions };
+      });
+    } catch (err) {
+      setCutError(err.message);
+    } finally {
+      setBusyWith(null);
+    }
+  };
+
+  /** An overlay, or a clip of another video line, becomes part of the main video: at `time`, or at the end. */
+  const handleToMain = async (id, time) => {
+    const kind = kindOf(id);
+    const e = project[listOf(kind)]?.find((x) => x.id === id);
+    const item = timelineItems.find((x) => x.id === id);
+    if (!e?.file || !item) return;
+    const from = e.c0 || 0;
+    const rest = { [listOf(kind)]: project[listOf(kind)].filter((x) => x.id !== id) };
+    await handleAddToLine([{ file: e.file, client: project.client || '', name: `${e.name || e.query || 'clip'}${e.file.match(/\.[^.]+$/)?.[0] || ''}`, from, to: from + item.end - item.start }], time, rest);
+  };
   // Files dropped on the timeline land where they were let go
   const handleFiles = async (files, time, lane) => {
-    if (lane === 'video') { // on the main line
+    const [kind, line] = [lane?.split('-')[0], Number(lane?.split('-')[1]) || 0];
+    if (lane === 'main') {
       const film = files.filter((f) => !isSoundFile(f));
       const sent = [];
       try {
@@ -923,9 +969,9 @@ export default function App() {
       files = files.filter(isSoundFile);
     }
     for (const file of files.slice(0, 6)) {
-      if (isSoundFile(file)) { await putAudio(file, time); continue; }
+      if (isSoundFile(file)) { await putAudio(file, time, kind === 'sound' ? line : 0); continue; }
       setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
-      try { putPicture(await sendPicture(project, file, (j) => setBusyWith({ text: `Uploading ${file.name}`, progress: j.progress })), time, 'front', nameOf(file)); } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
+      try { putPicture(await sendPicture(project, file, (j) => setBusyWith({ text: `Uploading ${file.name}`, progress: j.progress })), time, kind === 'video' ? 'full' : 'front', nameOf(file), { kind: kind === 'video' ? 'video' : 'media', line: kind === 'video' || kind === 'media' ? line : 0 }); } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
     }
   };
 
@@ -1625,7 +1671,9 @@ export default function App() {
         onSelect={(id) => { setClip(null); if (id !== null && ['sound', 'media'].includes(kindOf(id))) { pickInsert(id); return; } setInsertId(null); if (isClient) setSelectedElement(id); else setSelectedCaptionId(id); }}
         insert={insert}
         busy={Boolean(busyWith)}
-        onAddMedia={() => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null }); }}
+        onAddMedia={(target) => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null, target }); }}
+        onLift={handleLift}
+        onToMain={handleToMain}
         onAddToLine={(at) => { setIsPlaying(false); setAdding({ time: at ?? nowAt(), replace: null, line: true, end: at === null }); }}
         onMoveClip={handleMoveClip}
         onClipCaptions={handleClipCaptions}
@@ -1642,7 +1690,7 @@ export default function App() {
         onMove={handleMoveBlocks}
         onText={handleBlockText}
         onAddText={handleAddText}
-        onLines={(lines) => setVideo({ lines: Math.max(1, lines) })}
+        onLines={(kind, n) => setVideo(kind === 'text' ? { lines: Math.max(1, n) } : { rows: { ...project.rows, [kind]: Math.max(0, n) } })}
         onSplit={handleSplitCaption}
         onTrimHere={handleTrimHere}
         onDuplicate={handleDuplicateBlock}
@@ -1655,7 +1703,7 @@ export default function App() {
       </div>
 
       {adding && (
-        <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} line={Boolean(adding.line)} place={adding.line ? (adding.end ? 'end' : 'here') : insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />
+        <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} line={Boolean(adding.line)} target={adding.target ? `${adding.target.kind === 'video' ? 'Video' : 'Overlay'} ${adding.target.line + (adding.target.kind === 'video' ? 2 : 1)}` : ''} place={adding.line ? (adding.end ? 'end' : 'here') : adding.target?.kind === 'video' ? 'full' : insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />
       )}
 
       {clientJob && !cutJob && (clientJob.stage === 'Repairing the preview' || plate?.key.split('|')[1] !== plateKey.split('|')[1]) && (
@@ -1806,7 +1854,7 @@ function clientTrack(plan = [], elements = [], duration = 0) {
     if (end <= start) return [];
     const fields = ['media', 'follow'].includes(e.type) ? [] : linesOf(e).map((key) => ({ key, value: textOf(e, key) }));
     const names = { media: 'Picture', follow: 'Follow button', bye: 'Goodbye' };
-    return [{ id: e.id, start, end, line: e.line || 0, fields, kind: e.type === 'media' ? 'media' : 'text', peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds, tone: e.type === 'media' ? 'picture' : e.type === 'follow' || e.type === 'bye' ? 'extra' : 'text',
+    return [{ id: e.id, start, end, line: e.line || 0, fields, kind: e.type !== 'media' ? 'text' : e.track === 'video' ? 'video' : 'media', peaks: e.sound ? e.peaks : null, from: e.c0 || 0, seconds: e.seconds, tone: e.type === 'media' ? 'picture' : e.type === 'follow' || e.type === 'bye' ? 'extra' : 'text',
       text: e.query || fields.map((f) => f.value).filter(Boolean).join(' ') || names[e.type] || 'Title', rest: Math.min(start + 0.6, (start + end) / 2) }]; // `rest`: past its entrance, so it can be taken hold of
   });
 }

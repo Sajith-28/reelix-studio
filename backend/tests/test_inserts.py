@@ -161,3 +161,28 @@ def test_the_library_of_a_project_is_its_own(desk):
     inserts.store(pack, "a.png", png((10, 10), (1, 2, 3)), "shop")
     assert [v["tags"] for v in clients.library(pack).values()] == [["shop"]] and clients.library(inserts.pack_of("b" * 12)) == {}
     assert os.path.basename(pack["path"]) == f"media_{A}"
+
+
+def test_video_lines_lie_under_the_overlays_and_a_later_line_on_top(desk):
+    folder, video, _, pack = desk
+    names = {k: inserts.store(pack, k + ".png", png((180, 320), c))["file"] for k, c in (("red", (255, 0, 0)), ("green", (0, 255, 0)), ("blue", (0, 0, 255)))}
+    items = inserts.usable([{"file": names["blue"], "start": 0, "end": 4, "layout": "card", "cx": 0.5, "cy": 0.5, "cw": 0.4, "ar": 1}, {"file": names["green"], "start": 0, "end": 4, "layout": "full", "track": "video", "line": 1},
+                            {"file": names["red"], "start": 0, "end": 4, "layout": "full", "track": "video", "line": 0}], pack, 4.0)
+    f = frame(inserts.draw(video, items, str(folder / "out.mp4")), 2)
+    assert f[20, 90, 1] > 200 and f[20, 90, 0] < 60 and f[160, 90, 2] > 200
+
+
+def test_titles_stay_on_top_of_a_clip_on_a_video_line(tmp_path):
+    from services import compositor
+    d = tmp_path / "demo"
+    (d / "library").mkdir(parents=True)
+    Image.new("RGB", (270, 480), (0, 0, 200)).save(d / "library" / "blue.png")
+    pack = {"id": "demo", "name": "Demo", "path": str(d), "handles": {"follow": "F", "followed": "F"}, "options": {}}
+    st = compositor.Studio(pack, {"logo": False, "endcard": False}, 270, 480, 30.0, 5.0)
+    clip = {"id": "v", "type": "media", "layout": "full", "file": "blue.png", "start": 0.0, "end": 4.0}
+    title = {"id": "t", "type": "pair", "top": "Hi", "bottom": "Friends", "start": 0.0, "end": 3.0}
+    base = np.full((480, 270, 3), 90, np.uint8)
+    keys = st.zoom_plan([], [], None)
+    alone = st.draw(base, 1.5, [clip, title], keys, lambda t: None).astype(int)
+    lined = st.draw(base, 1.5, [{**clip, "track": "video"}, title], keys, lambda t: None).astype(int)
+    assert (alone[..., 1] > 180).sum() == 0 and (lined[..., 1] > 180).sum() > 200 and lined[60, 135, 0] > 150  # a usual full-screen picture covers the titles, this one does not

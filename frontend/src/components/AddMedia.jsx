@@ -7,7 +7,7 @@ import { clock } from '../lib/timeline';
 const TABS = [['device', 'From this device'], ['search', 'Free photos and videos'], ['ai', 'Create with AI'], ['before', 'Used before']];
 const field = 'w-full h-11 px-4 rounded-xl bg-slate-950 border border-slate-600 text-sm text-slate-50 focus:outline-none focus:border-emerald-400';
 
-export default function AddMedia({ project, time, spoken = '', replacing = false, line = false, place: firstPlace, onAdd, onClose }) {
+export default function AddMedia({ project, time, spoken = '', replacing = false, line = false, target = '', place: firstPlace, onAdd, onClose }) {
   const [tab, setTab] = useState('device');
   const [place, setPlace] = useState(firstPlace);
   const [busy, setBusy] = useState(null); // what is being done
@@ -92,7 +92,7 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
       <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={replacing ? 'Change this picture' : line ? 'Add media to the main video' : 'Add an overlay'} className="panel-3d w-full max-w-3xl max-h-[88dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden outline-none">
         <div className="px-5 pt-4 pb-3 flex items-start gap-3">
           <div className="flex-1 min-w-0">
-            <h2 className="font-display text-xl font-black text-slate-50">{replacing ? 'Change this picture' : line ? 'Add media to the main video' : 'Add an overlay'}</h2>
+            <h2 className="font-display text-xl font-black text-slate-50">{replacing ? 'Change this picture' : line ? 'Add media to the main video' : target ? `Add to ${target}` : 'Add an overlay'}</h2>
             <p className="text-sm text-slate-300">{replacing ? 'It keeps its place and its time.' : line ? 'Your video gets longer. You can drag the clip to another place afterwards.' : `It lies over the main video from ${clock(time)} on. You can move it afterwards.`}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer">✕</button>

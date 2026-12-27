@@ -12,6 +12,7 @@ frontend/src/lib/timeline.js works with the same frames and the same order: chan
 import glob
 import hashlib
 import os
+import pickle
 import subprocess
 import time
 import wave
@@ -303,6 +304,46 @@ def render(p, uploads, out_path, report=lambda f: None):
                 pass
     report(1.0)
     return cutter.peaks(pcm)
+
+
+# ───────────────────────────── the people in it ─────────────────────────────
+
+def _numbers(segments):
+    """The frame of the reel behind every frame of the cut."""
+    return np.concatenate([np.arange(a, b) for a, b in segments]) if segments else np.zeros(0, int)
+
+
+def _read_people(path):
+    try:
+        with open(path, "rb") as f:
+            return pickle.load(f)  # written by this app only
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):
+        return {}
+
+
+def _write_people(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "wb") as f:
+        pickle.dump(data, f)
+    os.replace(path + ".tmp", path)
+
+
+def recall_people(p, uploads, cache):
+    """Fills the cut-outs of a new cut with everything that was cut out before: clips that only moved need no work again."""
+    known, have = _read_people(os.path.join(uploads, f"pieces_{p['job_id']}", "people")), _read_people(cache)
+    if known:
+        found = {n: known[f] for n, f in enumerate(_numbers(p["segments"]).tolist()) if f in known and n not in have}
+        if found:
+            _write_people(cache, {**have, **found})
+
+
+def remember_people(p, uploads, cache):
+    """Keeps the cut-outs by their place in the recordings, where later cuts find them."""
+    path, frames = os.path.join(uploads, f"pieces_{p['job_id']}", "people"), _numbers(p["segments"])
+    known, have = _read_people(path), _read_people(cache)
+    new = {int(frames[n]): m for n, m in have.items() if n < len(frames) and int(frames[n]) not in known}
+    if new:
+        _write_people(path, {**known, **new})
 
 
 # ───────────────────────────── adding ─────────────────────────────
