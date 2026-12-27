@@ -4,6 +4,7 @@
  */
 
 import { useState } from 'react';
+import { cleanWord as toCleanWord } from '../lib/captionText';
 
 export default function CaptionsPanel({
   captions = [],
@@ -21,6 +22,7 @@ export default function CaptionsPanel({
   onSplitCaption,
   onTrimStart,
   onTrimEnd,
+  onToggleBehind,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -33,7 +35,7 @@ export default function CaptionsPanel({
   );
 
   return (
-    <aside className="w-80 sm:w-96 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* Panel Header */}
       <div className="p-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-950/40">
         <div className="flex items-center gap-2">
@@ -167,6 +169,19 @@ export default function CaptionsPanel({
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
+                      onToggleBehind(cap.id);
+                    }}
+                    aria-pressed={Boolean(cap.behind)}
+                    title="Place this line behind the person (roto text)"
+                    className={`px-1.5 py-0.5 rounded font-sans font-semibold cursor-pointer border ${
+                      cap.behind ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' : 'text-slate-400 border-transparent hover:text-slate-200'
+                    }`}
+                  >
+                    Behind
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
                       onDeleteCaptionLine(cap.id);
                     }}
                     title="Delete caption line"
@@ -220,7 +235,7 @@ export default function CaptionsPanel({
               <div className="mt-2.5 flex flex-wrap gap-1.5 items-center">
                 <span className="text-[10px] uppercase font-bold text-slate-500 mr-1">Words:</span>
                 {(cap?.translated_text || '').split(/\s+/).filter(Boolean).map((word, wIdx) => {
-                  const cleanWord = word.replace(/[^\w]/g, '');
+                  const cleanWord = toCleanWord(word);
                   if (!cleanWord) return null;
                   const isKeyword = Array.isArray(cap?.keywords) && cap.keywords.includes(cleanWord);
                   const isWordSelected = selectedWord?.captionId === cap.id && selectedWord?.wordIndex === wIdx;
@@ -287,7 +302,7 @@ export default function CaptionsPanel({
           );
         })}
       </div>
-    </aside>
+    </div>
   );
 }
 

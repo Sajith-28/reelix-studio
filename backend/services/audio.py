@@ -90,19 +90,32 @@ def get_video_info(video_path: str) -> dict:
     format_info = data.get("format", {})
     duration = float(format_info.get("duration", 0.0))
 
-    width = 1920
-    height = 1080
-    fps = 30.0
-    for stream in data.get("streams", []):
-        if stream.get("codec_type") == "video":
-            width = int(stream.get("width", 1920))
-            height = int(stream.get("height", 1080))
-            num, _, den = (stream.get("r_frame_rate") or "30/1").partition("/")
-            try:
-                if float(den or 1) > 0:
-                    fps = float(num) / float(den or 1)
-            except ValueError:
-                fps = 30.0
-            break
+    def rate(value):
+        num, _, den = (value or "0/1").partition("/")
+        try:
+            return float(num) / float(den or 1)
+        except (ValueError, ZeroDivisionError):
+            return 0.0
 
-    return {"duration": duration, "width": width, "height": height, "fps": fps or 30.0}
+    video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")), None)
+    has_audio = any(s.get("codec_type") == "audio" for s in data.get("streams", []))
+    if not video:
+        return {"duration": duration, "width": 1920, "height": 1080, "fps": 30.0, "has_video": False, "has_audio": has_audio}
+
+    width, height = int(video.get("width") or 1920), int(video.get("height") or 1080)
+    # Phones store portrait clips sideways plus a rotation flag; FFmpeg rotates on decode,
+    # so report the size every later step will actually see.
+    turn = next((d.get("rotation") for d in video.get("side_data_list") or [] if d.get("rotation") is not None),
+                (video.get("tags") or {}).get("rotate", 0))
+    if round(abs(float(turn or 0))) % 180 == 90:
+        width, height = height, width
+    # Variable-rate footage advertises nonsense in r_frame_rate (e.g. 90000/1): use the average then.
+    fps, avg = rate(video.get("r_frame_rate")), rate(video.get("avg_frame_rate"))
+    if avg and (not fps or abs(fps - avg) / avg > 0.05):
+        fps = avg
+    if video.get("duration"):
+        duration = float(video["duration"])
+
+    return {"duration": duration, "width": width, "height": height, "fps": fps or 30.0,
+            "has_video": True, "has_audio": has_audio, "transfer": video.get("color_transfer") or ""}

@@ -25,6 +25,9 @@ CAPTION_MAX_WIDTH = 0.85
 # Families without a real italic face are sheared, like the browser's synthetic
 # oblique (Skia skews by exactly 1/4).
 ITALIC_SHEAR = 0.25
+# Everything that is not part of a word. Tamil vowel signs are combining marks, which \w misses.
+NON_WORD = r"[^\w\u0B80-\u0BFF]"
+TAMIL_FONTS = ("Anek Tamil", "Catamaran", "Baloo Thambi 2")
 
 # Entry transitions, exactly as the preview overlay animates them (VideoPreview.jsx):
 # opacity ramps when `fade`, the block rises SLIDE_UP_PIXELS when `slide`, and
@@ -145,7 +148,7 @@ def transform_text(text: str, mode: str) -> str:
     if mode == "lowercase":
         return t.lower()
     if mode == "capitalize":
-        return t.title()
+        return re.sub(r"(^|\s)([^\w]*)([^\W\d_])", lambda m: m[1] + m[2] + m[3].upper(), t)
     if mode == "none":
         return t
     return t.upper()
@@ -186,7 +189,48 @@ def wrap_into_lines(words: list, max_per_line) -> list:
     return [words[i:i + per] for i in range(0, len(words), per)] or [[]]
 
 
-def fit_shrink(words, style, font, em_px, limit_px) -> float:
+def is_duo(style: dict) -> bool:
+    """Two-line captions belong to the ordinary renderer; blend modes and Negative Text keep their own layout."""
+    return style.get("captionLayout") == "duo" and style.get("renderer") != "negative" and \
+        (style.get("mixBlendMode") or "normal") == "normal"
+
+
+def caption_rows(words: list, style: dict, keywords=None) -> list:
+    """
+    [(row of words, index of its first word, lower)]. In a "duo" caption the lower row starts at the highlighted word,
+    else it holds the last word (two when that one is tiny). Mirrors captionRows() in captionStyle.js.
+    """
+    per = max(1, int(style.get("maxWordsPerLine", 3) or 3))
+
+    def chunk(part):
+        return [(row, i * per, False) for i, row in enumerate(wrap_into_lines(part, per))]
+
+    if not is_duo(style) or not words:
+        return chunk(words)
+    n = len(words)
+
+    def size(start):
+        return sum(len(re.sub(NON_WORD, "", w["text"])) for w in words[start:])
+
+    cut = n - 1
+    if per > 1 and cut > 1 and size(cut) < 4:
+        cut -= 1
+    for i in range(n - 1, 0, -1):
+        if is_keyword(words[i]["text"], keywords):
+            if n - i <= per and size(i) <= 16:
+                cut = i
+            break
+    return (chunk(words[:cut]) if cut else []) + [(words[cut:], cut, True)]
+
+
+def lower_face(style: dict) -> dict:
+    """The font of the lower line of a "duo" caption."""
+    accent = style.get("accentFontFamily")
+    return resolve_face(accent or style.get("fontFamily") or "Montserrat", 900,
+                        bool(style.get("italic") or (accent and style.get("accentItalic"))))
+
+
+def fit_shrink(words, style, font, em_px, limit_px, keywords=None) -> float:
     """
     Shrink factor (≤ 1) that fits the widest caption line inside `limit_px`.
     Mirrors fitFontSize() in captionStyle.js: word widths from the font, a
@@ -196,23 +240,30 @@ def fit_shrink(words, style, font, em_px, limit_px) -> float:
     spacing = float(style.get("letterSpacing", 0) or 0) * (em_px / max(1.0, float(style.get("fontSize", 32) or 32)))
     draw = ImageDraw.Draw(Image.new("L", (1, 1)))
     widest = 0.0
-    for line in wrap_into_lines(words, style.get("maxWordsPerLine", 3)):
-        width = sum(draw.textlength(w["text"], font=font) + spacing * len(w["text"]) for w in line)
-        width += 0.26 * em_px * max(0, len(line) - 1)
+    for line, _, lower in caption_rows(words, style, keywords):
+        k = float(style.get("accentScale") or 1.0) if lower else 1.0
+        own = ImageFont.truetype(lower_face(style)["path"], max(1, int(round(em_px * k)))) if lower else font
+        width = sum(draw.textlength(w["text"], font=own) + (0 if lower else spacing) * len(w["text"]) for w in line)
+        width += 0.26 * em_px * k * max(0, len(line) - 1)
         widest = max(widest, width)
     if widest <= limit_px or widest <= 0:
         return 1.0
     return max(0.2, limit_px / widest)
 
 
+def max_width(style) -> float:
+    """Share of the frame width a caption may fill (roto headlines use more than the default)."""
+    return float(style.get("maxWidth") or CAPTION_MAX_WIDTH)
+
+
 def is_keyword(word_text: str, keywords) -> bool:
     """Word-boundary safe keyword match (so 'IT' never matches inside 'WITH')."""
     if not keywords:
         return False
-    clean = re.sub(r"[^\w]", "", word_text).lower()
+    clean = re.sub(NON_WORD, "", word_text).lower()
     if not clean:
         return False
-    return any(isinstance(k, str) and re.sub(r"[^\w]", "", k).lower() == clean for k in keywords)
+    return any(isinstance(k, str) and re.sub(NON_WORD, "", k).lower() == clean for k in keywords)
 
 
 def highlight_segments(caption: dict, words: list, style: dict, fps: float) -> list:
@@ -559,7 +610,7 @@ def render_difference_blend_video(
                 tile_cache.clear()
             tile_cache[key] = _build_caption_layer(
                 seg["words"], seg["active"], seg["keywords"], style_config, font, scale,
-                max_width=width * CAPTION_MAX_WIDTH * SUPERSAMPLE,
+                max_width=width * max_width(style_config) * SUPERSAMPLE,
             )
         return tile_cache[key]
 
@@ -639,17 +690,71 @@ def _sec_to_ass_time(s: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}.{cs:02d}"
 
 
+def tamil_safe_style(style: dict, captions: list) -> dict:
+    """
+    Tamil script needs a font that has it, real shaping (LibASS, not the pixel compositors) and no
+    letter-spacing. Mirrors tamilSafeStyle() in frontend/src/lib/captionStyle.js.
+    """
+    if not any(re.search(r"[\u0B80-\u0BFF]", c.get("translated_text") or "") for c in captions):
+        return style
+    family = style.get("fontFamily")
+    return {**style, "fontFamily": family if family in TAMIL_FONTS else TAMIL_FONTS[0], "accentFontFamily": None,
+            "letterSpacing": 0, "italic": False, "renderer": "dom", "duoPull": 0.2,
+            "mixBlendMode": "normal", "lineHeight": max(1.2, float(style.get("lineHeight") or 1.05))}
+
+
 def render_captioned_video(
     video_path: str,
     captions: list,
     style_config: dict,
     output_dir: str,
     resolution: str = "original",
+    matte_dir: str = None,
+    progress=None,
 ) -> str:
     """
-    Renders video with burned-in captions. The Negative Text renderer and
-    difference blending route to the pixel compositors; everything else burns
-    in through LibASS.
+    Full export. Captions flagged `behind` are drawn first in the roto style, the person is laid back
+    on top through the matte, then the ordinary captions are burned in over everything.
+    """
+    from services import roto
+
+    report = progress or (lambda stage, fraction: None)
+    hero = [c for c in captions if c.get("behind")]
+    normal = [c for c in captions if not c.get("behind")]
+    scraps = []
+    try:
+        source = video_path
+        if hero:
+            matte = roto.matte_for(video_path, captions, matte_dir or output_dir,
+                                   lambda f: report("Cutting out the person", 0.55 * f))["path"]
+            report("Placing text behind the person", 0.58)
+            behind = _render_captions(video_path, hero, tamil_safe_style(roto.hero_style(style_config), hero), output_dir, crf=12)
+            scraps.append(behind)
+            source = os.path.join(output_dir, f"roto_{uuid.uuid4().hex[:8]}.mp4")
+            scraps.append(source)
+            roto.put_person_in_front(behind, video_path, matte, source)
+        report("Burning in captions", 0.7 if hero else 0.1)
+        start = 0.7 if hero else 0.05
+        return _render_captions(source, normal, tamil_safe_style(style_config, normal), output_dir, resolution,
+                                progress=lambda f: report("Burning in captions", start + (1 - start) * f))
+    finally:
+        for path in scraps:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+def _render_captions(
+    video_path: str,
+    captions: list,
+    style_config: dict,
+    output_dir: str,
+    resolution: str = "original",
+    crf: int = 18,
+    progress=None,
+) -> str:
+    """
+    Burns one set of captions in one style. The Negative Text renderer and difference
+    blending route to the pixel compositors; everything else goes through LibASS.
     """
     if style_config.get("renderer") == "negative":
         from services.negative_text import render_negative_text_video
@@ -721,16 +826,10 @@ def render_captioned_video(
 
     use_card = style_config.get("borderStyle") == 3 and \
         style_config.get("backgroundColor") not in (None, "", "transparent")
-    border_style = 3 if use_card else 1
-    if use_card:
-        back_colour = hex_to_ass_color(style_config.get("backgroundColor", "#000000"), alpha="10")
-        outline = max(ass_stroke, int(round(float(style_config.get("bgPadding", 10) or 10) * scale * 0.5)))
-    else:
-        back_colour = hex_to_ass_color(style_config.get("shadowColor", "#000000"), alpha="20")
-        outline = ass_stroke
+    back_colour = hex_to_ass_color(style_config.get("shadowColor", "#000000"), alpha="20")
 
     # Margins leave exactly the preview's 85% caption box for wrapping.
-    margin_lr = int(round(vid_w * (1.0 - CAPTION_MAX_WIDTH) / 2.0))
+    margin_lr = int(round(vid_w * (1.0 - max_width(style_config)) / 2.0))
 
     style_fmt = ("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
                  "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
@@ -738,10 +837,10 @@ def render_captioned_video(
 
     ass_styles = [
         f"Style: Default,{ass_font_name},{ass_font_size},{text_color},&H000000FF,{stroke_color},"
-        f"{back_colour},{ass_bold},{ass_italic},0,0,100,100,{spacing},0,{border_style},{outline},{ass_shadow},5,{margin_lr},{margin_lr},40,1",
-        # Opaque-box style used to paint the karaoke highlight behind a single word.
+        f"{back_colour},{ass_bold},{ass_italic},0,0,100,100,{spacing},0,1,{ass_stroke},{ass_shadow},5,{margin_lr},{margin_lr},40,1",
+        # The word on top of a highlight box: no outline, the box itself is a vector shape (highlight_box).
         f"Style: HiBox,{ass_font_name},{ass_font_size},{box_text_color},&H000000FF,{box_color},"
-        f"{box_color},{ass_bold},{ass_italic},0,0,100,100,{spacing},0,3,{max(2, int(round(4 * scale)))},0,5,{margin_lr},{margin_lr},40,1",
+        f"&H00000000,{ass_bold},{ass_italic},0,0,100,100,{spacing},0,1,0,0,5,{margin_lr},{margin_lr},40,1",
     ]
 
     soft_passes = []
@@ -801,8 +900,9 @@ def render_captioned_video(
     accent_family = style_config.get("accentFontFamily")
     accent_face = None
     if accent_family and accent_family != style_config.get("fontFamily"):
-        accent_face = resolve_face(accent_family, style_config.get("fontWeight"), bool(style_config.get("italic")))
-    fit_limit = vid_w * CAPTION_MAX_WIDTH
+        accent_face = resolve_face(accent_family, style_config.get("fontWeight"),
+                                   bool(style_config.get("accentItalic") or style_config.get("italic")))
+    fit_limit = vid_w * max_width(style_config)
 
     def caption_font_tags(shrink):
         """
@@ -815,10 +915,10 @@ def render_captioned_video(
         fs_tag = f"\\fs{size}\\fsp{round(spacing * shrink, 1)}" if size != ass_font_size else ""
         if accent_face is None:
             return fs_tag, "", f"\\fs{size}" if fs_tag else ""
-        accent_size = max(12, int(round(em_px * shrink * accent_face["size_ratio"])))
+        accent_size = max(12, int(round(em_px * shrink * float(style_config.get("accentScale") or 1.0) * accent_face["size_ratio"])))
         # Each face carries its own bold flag; \\b switches LibASS between them without emboldening.
-        on = f"\\fn{accent_face['ass_family']}\\fs{accent_size}\\b{1 if accent_face['bold'] else 0}"
-        off = f"\\fn{ass_font_name}\\fs{size}\\b{1 if face['bold'] else 0}"
+        on = f"\\fn{accent_face['ass_family']}\\fs{accent_size}\\b{1 if accent_face['bold'] else 0}\\i{1 if accent_face['italic'] else 0}"
+        off = f"\\fn{ass_font_name}\\fs{size}\\b{1 if face['bold'] else 0}\\i{1 if face['italic'] else 0}"
         return fs_tag, on, off
 
     def emphasis_tags(active, first_segment=False, fonts=("", "", "")):
@@ -852,6 +952,126 @@ def render_captioned_video(
 
     fps_hint = float(v_info.get("fps", 30) or 30)
 
+    # Every caption line is its own event, so line spacing, alignment and the highlight boxes land
+    # where the browser puts them (LibASS spaces lines by the font's win metrics, often far too loose).
+    line_height = float(style_config.get("lineHeight", 1.05) or 1.05)
+    align = style_config.get("textAlign", "center")
+    accent_scale = float(style_config.get("accentScale") or 1.0)
+    measure = ImageDraw.Draw(Image.new("L", (1, 1)))
+    accent_pil = ImageFont.truetype(accent_face["path"], max(1, int(round(em_px * accent_scale)))) if accent_face else _pil
+
+    def line_layout(line, marks, shrink):
+        """[(left offset from the line's centre, width)] per word, and the line width, in video px."""
+        widths = []
+        for word, (active, emphasised) in zip(line, marks):
+            w = measure.textlength(word["text"], font=accent_pil if emphasised else _pil) + spacing * len(word["text"])
+            widths.append(w * shrink * (active_pct / 100 if active else 1))
+        gap = (measure.textlength(" ", font=_pil) + spacing) * shrink
+        total = sum(widths) + gap * (len(line) - 1)
+        x, out = -total / 2, []
+        for w in widths:
+            out.append((x, w))
+            x += w + gap
+        return out, total
+
+    def rounded_box(cx, cy, dx, w, h, r, color, first):
+        """Vector rounded rectangle centred at (cx + dx, cy), playing the caption's entry animation."""
+        r = max(0.0, min(r, h / 2, w / 2))
+        k = r * 0.4477
+        path = (f"m {r:.1f} 0 l {w - r:.1f} 0 b {w - k:.1f} 0 {w:.1f} {k:.1f} {w:.1f} {r:.1f} "
+                f"l {w:.1f} {h - r:.1f} b {w:.1f} {h - k:.1f} {w - k:.1f} {h:.1f} {w - r:.1f} {h:.1f} "
+                f"l {r:.1f} {h:.1f} b {k:.1f} {h:.1f} 0 {h - k:.1f} 0 {h - r:.1f} "
+                f"l 0 {r:.1f} b 0 {k:.1f} {k:.1f} 0 {r:.1f} 0")
+        tag = f"\\an5\\bord0\\shad0\\1c{color}"
+        ms = int(round(plan["seconds"] * 1000))
+        if first and plan["animates"]:
+            rise = slide_start_y - pos_y if plan["slide"] else 0
+            tag += f"\\move({cx + dx * plan['scale_from']:.1f},{cy + rise:.1f},{cx + dx:.1f},{cy:.1f},0,{ms})"
+            if plan["fade"]:
+                tag += f"\\fad({ms},0)"
+            if plan["pops"]:
+                pct = int(round(plan["scale_from"] * 100))
+                tag += f"\\fscx{pct}\\fscy{pct}\\t(0,{ms},\\fscx100\\fscy100)"
+        else:
+            tag += f"\\pos({cx + dx:.1f},{cy:.1f})"
+        return f"{{{tag}\\p1}}{path}{{\\p0}}"
+
+    def highlight_box(line_x, base_y, left, width, shrink, grow, first):
+        """The box behind one emphasised word, matching buildWordStyle() in the preview."""
+        em = em_px * shrink * grow
+        dx = (left + width / 2 - spacing * shrink / 2) * (-1 if style_config.get("flipH") else 1)
+        return rounded_box(line_x, base_y - (_asc - _desc) / 2 * shrink * grow, dx, width + 0.26 * em, (line_height + 0.04) * em,
+                           float(style_config.get("bgRadius", 8) or 0) * scale * grow, box_color, first)
+
+    def duo_events(rows, seg, first, shrink):
+        """
+        A two-line caption: every row in its own font, the lower one pulled up under the rest and drawn over it.
+        Row boxes are lineHeight × their own size high, exactly like the flex rows in VideoPreview.jsx.
+        """
+        when = f"{_sec_to_ass_time(seg['start_frame'] / fps_hint)},{_sec_to_ass_time(seg['end_frame'] / fps_hint)}"
+        em, flip = em_px * shrink, -1 if style_config.get("flipH") else 1
+        shapes = []
+        for line, start, lower in rows:
+            f = lower_face(style_config) if lower else face
+            size, gap = em * (accent_scale if lower else 1.0), 0.26
+            pil = ImageFont.truetype(f["path"], 200)
+            own_spacing = 0.0 if lower else spacing * shrink
+            widths = [measure.textlength(w["text"], font=pil) * size / 200 + own_spacing * len(w["text"]) for w in line]
+            asc, desc = (m * size / 200 for m in pil.getmetrics())
+            shapes.append({
+                "line": line, "start": start, "lower": lower, "face": f, "size": size, "high": line_height * size,
+                "wide": sum(widths) + gap * size * (len(line) - 1), "spacing": own_spacing,
+                "gap": gap * size - measure.textlength(" ", font=pil) * size / 200,
+                # from the middle of the CSS row to the middle of LibASS's win-metric box, both on the same baseline
+                "nudge": (asc - desc) / 2 - (f["win_asc"] - f["win_desc"]) * size / f["upem"] / 2,
+            })
+        pull = float(style_config.get("duoPull") or 0) * em if len(shapes) > 1 else 0.0
+        block_w, block_h = max(s["wide"] for s in shapes), sum(s["high"] for s in shapes) - pull
+        middle = vid_h * y_pct / 100.0
+        if use_card:
+            pad = float(style_config.get("bgPadding", 6) or 0) * scale
+            ass_lines.append(f"Dialogue: 0,{when},HiBox,,0,0,0,," + rounded_box(
+                pos_x, middle, 0, block_w + 3.2 * pad, block_h + 2 * pad, float(style_config.get("bgRadius", 12) or 0) * scale,
+                hex_to_ass_color(style_config.get("backgroundColor", "#000000")), first))
+        top = middle - block_h / 2
+        for i, s in enumerate(shapes):
+            if s["lower"]:
+                top -= pull
+            side = {"left": -1, "right": 1}.get(align, 0) * flip
+            x = int(round(pos_x + side * (block_w - s["wide"]) / 2))
+            y = top + s["high"] / 2 + s["nudge"]
+            top += s["high"]
+            f, colour = s["face"], highlight_color if s["lower"] else text_color
+            look = (f"\\fn{f['ass_family']}\\fs{max(12, int(round(s['size'] * f['size_ratio'])))}\\b{1 if f['bold'] else 0}"
+                    f"\\i{1 if f['italic'] else 0}\\fsp{s['spacing']:.1f}")
+            turn = ("\\fry180" if flip < 0 else "") + (f"\\fax{ITALIC_SHEAR}" if f["synth_italic"] else "")
+            spoken = [style_config.get("karaoke", True) and s["start"] + j == seg["active"] for j in range(len(s["line"]))]
+            if any(spoken) and active_pct != 100:  # a popped word makes the line taller: hold the baseline
+                y -= (f["win_asc"] - f["win_desc"]) * s["size"] / f["upem"] / 2 * (active_pct / 100 - 1)
+
+            def text(coloured):
+                out = []
+                for word, on in zip(s["line"], spoken):
+                    grow = [scale_ramp_tags(plan, p, first) for p in (active_pct, 100)] if on and active_pct != 100 else ["", ""]
+                    tint = [f"\\c{highlight_color}", f"\\c{colour}"] if on and coloured else ["", ""]
+                    a, b = (g + t for g, t in zip(grow, tint))
+                    out.append(f"{{{a}}}{word['text']}{{{b}}}" if a or b else word["text"])
+                return f"{{\\fsp{s['gap']:.1f}}} {{\\fsp{s['spacing']:.1f}}}".join(out)
+
+            def put(layer, style_name, dy=0, extra="", coloured=False):
+                at_y = int(round(y + dy))
+                tags = entry_motion_tags(plan, x, at_y, at_y + slide_start_y - pos_y, turn, first)
+                ass_lines.append(f"Dialogue: {layer},{when},{style_name},,0,0,0,,{{{tags}{look}{extra}}}{text(coloured)}")
+
+            base = 1 + 3 * i  # the lower line, shadow and all, lies over the one above
+            if is_soft:
+                for k, sp in enumerate(soft_passes):
+                    put(base + k, "ShadowSoft", sp["dy"], f"\\blur{sp['blur']}\\alpha&H{sp['alpha']}&")
+            elif is_glow:
+                put(base, "GlowOuter", 0, f"\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&")
+                put(base + 1, "GlowInner", 0, f"\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&")
+            put(base + 2, "Default", 0, f"\\c{colour}", True)
+
     for c in captions:
         words = caption_words(c, style_config)
         if not words:
@@ -859,7 +1079,12 @@ def render_captioned_video(
         keywords = c.get("keywords") or []
         per_line = max(1, int(style_config.get("maxWordsPerLine", 3) or 3))
         segments = highlight_segments(c, words, style_config, fps_hint)
-        fonts = caption_font_tags(fit_shrink(words, style_config, _pil, em_px, fit_limit))
+        shrink = fit_shrink(words, style_config, _pil, em_px, fit_limit, keywords)
+        if is_duo(style_config):
+            for seg_idx, seg in enumerate(segments):
+                duo_events(caption_rows(words, style_config, keywords), seg, seg_idx == 0, shrink)
+            continue
+        fonts = caption_font_tags(shrink)
         fs_tag, accent_on, accent_off = fonts
 
         for seg_idx, seg in enumerate(segments):
@@ -868,13 +1093,16 @@ def render_captioned_video(
 
             rendered_lines = []
             glow_lines = []
+            marks = []
             for li, line in enumerate(wrap_into_lines(words, per_line)):
                 parts = []
                 glow_parts = []
+                marks.append([])
                 for wi, word in enumerate(line):
                     text = word["text"]
                     active = style_config.get("karaoke", True) and li * per_line + wi == seg["active"]
-                    if active or is_keyword(text, keywords):
+                    marks[-1].append((active, active or is_keyword(text, keywords)))
+                    if marks[-1][-1][1]:
                         open_tag, close_tag = emphasis_tags(active, seg_idx == 0, fonts)
                         parts.append(f"{open_tag}{text}{close_tag}")
                     else:
@@ -897,31 +1125,43 @@ def render_captioned_video(
                 if is_glow or is_soft:
                     glow_lines.append(" ".join(glow_parts))
 
-            body = "\\N".join(rendered_lines)
-            glow_body = "\\N".join(glow_lines) if (is_glow or is_soft) else ""
+            first = seg_idx == 0  # the entry animation belongs to the caption, not each karaoke step
+            layouts = [line_layout(line, m, shrink) for line, m in zip(wrap_into_lines(words, per_line), marks)]
+            block_w = max(total for _, total in layouts)
+            if use_card:
+                pad = float(style_config.get("bgPadding", 6) or 0) * scale
+                centre = pos_y + _win_span / 2 - (_asc - _desc) / 2  # undo the LibASS baseline shift in pos_y
+                ass_lines.append(f"Dialogue: 2,{t_start},{t_end},HiBox,,0,0,0,," + rounded_box(
+                    pos_x, centre, 0, block_w + 3.2 * pad, len(layouts) * line_height * em_px * shrink + 2 * pad,
+                    float(style_config.get("bgRadius", 12) or 0) * scale,
+                    hex_to_ass_color(style_config.get("backgroundColor", "#000000")), first))
+            for li, (body, (offsets, total)) in enumerate(zip(rendered_lines, layouts)):
+                side = {"left": -1, "right": 1}.get(align, 0) * (-1 if style_config.get("flipH") else 1)
+                line_x = int(round(pos_x + side * (block_w - total) / 2))
+                step = (li - (len(layouts) - 1) / 2.0) * line_height * em_px * shrink
+                grow = active_pct / 100 if any(a for a, _ in marks[li]) else 1.0
+                # A popped word makes LibASS's line taller, which would push its neighbours down: hold the baseline.
+                line_y = int(round(pos_y + step - _win_span / 2 * shrink * (grow - 1)))
+                base_y = pos_y + step + _win_span / 2 * shrink
 
-            # The entry animation belongs to the caption, not each karaoke step.
-            motion_tag = entry_motion_tags(plan, pos_x, pos_y, slide_start_y, flip_tag, seg_idx == 0) + fs_tag
+                def at(dy=0):
+                    return entry_motion_tags(plan, line_x, line_y + dy, slide_start_y - pos_y + line_y + dy, flip_tag, first) + fs_tag
 
-            if is_soft:
-                # Blurred shadow copies first (lower layers), offset straight down like drop-shadow(0 dist blur).
-                for layer, sp in enumerate(soft_passes):
-                    sh_motion = entry_motion_tags(plan, pos_x, pos_y + sp["dy"], slide_start_y + sp["dy"], flip_tag, seg_idx == 0) + fs_tag
-                    ass_lines.append(
-                        f"Dialogue: {layer},{t_start},{t_end},ShadowSoft,,0,0,0,,"
-                        f"{{{sh_motion}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&}}{glow_body}"
-                    )
-                ass_lines.append(f"Dialogue: 2,{t_start},{t_end},Default,,0,0,0,,{{{motion_tag}}}{body}")
-            elif is_glow:
-                tags_outer = f"{{{motion_tag}\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&}}"
-                tags_inner = f"{{{motion_tag}\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&}}"
-                tags_default = f"{{{motion_tag}}}"
-                ass_lines.append(f"Dialogue: 0,{t_start},{t_end},GlowOuter,,0,0,0,,{tags_outer}{glow_body}")
-                ass_lines.append(f"Dialogue: 1,{t_start},{t_end},GlowInner,,0,0,0,,{tags_inner}{glow_body}")
-                ass_lines.append(f"Dialogue: 2,{t_start},{t_end},Default,,0,0,0,,{tags_default}{body}")
-            else:
-                tags = f"{{{motion_tag}}}"
-                ass_lines.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{tags}{body}")
+                def event(layer, style_name, tags, text):
+                    ass_lines.append(f"Dialogue: {layer},{t_start},{t_end},{style_name},,0,0,0,,{tags}{text}")
+
+                if is_soft:
+                    # Blurred copies underneath, offset straight down like drop-shadow(0 dist blur).
+                    for layer, sp in enumerate(soft_passes):
+                        event(layer, "ShadowSoft", f"{{{at(sp['dy'])}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&}}", glow_lines[li])
+                elif is_glow:
+                    event(0, "GlowOuter", f"{{{at()}\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&}}", glow_lines[li])
+                    event(1, "GlowInner", f"{{{at()}\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&}}", glow_lines[li])
+                if highlight_mode == "box":
+                    for (left, width), (active, emphasised) in zip(offsets, marks[li]):
+                        if emphasised:
+                            event(2, "HiBox", "", highlight_box(line_x, base_y, left, width, shrink, active_pct / 100 if active else 1.0, first))
+                event(3, "Default", f"{{{at()}}}", body)
 
     job_id = str(uuid.uuid4())[:8]
     res_label = resolution.lower().replace("p", "").strip()
@@ -939,18 +1179,26 @@ def render_captioned_video(
         scale_filter = f",scale='if(gt(ih,iw),{target_dim},-2)':'if(gt(ih,iw),-2,{target_dim})':flags=lanczos"
 
     def build_cmd(vf):
-        return [get_ffmpeg_bin(), "-y", "-i", video_path, "-vf", vf,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                "-c:a", "aac", "-b:a", "192k", output_mp4_path]
+        return [get_ffmpeg_bin(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i", video_path, "-vf", vf,
+                "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+                "-c:a", "copy", "-movflags", "+faststart", output_mp4_path]
 
-    result = subprocess.run(
-        build_cmd(f"ass='{ass_filter_path}':fontsdir='{fonts_dir}'{scale_filter}"),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
-    if result.returncode != 0:
-        result = subprocess.run(build_cmd(f"ass={ass_path}{scale_filter}"),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode != 0:
-            raise RuntimeError(f"FFmpeg rendering error: {result.stderr.decode('utf-8', errors='ignore')}")
+    def encode(vf):
+        with open(ass_path + ".log", "w+", encoding="utf-8", errors="ignore") as log:
+            proc = subprocess.Popen(build_cmd(vf), stdout=subprocess.PIPE, stderr=log, text=True)
+            for line in proc.stdout:
+                if progress and line.startswith("out_time_us=") and line[12:].strip().isdigit():
+                    progress(min(1.0, int(line[12:]) / 1e6 / max(0.1, v_info.get("duration") or 0.1)))
+            code = proc.wait()
+            log.seek(0)
+            detail = log.read()[-800:]
+        os.remove(ass_path + ".log")
+        return code, detail
 
+    # shaping=complex: Tamil (and every Indic script) needs HarfBuzz to join vowel signs.
+    code, detail = encode(f"ass='{ass_filter_path}':fontsdir='{fonts_dir}':shaping=complex{scale_filter}")
+    if code != 0:
+        raise RuntimeError(f"FFmpeg rendering error: {detail}")
+
+    os.remove(ass_path)
     return output_mp4_path

@@ -112,6 +112,12 @@ def font_index():
             continue
         face = read_face(os.path.join(FONTS_DIR, fn))
         index.setdefault(_norm(face["family"]), []).append(face)
+    # Impact comes with Windows and may not be copied into the app; elsewhere Anton, its closest free relative, stands in.
+    impact = os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "Fonts", "impact.ttf")
+    if "impact" not in index:
+        index["impact"] = [read_face(impact)] if os.path.isfile(impact) else list(index.get("anton", []))
+    if not index["impact"]:
+        del index["impact"]
     # Keep one face per (weight, italic), preferring the canonical Family-Weight.ttf file name.
     for key, faces in index.items():
         best = {}

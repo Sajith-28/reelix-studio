@@ -5,6 +5,42 @@
 
 ---
 
+## ⚡ Rough cut + Tanglish captions
+
+Drop a raw talking-head take. REELIX transcribes it word for word, removes silences, fillers, stammers and
+abandoned retakes, and writes Tanglish (or Tamil / English) captions on the finished cut.
+
+**Start (Windows):** double-click `START-LOCAL.bat`. The first run opens `.env` for your keys, then the editor opens at http://localhost:5173.
+
+| Key | Used for | Free tier (checked December 2026) |
+|---|---|---|
+| `GEMINI_API_KEY` ([get](https://aistudio.google.com/apikey)) | Speech recognition, finding stammers and retakes, Tanglish spelling, translation | Free with daily limits; Google may use free-tier data to improve its products. More keys can go in `GEMINI_API_KEY_2` to `_9`: they are used in turn, and a refused or used-up key is skipped |
+| `GROQ_API_KEY` ([get](https://console.groq.com/keys)) | Takes over when Gemini's daily limit is reached | Free with daily limits |
+| `SARVAM_API_KEY` ([get](https://dashboard.sarvam.ai)) | Optional: speech recognition built for Indian languages, used first when present | One-time ₹100 credit (about 200 minutes), then paid |
+
+Gemini and Groq alone are enough. When Sarvam credit runs out, REELIX falls back to Gemini by itself.
+
+**Earlier projects** are listed on the upload page for as long as their video is in `backend/uploads`. Every edit is saved by itself (in `backend/projects`), so a project opens exactly as it was left. Deleting its files in `uploads` takes it off the list; when only the original recording is left, the cut is made again from it.
+
+**How cuts are made**
+
+* *Silence:* loudness is measured every 10 ms against the room tone of that recording. Pauses of 5 frames or more are cut, leaving 1 frame each side. Both numbers are adjustable. Doubled Tamil consonants (kk, tt, pp) are never mistaken for a pause.
+* *Bloopers:* a sentence that is given up and said again (with or without "sorry"), "retake", "once more", cues to the crew such as "aduthadhu", a lone "so…" before a pause. The whole failed attempt goes and the last complete one stays, even when 20 seconds of phone reading lie in between. This works without AI.
+* *Stammers:* half words ("unga- ungalukku"), repeats, slips corrected at once ("unga neenga"), "umm" and drawn-out "aa". Speech recognition hides half words, so every stretch between two pauses is heard a second time without the words that follow it.
+* *No speech, but noise:* any stretch of 0.8 s or more without words is removed however loud it is (picking up a phone, moving on the sofa).
+* Doubtful finds are listed under **Cuts** for you to decide.
+* Nothing is destroyed: click any word in the transcript, or **Cut** / **Restore** on a whole line, then **Apply changes**. Caption edits survive.
+
+**Client styles:** choose a client on the upload screen and the whole edit follows that client's look instead of subtitles: which words get a title, fonts, colours, animations, zooms, text and pictures behind the speaker, logo and contact card. Everything stays editable in the right-hand panel; the export is drawn by the same code as the preview. A client lives in `backend/clients/<id>/` (kept out of Git): `client.json`, `logo.png`, `endcard.jpg`, `grade.cube`, `fonts/` (drop in `Heavy`, `Italic`, `ThinSerif`, `ThinRoman`, `Wide` as .ttf to use the exact fonts) and `library/` (pictures and clips, found by topic). Pictures appear only for a role that is named (editor, music producer, developer...) or a feeling in the words, always behind the speaker with one red line crossing for their whole duration; they come from the client library, real clips (`PIXABAY_API_KEY` or `PEXELS_API_KEY`, both free), generated pictures (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, free) or public-domain photos, and an AI judge rejects anything that does not fit. The player draws everything live over a clean video: click a title, picture or the logo to move, resize or turn it (Shift: straight, Ctrl: no snapping, arrows: nudge, double-click: retype, Ctrl+Z: undo), and it plays that way at once. Every line of a title (and every word, after **Split into words**) has its own place, size, angle, text and font; a font can be saved for all coming videos of the client. Clips can be trimmed to any part, and the picture with its red line lasts exactly that long. Exports run at 60 fps, in Full HD or in 4K from the original recording. The live drawing (`frontend/src/lib/clientStage.js`) mirrors the exporter (`backend/services/compositor.py`); change them together. No music or sound effects are added.
+
+**Finish in Premiere Pro:** *Premiere XML* gives you the same cuts on your original full-quality footage with handles (File > Import), and *Download SRT* gives matching captions.
+
+**Roto text:** mark a caption **Behind** (or *Roto > Pick lines for me*), then *Cut out the person*. Uses [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (GPL-3.0), a 15 MB download on first use, running on the CPU.
+
+The rendered edit is capped at 1080×1920. Tests: `cd backend && python -m pytest tests -q`.
+
+---
+
 ## 🎯 1. The Problem Statement
 
 Content creators, educators, and founders face a massive bottleneck: **they have great ideas and time to record 60-second raw videos, but zero time to spend 2 to 3 hours manually editing, timing subtitles, and translating content for multilingual audiences.**
@@ -52,6 +88,10 @@ Instead of dropping the pixel-inversion feature, I re-architected the rendering 
 4. Piped raw BGR24 frames directly into an FFmpeg stdin sub-process (`-f rawvideo -pix_fmt bgr24`) to encode high-quality H.264 MP4 output.
 
 **Trade-Off**: Exporting takes slightly longer than basic subtitle burn-in, but guarantees **100% pixel-perfect visual parity** between the real-time browser preview and the exported MP4 video.
+
+### Ameens Style — two-line captions
+
+**Ameens Style** (Templates → *Trending*) puts the Ameen Macs title look on ordinary videos, with every word captioned: bold white on top, large lime italic tucked under it. The lime line starts at the highlighted word, or holds the last word when none is highlighted. The rows are split by `captionRows()` in `captionStyle.js` and `caption_rows()` in `rendering.py`; `test_two_line_captions.py` keeps them equal. Its white font is Impact, used from Windows and not shipped with the app (Anton elsewhere).
 
 ### Negative Nano — per-pixel negative text template
 
@@ -117,13 +157,13 @@ cd reelix-studio
 # Copy environment template
 cp .env.example .env
 ```
-*Add your `GROQ_API_KEY` to `.env`.*
+*Add your API keys to `.env` (see the table at the top).*
 
 ### 2. Start Backend Server
 ```bash
 cd backend
 pip install -r requirements.txt
-python -m uvicorn main:app --reload --port 8000
+python -m uvicorn main:app --reload --port 8001
 ```
 
 ### 3. Start Frontend Development Client

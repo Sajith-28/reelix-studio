@@ -3,10 +3,10 @@ REELIX — FastAPI Backend
 AI Video Captioning, Translation & Studio Editor API
 """
 
+import base64
 import json
 import os
 import shutil
-import traceback
 import uuid
 from dotenv import load_dotenv
 
@@ -23,11 +23,10 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services.audio import extract_audio, get_video_info
+from services import clients, jobs, pictures, pipeline, roto
+from services.keys import key_status
 from services.rendering import render_captioned_video
 from services.srt import generate_srt_content
-from services.transcription import transcribe_video_audio
-from services.translation import translate_captions
 
 app = FastAPI(title="REELIX API", version="2.0.0")
 
@@ -106,70 +105,359 @@ def diagnostics():
     }
 
 
-@app.post("/api/process-video")
-async def process_video(
-    file: UploadFile = File(...),
-    spoken_language: str = Form("Auto Detect"),
-    target_language: str = Form("English"),
-):
-    """
-    Processes video upload: extracts audio, transcribes with Whisper, translates with Llama,
-    and returns structured caption timeline data.
-    """
-    api_key = get_groq_api_key()
-    if not api_key:
-        raise HTTPException(
-            status_code=500,
-            detail="GROQ_API_KEY is not configured in your environment or .env file."
-        )
+@app.get("/api/engines")
+def engines():
+    """Which AI engines have a key (booleans only, never the keys)."""
+    return key_status()
 
-    job_id = str(uuid.uuid4())[:8]
-    ext = os.path.splitext(file.filename)[1] or ".mp4"
-    saved_video_path = os.path.join(UPLOADS_DIR, f"video_{job_id}{ext}")
 
+@app.get("/api/projects")
+def saved_projects():
+    """Projects that can still be opened, because their video is in the uploads folder."""
+    return pipeline.projects()
+
+
+@app.get("/api/projects/{job_id}/thumb")
+def project_thumb(job_id: str):
     try:
-        # Step 1: Save uploaded video
-        with open(saved_video_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        path = pipeline.thumbnail(job_id)
+    except ValueError:
+        path = None
+    if not path:
+        raise HTTPException(status_code=404, detail="No picture.")
+    return FileResponse(path, media_type="image/jpeg")
 
-        # Step 2: Extract video info & audio WAV
-        video_info = get_video_info(saved_video_path)
-        wav_path = extract_audio(saved_video_path, os.path.join(TEMP_DIR, f"audio_{job_id}.wav"))
 
-        # Step 3: Speech Recognition via Whisper Large-V3
-        trans_res = transcribe_video_audio(wav_path, spoken_language, target_language)
-        detected_lang = trans_res.get("detected_language", "English")
-        raw_segments = trans_res.get("segments", [])
+@app.post("/api/projects/{job_id}/open")
+def open_project(job_id: str):
+    """Returns {"job"}; its result is the project as the editor left it."""
+    return {"job": jobs.start(pipeline.reopen, job_id)}
 
-        if not raw_segments:
-            raise HTTPException(status_code=400, detail="No speech detected in the video.")
 
-        # Step 4: Translation & Kinetic Keyword Extraction via LLM
-        source_lang = spoken_language if spoken_language != "Auto Detect" else detected_lang
-        full_transcript = trans_res.get("text", "")
-        captions = translate_captions(raw_segments, source_lang, target_language, full_text=full_transcript)
+class SavedEdits(BaseModel):
+    video: str = ""
+    plan: list | None = None
+    options: dict | None = None
+    captions: list | None = None
+    style: dict | None = None
+    name: str | None = None
 
-        video_url = f"/uploads/video_{job_id}{ext}"
 
-        return {
-            "job_id": job_id,
-            "video_url": video_url,
-            "filename": file.filename,
-            "duration": video_info["duration"],
-            "resolution": f"{video_info['width']}x{video_info['height']}",
-            "fps": video_info.get("fps") or 30.0,
-            "source_language": source_lang,
-            "target_language": target_language,
-            "captions": captions,
-        }
+@app.post("/api/projects/{job_id}/save")
+def save_project_edits(job_id: str, req: SavedEdits):
+    try:
+        return pipeline.save_edits(job_id, req.model_dump(exclude={"video"}), req.video)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        traceback.print_exc()
-        cause = getattr(e, "__cause__", None) or getattr(e, "__context__", None)
-        detail = f"{str(e)} ({cause})" if cause else str(e)
-        raise HTTPException(status_code=500, detail=f"Failed to process video: {detail}")
+
+@app.get("/api/jobs")
+def running_jobs():
+    """How much is being worked on right now, so nobody restarts the server in the middle of it."""
+    return {"running": jobs.running()}
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="The server was restarted while this was running. Please try again.")
+    return job
+
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mts", ".3gp"}
+
+
+@app.post("/api/process-video")
+def process_video(
+    file: UploadFile = File(...),
+    spoken_language: str = Form("Tamil"),
+    target_language: str = Form("Tanglish"),
+    settings: str = Form("{}"),
+    keyterms: str = Form(""),
+    client: str = Form(""),
+):
+    """Saves the upload and starts transcription + rough cut. Returns {"job"}; poll /api/jobs/{job}."""
+    if not key_status()["speech_ready"]:
+        raise HTTPException(status_code=400, detail="No speech API key found. Add SARVAM_API_KEY, GEMINI_API_KEY or "
+                                                    "GROQ_API_KEY to the .env file, then try again.")
+    ext = os.path.splitext(file.filename or "")[1].lower() or ".mp4"
+    if ext not in VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"{ext} files are not supported.")
+    try:
+        options = json.loads(settings or "{}")
+    except ValueError:
+        options = {}
+    project_id = uuid.uuid4().hex[:12]
+    source = f"video_{project_id}{ext}"
+    with open(os.path.join(UPLOADS_DIR, source), "wb") as out:
+        shutil.copyfileobj(file.file, out, 1024 * 1024)
+    terms = [t.strip()[:64] for t in keyterms.split(",") if t.strip()]
+    if client:
+        try:
+            pack = clients.load(client)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        terms = [*pack.get("keyterms", []), *terms]
+        spoken_language, target_language = pack.get("spoken", spoken_language), pack.get("target", target_language)
+    return {"job": jobs.start(pipeline.process, project_id, source, os.path.basename(file.filename or source),
+                              spoken_language, target_language, options if isinstance(options, dict) else {}, terms, client or None)}
+
+
+class RecutRequest(BaseModel):
+    job_id: str
+    captions: list
+    enabled: dict = {}
+    overrides: dict = {}
+    settings: dict | None = None
+
+
+@app.post("/api/recut")
+def recut(req: RecutRequest):
+    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings)}
+
+
+@app.get("/api/clients")
+def list_clients():
+    return clients.all_clients()
+
+
+class ClientRender(BaseModel):
+    job_id: str
+    plan: list
+    options: dict = {}
+    quality: str = "draft"
+
+
+@app.post("/api/client-render")
+def client_render(req: ClientRender):
+    """Saves the title plan and renders the client edit: a quick draft for the editor, or the full export."""
+    full = req.quality in ("full", "4k")
+    return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality)}
+
+
+@app.get("/api/clients/{client}/fonts")
+def client_fonts(client: str):
+    """The client's own fonts and the ones saved for its titles. The app's library is known to the editor already."""
+    try:
+        pack = clients.load(client)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"own": [{"id": f"client:{r}", "name": n, "url": f"/api/clients/{client}/fonts/{r}"} for r, n in clients.ROLES.items()], "saved": pack.get("title_fonts") or {}}
+
+
+@app.get("/api/clients/{client}/fonts/{role}")
+def client_font(client: str, role: str):
+    try:
+        path = clients.font_file(clients.load(client), f"client:{role}")
+    except ValueError:
+        path = None
+    if not path:
+        raise HTTPException(status_code=404, detail="Font not found.")
+    return FileResponse(path)
+
+
+class SaveFont(BaseModel):
+    slot: str
+    font: str = ""
+
+
+@app.post("/api/clients/{client}/fonts")
+def save_client_font(client: str, req: SaveFont):
+    """Uses a font for one kind of title in every coming video of this client."""
+    try:
+        return {"saved": clients.save_font(client, req.slot, req.font)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/clients/{client}/library")
+def client_library(client: str):
+    try:
+        pack = clients.load(client)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return [{"file": k, "tags": v.get("tags", []), "layout": v.get("layout")} for k, v in clients.library(pack).items()]
+
+
+@app.get("/api/clients/{client}/library/{name}")
+def client_media(client: str, name: str):
+    try:
+        path = clients.media_path(clients.load(client), name)
+    except ValueError:
+        path = None
+    if not path:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(path)
+
+
+@app.post("/api/clients/{client}/library")
+def add_client_media(client: str, file: UploadFile = File(...), tags: str = Form(""), layout: str = Form("behind")):
+    """Adds a photo or clip to the client's library; the same topic picks it up by itself next time."""
+    data = file.file.read(120_000_001)
+    if len(data) > 120_000_000:
+        raise HTTPException(status_code=400, detail="That file is over 120 MB. Trim it to a few seconds first.")
+    try:
+        return {"file": clients.add_media(clients.load(client), file.filename, data, tags.split(","), layout)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class StillRequest(BaseModel):
+    job_id: str
+    plan: list
+    options: dict = {}
+    t: float = 0.0
+
+
+@app.post("/api/client-still")
+def client_still(req: StillRequest):
+    """One true frame of the client edit with an unsaved plan, plus the boxes of everything that can be moved in it."""
+    try:
+        jpeg, boxes = pipeline.client_still(req.job_id, req.plan, req.options, max(0.0, req.t))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"image": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode(), "boxes": boxes}
+
+
+class LayersRequest(BaseModel):
+    job_id: str
+    plan: list
+    options: dict = {}
+    quick: bool = False
+    fresh: bool = False
+
+
+@app.post("/api/client-prepare")
+def client_prepare(req: LayersRequest):
+    """Readies live editing for a cut. Returns {"job"}; its result is {"url"} of the clean video."""
+    return {"job": jobs.start(pipeline.client_prepare, req.job_id, req.plan, req.options, req.fresh)}
+
+
+@app.post("/api/client-layers")
+def client_layers(req: LayersRequest):
+    """Everything the editor draws over the clean video, for an unsaved plan."""
+    try:
+        return pipeline.client_layers(req.job_id, req.plan, req.options, req.quick)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/client-sheet/{name}")
+def client_sheet(name: str):
+    from services import compositor
+    data = compositor.sheet(name)
+    if data is None:
+        raise HTTPException(status_code=404, detail="This picture is no longer in memory.")
+    return Response(data, media_type="image/jpeg" if name.endswith(".jpg") else "image/png", headers={"Cache-Control": "max-age=86400"})
+
+
+class PeopleRequest(BaseModel):
+    job_id: str
+    ranges: list[list[int]]
+    grade: bool = True
+
+
+@app.post("/api/client-people")
+def client_people(req: PeopleRequest):
+    try:
+        return pipeline.client_people(req.job_id, req.ranges, req.grade)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/clients/{client}/proxy/{name}")
+def client_proxy(client: str, name: str):
+    """A library file in a small form every browser can play."""
+    from services import compositor
+    try:
+        path = compositor.proxy(clients.load(client), name, UPLOADS_DIR)
+    except ValueError:
+        path = None
+    if not path:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(path)
+
+
+@app.get("/api/pictures/sources")
+def picture_sources():
+    return pictures.sources()
+
+
+class PictureRequest(BaseModel):
+    topic: str
+    search: str = ""
+    scene: str = ""
+    meaning: str = ""
+    source: str = "video"
+
+
+@app.post("/api/clients/{client}/picture")
+def find_picture(client: str, req: PictureRequest):
+    """Real footage, a generated picture or a free photo for one moment. Returns {"job"}; its result is {"file", "source"}."""
+    try:
+        pack = clients.load(client)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    ready = pictures.sources()
+    if req.source not in ready:
+        raise HTTPException(status_code=400, detail="Unknown picture source.")
+    if not ready[req.source]:
+        need = {"video": "PIXABAY_API_KEY (free at pixabay.com/api/docs)", "generate": "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (free at dash.cloudflare.com)"}[req.source]
+        raise HTTPException(status_code=400, detail=f"This needs a free key. Add {need} to the .env file.")
+    topic = req.topic.strip()[:40] or "picture"
+    scene = req.scene.strip()[:400] or topic
+
+    def run(report):
+        report({"video": "Looking through real footage", "generate": "Generating the picture", "photo": "Looking through free photos"}[req.source], 0.3)
+        got = pictures.find(pack, topic, req.search.strip()[:80] or topic, scene, req.meaning.strip()[:200] or scene, (req.source,))
+        if not got:
+            raise ValueError("Nothing that really fits was found. Describe the picture differently, or add your own.")
+        return got
+    return {"job": jobs.start(run)}
+
+
+class PremiereRequest(BaseModel):
+    job_id: str
+    name: str = ""
+
+
+@app.post("/api/export-premiere")
+def export_premiere(req: PremiereRequest):
+    """The rough cut as Final Cut Pro 7 XML, cutting the original footage (Premiere Pro, DaVinci Resolve)."""
+    try:
+        xml = pipeline.premiere(req.job_id, req.name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return Response(content=xml, media_type="application/xml",
+                    headers={"Content-Disposition": 'attachment; filename="reelix_rough_cut.xml"'})
+
+
+def uploaded_video(url: str) -> str:
+    """Resolves a /uploads/... URL, refusing anything outside the uploads folder."""
+    name = os.path.basename((url or "").split("?")[0])
+    path = os.path.join(UPLOADS_DIR, name)
+    if not name or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Source video file not found.")
+    return path
+
+
+class RotoRequest(BaseModel):
+    video_url: str
+    captions: list
+
+
+@app.post("/api/roto")
+def build_roto(req: RotoRequest):
+    """Person matte for the captions flagged `behind`, for the live preview."""
+    video = uploaded_video(req.video_url)
+
+    def run(report):
+        report("Loading the roto model", 0.0)
+        out = roto.matte_for(video, req.captions, UPLOADS_DIR, lambda f: report("Cutting out the person", f))
+        return {"matte_url": f"/uploads/{os.path.basename(out['path'])}", "suggest_y": out["suggest_y"],
+                "person_found": out["person_found"]}
+    return {"job": jobs.start(run)}
 
 
 class ExportSrtRequest(BaseModel):
@@ -198,32 +486,16 @@ class ExportVideoRequest(BaseModel):
 
 @app.post("/api/export-video")
 def export_video(req: ExportVideoRequest):
-    """
-    Renders video with burned-in ASS subtitles via FFmpeg.
-    Supports resolution options: original, 720p, 480p, 360p, 240p.
-    """
-    rel_path = req.video_url.lstrip("/")
-    abs_video_path = os.path.join(BASE_DIR, rel_path)
+    """Starts the final render. Returns {"job"}; its result is {"export_url", "resolution"}."""
+    video = uploaded_video(req.video_url)
 
-    if not os.path.exists(abs_video_path):
-        raise HTTPException(status_code=404, detail="Source video file not found.")
-
-    try:
-        exported_path = render_captioned_video(
-            video_path=abs_video_path,
-            captions=req.captions,
-            style_config=req.style,
-            output_dir=EXPORTS_DIR,
-            resolution=req.resolution or "original",
+    def run(report):
+        path = render_captioned_video(
+            video_path=video, captions=req.captions, style_config=req.style, output_dir=EXPORTS_DIR,
+            resolution=req.resolution or "original", matte_dir=UPLOADS_DIR, progress=report,
         )
-        export_filename = os.path.basename(exported_path)
-        return {
-            "export_url": f"/exports/{export_filename}",
-            "resolution": req.resolution or "original",
-        }
-    except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Video rendering failed: {str(e)}")
+        return {"export_url": f"/exports/{os.path.basename(path)}", "resolution": req.resolution or "original"}
+    return {"job": jobs.start(run)}
 
 
 # Supabase Integration Endpoints

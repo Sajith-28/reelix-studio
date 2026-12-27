@@ -1,0 +1,566 @@
+"""REELIX — upload → verbatim transcript → rough cut → captions, and re-cuts after the editor's changes."""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from services import asr, captions as cap, cutter, roughcut
+from services.audio import extract_audio, get_video_info
+from services.llm import ask_json
+from services.tanglish import dictionary, has_tamil
+
+BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+UPLOADS, PROJECTS, TEMP = (os.path.join(BASE, d) for d in ("uploads", "projects", "temp"))
+BATCH = 450  # words per AI request
+
+
+def _path(job_id):
+    if not re.fullmatch(r"[0-9a-f]{8,32}", job_id or ""):
+        raise ValueError("Unknown project.")
+    return os.path.join(PROJECTS, f"{job_id}.json")
+
+
+def load(job_id):
+    try:
+        with open(_path(job_id), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise ValueError("This project is no longer on the server. Upload the video again.") from None
+
+
+_saving = threading.RLock()  # held while a project is read, changed and written, so no change is lost between two writers
+
+
+def save(p):
+    os.makedirs(PROJECTS, exist_ok=True)
+    path = _path(p["job_id"])
+    with _saving:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(p, f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+
+
+# ───────────────────────────── saved projects ─────────────────────────────
+EDITS = ("plan", "options", "style", "name")  # what the editor changes without a new cut
+
+
+def _here(name):
+    return bool(name) and os.path.isfile(os.path.join(UPLOADS, os.path.basename(name)))
+
+
+def _keep_edits(p):
+    """Takes over what the editor saved while a long job was running, then writes the project."""
+    with _saving:
+        try:
+            now = load(p["job_id"])
+            p.update({k: now[k] for k in (*EDITS, "saved") if k in now})
+        except ValueError:
+            pass
+        save(p)
+
+
+def save_edits(job_id, edits, video=""):
+    """Remembers the editor's work. Captions belong to one cut, so they are only taken when they were made for the current one."""
+    with _saving:
+        p = load(job_id)
+        for k in EDITS:
+            if edits.get(k) is not None:
+                p[k] = {**(p.get("options") or {}), **edits[k]} if k == "options" else edits[k]
+        if edits.get("captions") is not None and os.path.basename(video.split("?")[0]) == p.get("cut"):
+            p["captions"] = edits["captions"]
+        p["saved"] = time.time()
+        save(p)
+    return {"saved": p["saved"]}
+
+
+def projects():
+    """Every project whose video is still in the uploads folder, newest first."""
+    names = os.listdir(UPLOADS) if os.path.isdir(UPLOADS) else []
+    out = []
+    for path in glob.glob(os.path.join(PROJECTS, "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                p = json.load(f)
+            cut, source = _here(p.get("cut")), _here(p.get("source"))
+            if not (cut or source):
+                continue
+            fps = p["fps"][0] / p["fps"][1]
+            out.append({"id": p["job_id"], "name": p.get("name") or os.path.splitext(p["filename"])[0], "filename": p["filename"], "client": p.get("client"),
+                        "duration": round(sum(b - a for a, b in p["segments"]) / fps, 1), "saved": max(p.get("saved") or 0, os.path.getmtime(path)),
+                        "revision": p.get("revision", 0), "cut": cut, "source": source,
+                        "size": sum(os.path.getsize(os.path.join(UPLOADS, n)) for n in names if p["job_id"] in n)})
+        except (OSError, ValueError, KeyError, TypeError, IndexError, ZeroDivisionError):
+            continue  # a half-written or foreign file is not a project
+    return sorted(out, key=lambda x: -x["saved"])
+
+
+def thumbnail(job_id):
+    """Small picture of a project (path), or None when its video is gone."""
+    p = load(job_id)
+    out = os.path.join(TEMP, f"thumb_{job_id}_{p.get('revision', 0)}.jpg")
+    if os.path.isfile(out):
+        return out
+    video = next((os.path.join(UPLOADS, n) for n in (p.get("cut"), p.get("source")) if _here(n)), None)
+    if not video:
+        return None
+    from services.audio import get_ffmpeg_bin
+    os.makedirs(TEMP, exist_ok=True)
+    look = "" if video.endswith(str(p.get("cut"))) else cutter.tone_map(p.get("transfer", ""))
+    subprocess.run([get_ffmpeg_bin(), "-y", "-v", "error", "-ss", "1", "-i", video, "-frames:v", "1", "-vf", f"scale=-2:320{look}", "-q:v", "4", out], capture_output=True, timeout=60)
+    return out if os.path.isfile(out) else None
+
+
+def reopen(report, job_id):
+    """A saved project as the editor left it. When only the original recording is left, the cut is made again from it."""
+    p = load(job_id)
+    if not _here(p.get("cut")):
+        if not _here(p.get("source")):
+            raise ValueError("The video files of this project were deleted from the uploads folder.")
+        _render(p, lambda s, f: report("Making the cut again", f), 0.0, 1.0)
+        _keep_edits(p)
+    return {**view(p), "style": p.get("style"), "name": p.get("name") or os.path.splitext(p["filename"])[0]}
+
+
+def _need_source(p):
+    if not _here(p.get("source")):
+        raise ValueError("The original video of this project was deleted from the uploads folder, so clips can no longer be added or removed. "
+                         "Titles, pictures and the Full HD export still work. Upload the video again to change the cut.")
+
+
+# ───────────────────────────── AI pass ─────────────────────────────
+
+def _script(words, first):
+    lines = []
+    for c, (a, b) in enumerate(roughcut.speech_chunks(words)):
+        pause = f"   (after {words[a]['start'] - words[a - 1]['end']:.1f}s without speech)" if a and words[a]["start"] - words[a - 1]["end"] >= 0.6 else ""
+        lines.append(f"[C{c} {words[a]['start']:.2f}-{words[b]['end']:.2f}]{pause}")
+        lines += [f"{first + i}\t{words[i]['start']:.2f}\t{'<sound>' if words[i].get('sound') else words[i]['text']}"
+                  + (f"\t(lasts {words[i]['end'] - words[i]['start']:.1f}s)" if roughcut.lingers(words[i]) else "") for i in range(a, b + 1)]
+    return "\n".join(lines)
+
+
+def _review_prompt(words, first, target, audio):
+    """The blooper hunt: one job only, so even the free models do it well."""
+    script = "the script of the language spoken" if target.strip().lower() == "tamil" else "Tanglish (English letters)"
+    listen = (
+        "Listen to the attached audio from start to end while following the transcript.\n\n"
+        'STEP 1, "fix": the recogniser tidies speech and HIDES mistakes: half words, words said twice and slips are missing from the '
+        "transcript. For each [C] stretch where you hear something different, give ALL words really spoken in that time span, in order, in "
+        + script + ', keyed by its number. Write a half word with a hyphen at the end. Example: you hear "indha video unga- ungalukku" but C5 '
+        'only says "indha video": {"5": ["indha", "video", "unga-"]}. Leave out stretches that are already right. Listen twice where a word is marked "(lasts …s)": '
+        "a half word or a second attempt often hides there, usually just before a pause.\n"
+        'STEP 2, "sounds": every line marked <sound> has a voice but no word. Answer for EVERY one, keyed by index: {"kind": "filler", '
+        '"text": "umm"}, or {"kind": "stammer", "text": "ro-"} for a broken word, or {"kind": "speech", "text": "exact words"} if real '
+        'words are missing there.\nSTEP 3, "respell": single words the recogniser misheard, corrected from the sound and the topic, keyed by index, '
+        "in " + script + ' (transcript "நீ joint" in a health video: {"37": "knee"}). Only real recognition errors.\nSTEP 4, ') if audio else ""
+    return (
+        "You are the editor of a talking-head Instagram Reel. The speaker recorded the script in ONE raw take, with mistakes, and expects you to "
+        "deliver a clean video in which nobody can tell anything went wrong. "
+        "The transcript has one word per line: index, start time, word. [C…] headers mark stretches of speech between pauses.\n\n"
+        + listen +
+        '"cuts": every range of indices to REMOVE:\n'
+        '- blooper: a sentence that is given up (often followed by "sorry", a pause, or the speaker checking the phone) and then said again. '
+        'Remove the WHOLE failed attempt from its first word, including "sorry", even when it is long and almost complete. If a line is said '
+        "three times, remove the first two.\n"
+        '- blooper: anything not meant for the audience: "sorry", "retake", "once more", "aduthadhu" / "next" as a cue, talk with the crew, '
+        'reading to oneself, a lone "so…" before a pause.\n'
+        "- stammer: a half word, a repeated word, or a wrong word corrected at once (unga- neenga). Remove the wrong part, keep the right one.\n"
+        "- filler: umm, uh, or vandhu / adhavadhu / like when they carry no meaning.\n"
+        "Never remove meaningful content, deliberate emphasis or Tamil word-doubling (chinna chinna). Two different sentences with a similar "
+        "structure are NOT a retake. FINAL CHECK: read only the words that remain, from start to end. They must form complete, natural sentences "
+        "with no idea said twice and no unfinished sentence; correct your cuts until that is true. If unsure about a cut, use confidence below 0.7.\n\n"
+        'Return only JSON: {"fix": {}, "sounds": {}, "respell": {}, "cuts": [{"from": 12, "to": 19, "type": "blooper", "confidence": 0.95, "reason": "short, '
+        'in English"}]}\n\nTranscript:\n' + _script(words, first))
+
+
+def _spelling_prompt(words, first, target):
+    lines = "\n".join(f"{first + i}\t{w['text']}" for i, w in enumerate(words) if not w.get("sound"))
+    say = ""
+    if target.strip().lower() == "tanglish":
+        d = dictionary()
+        known = {k: v for k, v in d.items() if k in {w["text"].strip(".,?!") for w in words}}
+        say = ('"say": the Tanglish spelling of EVERY word written in Tamil script, keyed by index. Tanglish is spoken Tamil typed in English '
+               "letters the way Tamil creators caption Reels: enna, romba, panreenga, sollunga, irukku, paathu, vandhu, seri. Spell what is "
+               "SPOKEN, never translate. English words written in Tamil letters get their normal English spelling, judged from the whole sentence "
+               "(வீடியோ → video, நீ ஜாயின்ட் → knee joint), with Tamil endings joined by a hyphen (video-la, client-ku). One entry per index; "
+               "do not repeat a neighbour's word or ending."
+               + (f" House spellings: {json.dumps(known, ensure_ascii=False)}" if known else "") + "\n\n")
+    return (say + '"keywords": indices of the punch words worth highlighting on screen, about one in every six words.\n\nReturn only JSON: {'
+            + ('"say": {"0": "vanakkam"}, ' if say else "") + '"keywords": [4, 9]}\n\nThe spoken words, one per line with their index:\n' + lines)
+
+
+def _second_listen(words, wav_path, spoken, db=None):
+    """([(word index, half word)], note) found by hearing every stretch on its own, first with the better engines, then with Groq."""
+    if not (asr.gemini_keys() or asr.get_key("SARVAM_API_KEY") or asr.get_key("GROQ_API_KEY")):
+        return [], None
+    samples, rate = asr.read_wav(wav_path)
+    if asr.get_key("SARVAM_API_KEY") or asr.gemini_keys():
+        try:
+            spans = roughcut.speech_chunks(words, gap=0.12)
+            heard = asr.listen_in_pieces(samples, rate, [(words[a]["start"], words[b]["end"]) for a, b in spans], spoken)
+            return roughcut.hidden_half_words(words, spans, heard), None
+        except Exception as e:  # an extra check must never cost the user the edit
+            print(f"[second listen] {str(e)[:160]}")
+    if asr.get_key("GROQ_API_KEY"):
+        try:
+            spans = roughcut.sound_spans(db if db is not None else roughcut.loudness(samples, rate))
+            return roughcut.half_words_by_sound(words, spans, asr.listen_in_pieces(samples, rate, spans, spoken, asr._groq)), None
+        except Exception as e:
+            print(f"[second listen] groq: {str(e)[:160]}")
+    return [], "The extra check for half words did not get through, so listen for those yourself."
+
+
+def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
+    """Annotates words in place (say, key). Returns (mistakes, engine or None, warning or None)."""
+    audio = None
+    try:
+        audio = asr.compressed(wav_path)
+    except asr.SpeechError:
+        pass
+    mistakes, fixes, engine, warning = [], [], None, None
+    extra = ThreadPoolExecutor(1)
+    listening = extra.submit(_second_listen, [dict(w) for w in words], wav_path, spoken, db)
+    for at in range(0, len(words), BATCH):
+        report("AI is listening for bloopers, this can take a minute or two", 0.45 + 0.2 * at / max(1, len(words)))
+        chunk = words[at:at + BATCH]
+        with ThreadPoolExecutor(2) as pool:
+            spelling = pool.submit(ask_json, _spelling_prompt(chunk, at, target), None, 20.0, True)
+            reply, who = ask_json(_review_prompt(chunk, at, target, bool(audio)), audio, patience=20 + len(chunk) * 0.08)
+            spelled = spelling.result()[0] or {}
+        say = spelled.get("say") if isinstance(spelled.get("say"), dict) else {}
+        for k, v in say.items():
+            if str(k).isdigit() and at <= int(k) < at + len(chunk) and isinstance(v, str) and v.strip() and not has_tamil(v) \
+                    and has_tamil(words[int(k)]["text"]):
+                words[int(k)]["say"] = v.strip()
+        for a, b in zip(chunk, chunk[1:]):  # "guidance-oda" + "oda": the ending was written twice
+            if a.get("say") and b.get("say") and a["say"].lower().endswith("-" + b["say"].lower()):
+                a["say"] = a["say"][: -len(b["say"]) - 1]
+        for k in spelled.get("keywords") or []:
+            if str(k).isdigit() and at <= int(k) < at + len(chunk):
+                words[int(k)]["key"] = True
+        if reply is None:
+            warning = f"AI review was skipped, so mistakes were found with the built-in rules only ({who[:240]})."
+            continue
+        engine = who
+        if who == "gemini-lite":
+            warning = ("Google's stronger free models are busy or used up for today, so a quick one reviewed this take. Bloopers and retakes are "
+                       "still found by the built-in rules. Have a quick look at the Cuts list.")
+        for c in reply.get("cuts") or []:
+            try:
+                i, j, conf = int(c["from"]), int(c["to"]), float(c.get("confidence", 0.8))
+            except (KeyError, TypeError, ValueError):
+                continue
+            kind = c.get("type") if c.get("type") in ("blooper", "stammer", "retake", "filler") else "retake"
+            if at <= i <= j < at + len(chunk):
+                mistakes.append({"type": kind, "i": i, "j": j, "confidence": round(max(0.0, min(1.0, conf)), 2),
+                                 "reason": str(c.get("reason") or kind.title())[:120]})
+        chunks = roughcut.speech_chunks(chunk)
+        for k, v in (reply.get("fix") if isinstance(reply.get("fix"), dict) and audio and who == "gemini" else {}).items():
+            k = str(k).lstrip("C")
+            texts = [t.strip() for t in v if isinstance(t, str) and t.strip()] if isinstance(v, list) else []
+            if not k.isdigit() or int(k) >= len(chunks) or not texts:
+                continue
+            a, b = chunks[int(k)]
+            now = [roughcut.norm(cap.display_word(w, target)) for w in chunk[a:b + 1] if not w.get("sound")]
+            speed = len(texts) / max(0.1, chunk[b]["end"] - chunk[a]["start"])
+            if len(texts) != len(now) and speed <= 8:  # same count = only a spelling opinion, keep the exact word times
+                fixes.append((at + a, at + b, texts))
+        for k, v in (reply.get("respell") if isinstance(reply.get("respell"), dict) and who == "gemini" else {}).items():
+            if str(k).isdigit() and at <= int(k) < at + len(chunk) and isinstance(v, str) and 0 < len(v.strip()) <= 30 and len(v.split()) <= 2:
+                w = words[int(k)]
+                if target.strip().lower() == "tamil":
+                    w["text"] = v.strip()
+                elif not w.get("sound") and not has_tamil(v):
+                    w["say"] = v.strip()
+        for k, v in (reply.get("sounds") if isinstance(reply.get("sounds"), dict) else {}).items():
+            w = words[int(k)] if str(k).isdigit() and at <= int(k) < at + len(chunk) else {}
+            if not w.get("sound") or not isinstance(v, dict) or not audio or who == "groq":
+                continue
+            text = str(v.get("text") or "").strip()
+            if v.get("kind") == "speech" and text:
+                w["text"] = text
+                del w["sound"]
+            elif v.get("kind") in ("filler", "stammer"):
+                w["kind"], w["text"] = v["kind"], text[:20] or "…"
+    report("Listening again for half words", 0.65)
+    half_words, note = listening.result()
+    extra.shutdown()
+    warning = " ".join(x for x in (warning, note) if x) or None
+    return _apply_fixes(words, mistakes, fixes, db, half_words), engine, warning
+
+
+def _apply_fixes(words, mistakes, fixes, db=None, half_words=()):
+    """Rewrites misheard stretches in place, keeping the AI's cuts attached to the words they were about."""
+    for i, w in enumerate(words):
+        w["_was"] = i
+    for a, b, texts in sorted(fixes, reverse=True):
+        words[a:b + 1] = roughcut.restore_chunk(words[a:b + 1], texts, db)
+    for host, new in half_words:
+        at = next((i for i, w in enumerate(words) if w.get("_was") == host), None)
+        # The reviewer may have put it back already ("unga-"); one is enough.
+        if at is None or any(w is not words[at] and w["start"] < new["end"] and w["end"] > new["start"] and not ("next" in new and w is words[min(at + 1, len(words) - 1)])
+                             for w in words):
+            continue
+        words[at]["end"] = new["start"]
+        new = dict(new)
+        resume = new.pop("next", None)
+        if resume is not None and at + 1 < len(words) and words[at + 1]["start"] < resume < words[at + 1]["end"]:
+            words[at + 1]["start"] = resume  # the full word really begins after the pause
+        words.insert(at + 1, new)
+    now = {w.pop("_was"): i for i, w in enumerate(words) if "_was" in w}
+    out = []
+    for m in mistakes:
+        left = [now[k] for k in range(m["i"], m["j"] + 1) if k in now]
+        if left:
+            out.append({**m, "i": min(left), "j": max(left)})
+    return out
+
+
+# ───────────────────────────── render + respond ─────────────────────────────
+
+def _fps(p):
+    from fractions import Fraction
+    return Fraction(*p["fps"])
+
+
+def _segments(p):
+    return roughcut.keep_segments(p["cuts"], p["words"], float(_fps(p)), p["total_frames"], p["overrides"])
+
+
+def _render(p, report, lo, hi):
+    """Writes the cut master for p['segments'] and drops this project's superseded renders."""
+    p["revision"] = p.get("revision", 0) + 1
+    name = f"cut_{p['job_id']}_{p['revision']}.mp4"
+    p["peaks"] = cutter.render_cut(os.path.join(UPLOADS, p["source"]), p["segments"], _fps(p), os.path.join(UPLOADS, name),
+                                   p["has_audio"], lambda f: report("Cutting the video", lo + (hi - lo) * f), p.get("transfer", ""))
+    p["cut"] = name
+    for old in glob.glob(os.path.join(UPLOADS, f"cut_{p['job_id']}_*")):
+        rev = re.match(rf"cut_{p['job_id']}_(\d+)", os.path.basename(old))
+        if rev and int(rev.group(1)) < p["revision"] - 1:  # the previous one may still be open in the browser
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+
+
+def _new_line(words, i):
+    """Transcript lines break where the speaker paused or finished a sentence."""
+    if i == 0:
+        return True
+    return words[i]["start"] - words[i - 1]["end"] >= 0.6 or bool(re.search(r"[.?!।]$", words[i - 1]["text"].strip()))
+
+
+def view(p, cards=None, warnings=()):
+    """What the editor UI needs; the server copy on disk stays the source of truth for cuts."""
+    fps = float(_fps(p))
+    tmap = roughcut.TimeMap(p["segments"], fps)
+    return {
+        "job_id": p["job_id"], "video_url": f"/uploads/{p['cut']}", "filename": p["filename"], "fps": fps,
+        "duration": round(tmap.duration, 3), "source_duration": round(p["total_frames"] / fps, 3),
+        "resolution": f"{p['width']}x{p['height']}", "source_language": p["language"], "target_language": p["target"],
+        "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
+        "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
+        "joints": tmap.joints(), "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
+        "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
+        "transcript": [{"i": i, "text": cap.display_word(w, p["target"]), "at": round(tmap.to_edit(w["start"]), 3),
+                        "src": round(w["start"], 2), "line": _new_line(p["words"], i),
+                        "cut": tmap.kept(w["start"], w["end"]) < 0.5} for i, w in enumerate(p["words"])],
+    }
+
+
+def process(report, job_id, source, filename, spoken, target, settings, keyterms, client=None):
+    path = os.path.join(UPLOADS, source)
+    report("Reading the video", 0.02)
+    info = get_video_info(path)
+    if not info["duration"] or not info.get("has_video", True):
+        raise ValueError("This file could not be read as a video.")
+    if not info.get("has_audio", True):
+        raise ValueError("This video has no audio track, so there is nothing to transcribe.")
+    fps = cutter.edit_fps(info["fps"])
+    wav = os.path.join(TEMP, f"audio_{job_id}.wav")
+    try:
+        extract_audio(path, wav)
+        report("Transcribing every word", 0.1)
+        heard = asr.transcribe(wav, spoken, keyterms)
+        samples, rate = asr.read_wav(wav)
+        db = roughcut.loudness(samples, rate)
+        words = roughcut.fit_words_to_sound(heard["words"], db)
+        more = asr.fill_gaps(samples, rate, words, spoken)
+        if more:
+            words = roughcut.fit_words_to_sound(more, db)
+        cfg = roughcut.settings_with_defaults(settings)
+        mistakes, ai_engine, warning = ai_pass(words, wav, target, report, db, spoken)
+        merged = roughcut.merge_mistakes(roughcut.find_mistakes(words) + roughcut.find_bloopers(words), mistakes, ai_engine == "gemini", len(words), words)
+
+        report("Finding silences frame by frame", 0.66)
+    finally:
+        if os.path.exists(wav):
+            os.remove(wav)
+    total = max(1, int(info["duration"] * float(fps)))
+    p = {"job_id": job_id, "source": source, "filename": filename, "language": heard["language"], "target": target,
+         "engine": heard["engine"], "ai_engine": ai_engine, "width": info["width"], "height": info["height"], "transfer": info.get("transfer", ""), "client": client,
+         "has_audio": True, "fps": [fps.numerator, fps.denominator], "total_frames": total, "words": words, "mistakes": merged,
+         "db": [round(float(v), 1) for v in db], "settings": cfg, "overrides": {}, "cuts": [], "captions": []}
+    _detect(p)
+    if client:
+        from services import studio
+        tail = studio.after_goodbye(words)
+        p["overrides"] = {str(i): "cut" for i in tail}
+        last = tail[0] - 1 if tail else len(words) - 1
+        p["cuts"] = [c for c in p["cuts"] if not (c["type"] == "silence" and c["start"] > words[last]["end"])]
+        p["cuts"].append({"type": "silence", "start": round(words[last]["end"] + 0.3, 3), "end": total / float(fps), "confidence": 1.0,
+                          "reason": "After the goodbye", "id": "after-goodbye", "enabled": words[last]["end"] + 0.5 < total / float(fps)})
+    p["segments"] = _segments(p)
+    tmap = roughcut.TimeMap(p["segments"], float(fps))
+    report("Writing captions", 0.7)
+    cards, warn2 = cap.build(words, tmap, target, p["language"])
+    p["captions"] = cap.finish(cards, tmap.duration)
+    if client:
+        report("Planning the titles", 0.72)
+        p["plan"], p["options"], plan_note = studio.make_plan(p, tmap)
+        warn2 = " ".join(x for x in (warn2, plan_note) if x) or None
+    _render(p, report, 0.75, 1.0)
+    save(p)
+    return view(p, warnings=(warning, warn2, *(f"{n} (used the next engine)" for n in heard["notes"])))
+
+
+def _detect(p):
+    import numpy as np
+    fps, db = float(_fps(p)), np.array(p["db"])
+    duration = p["total_frames"] / fps
+    p["cuts"] = roughcut.finalize_cuts(
+        roughcut.silence_cuts(db, p["words"], fps, duration, p["settings"])
+        + roughcut.mistake_cuts(p["mistakes"], p["words"], db, duration, p["settings"]), p["cuts"])
+
+
+def recut(report, job_id, cards, enabled, overrides, settings):
+    """Applies toggles / struck words / new silence settings, keeping every caption edit already made."""
+    p = load(job_id)
+    fps = float(_fps(p))
+    old_segments = p["segments"]
+    old = roughcut.TimeMap(old_segments, fps)
+    for c in p["cuts"]:
+        if c["id"] in enabled:
+            c["enabled"] = bool(enabled[c["id"]])
+    if settings:
+        p["settings"] = roughcut.settings_with_defaults({**p["settings"], **settings})
+        _detect(p)
+    p["overrides"] = {str(int(k)): v for k, v in (overrides or {}).items() if v in ("keep", "cut")}
+    p["segments"] = _segments(p)
+    if p["segments"] == old_segments:
+        p["captions"] = cards
+        _keep_edits(p)
+        return view(p, cards)
+    new = roughcut.TimeMap(p["segments"], fps)
+    _need_source(p)
+    report("Moving your captions to the new cut", 0.05)
+    moved = cap.carry_over(cards, old, new)
+    back = {i for i, w in enumerate(p["words"])
+            if old.kept(w["start"], w["end"]) < 0.5 <= new.kept(w["start"], w["end"])}
+    warn = None
+    if back:
+        extra, warn = cap.build(p["words"], new, p["target"], p["language"], only=back)
+        moved += extra
+    p["captions"] = cap.finish(moved, new.duration)
+    _render(p, report, 0.1, 1.0)
+    _keep_edits(p)
+    return view(p, warnings=(warn,))
+
+
+def client_still(job_id, plan, options, t):
+    """(JPEG bytes, boxes) of one moment with an unsaved plan, for editing directly on the picture."""
+    from services import compositor
+    p = load(job_id)
+    if not p.get("client"):
+        raise ValueError("This project was made without a client style.")
+    p["plan"], p["options"] = plan, {**(p.get("options") or {}), **options}
+    return compositor.still(p, os.path.join(UPLOADS, p["cut"]), roughcut.TimeMap(p["segments"], float(_fps(p))), t)
+
+
+def _client_project(job_id, plan, options):
+    p = load(job_id)
+    if not p.get("client"):
+        raise ValueError("This project was made without a client style.")
+    p["plan"], p["options"] = plan, {**(p.get("options") or {}), **options}
+    if not os.path.isfile(os.path.join(UPLOADS, p["cut"])):
+        raise ValueError("The video files of this edit were deleted. Click the back arrow and upload the video again.")
+    return p, os.path.join(UPLOADS, p["cut"]), roughcut.TimeMap(p["segments"], float(_fps(p)))
+
+
+def client_layers(job_id, plan, options, quick=False):
+    """Titles as animated sheets, camera moves and timing: what the editor lays over the clean video while playing."""
+    from services import compositor
+    return compositor.layers(*_client_project(job_id, plan, options), quick)
+
+
+_preparing = threading.Lock()  # two requests for the same preview must never write it at the same time
+
+
+def client_prepare(report, job_id, plan, options, fresh=False):
+    """Makes what live editing needs once per cut: the clean video, and the person cut out wherever something passes behind."""
+    from services import compositor, studio
+    p, video, tmap = _client_project(job_id, plan, options)
+    stem = f"preview_{os.path.splitext(p['cut'])[0][4:]}"
+    name = f"{stem}{'' if p['options'].get('grade') else '_plain'}.mp4"
+    out = os.path.join(UPLOADS, name)
+    behind = [(e["start"], e["end"]) for e in studio.timed(plan, p["words"], tmap) if compositor.is_back(e)]
+    asked = time.time()
+    with _preparing:
+        # `fresh`: the player could not show the file, so it is made again, unless somebody just did
+        if not os.path.isfile(out) or (fresh and os.path.getmtime(out) < asked):
+            compositor.plate(p, video, out, tmap, p["options"], lambda s, f: report(s, f * (0.6 if behind else 1.0)))
+        for old in glob.glob(os.path.join(UPLOADS, f"preview_{job_id}_*.mp4")) + glob.glob(os.path.join(UPLOADS, f"plate_{job_id}_*.mp4")):
+            rev = re.match(rf"preview_{job_id}_(\d+)", os.path.basename(old))
+            if ".part" not in old and (not rev or int(rev.group(1)) < p.get("revision", 1) - 1):  # the previous one may still be on screen
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+    if behind:
+        compositor.person_mattes(video, behind, float(_fps(p)), os.path.splitext(video)[0] + ".people", lambda f: report("Cutting out the person", 0.6 + 0.4 * f))
+    return {"url": f"/uploads/{name}?v={int(os.path.getmtime(out))}"}
+
+
+def client_people(job_id, ranges, grade=True):
+    from services import clients, compositor
+    p = load(job_id)
+    return compositor.people(os.path.join(UPLOADS, p["cut"]), ranges, clients.load(p["client"]) if p.get("client") else None, {**(p.get("options") or {}), "grade": grade})
+
+
+def client_render(report, job_id, plan, options, full, out_dir, quality="full"):
+    """Renders the client edit of the current cut and remembers the plan."""
+    from services import compositor
+    with _saving:
+        p = load(job_id)
+        if not p.get("client"):
+            raise ValueError("This project was made without a client style.")
+        if full and quality == "4k" and not _here(p.get("source")):
+            raise ValueError("The original 4K video was deleted from the uploads folder. Export in Full HD instead, or upload the video again.")
+        p["plan"], p["options"] = plan, {**(p.get("options") or {}), **options}
+        p["draft"] = p.get("draft", 0) + (0 if full else 1)
+        save(p)
+    tmap = roughcut.TimeMap(p["segments"], float(_fps(p)))
+    name = f"client_{job_id}_{'final' if full else p['draft']}.mp4"
+    elements = compositor.render(p, os.path.join(UPLOADS, p["cut"]), os.path.join(out_dir, name), tmap, quality if full else "draft", report,
+                                 os.path.join(UPLOADS, p["source"]))
+    if not full:
+        for old in glob.glob(os.path.join(out_dir, f"client_{job_id}_*.mp4")):
+            n = re.search(r"_(\d+)\.mp4$", old)
+            if n and int(n.group(1)) < p["draft"] - 1:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+    return {"url": f"/{'exports' if full else 'uploads'}/{name}", "elements": [{"id": e["id"], "start": round(e["start"], 2), "end": round(e["end"], 2)} for e in elements]}
+
+
+def premiere(job_id, name):
+    p = load(job_id)
+    return cutter.premiere_xml(name or p["filename"], os.path.join(UPLOADS, p["source"]), p["filename"], p["segments"],
+                               _fps(p), p["width"], p["height"], p["total_frames"], p["has_audio"])
+

@@ -2,7 +2,8 @@
   "categories": {
     "impact": "Impact & Viral",
     "clean": "Clean & Modern",
-    "editorial": "Aesthetic & Editorial"
+    "editorial": "Aesthetic & Editorial",
+    "tamil": "Tamil Script"
   },
   "fonts": [
     {
@@ -26,6 +27,17 @@
       "defaultWeight": 400
     },
     {
+      "family": "Archivo Expanded",
+      "category": "impact",
+      "tagline": "Wide & loud",
+      "weights": [
+        800,
+        900
+      ],
+      "italics": [],
+      "defaultWeight": 900
+    },
+    {
       "family": "Bebas Neue",
       "category": "impact",
       "tagline": "Tall condensed",
@@ -39,6 +51,16 @@
       "family": "Dela Gothic One",
       "category": "impact",
       "tagline": "Heavy poster",
+      "weights": [
+        400
+      ],
+      "italics": [],
+      "defaultWeight": 400
+    },
+    {
+      "family": "Impact",
+      "category": "impact",
+      "tagline": "Ameens style",
       "weights": [
         400
       ],
@@ -80,6 +102,16 @@
       "defaultWeight": 400
     },
     {
+      "family": "Luckiest Guy",
+      "category": "impact",
+      "tagline": "Comic punch",
+      "weights": [
+        400
+      ],
+      "italics": [],
+      "defaultWeight": 400
+    },
+    {
       "family": "Oswald",
       "category": "impact",
       "tagline": "Classic title",
@@ -102,11 +134,33 @@
       "defaultWeight": 900
     },
     {
+      "family": "Bricolage Grotesque",
+      "category": "clean",
+      "tagline": "Indie creator",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
       "family": "Inter",
       "category": "clean",
       "tagline": "Minimal UI",
       "weights": [
         700,
+        800,
+        900
+      ],
+      "italics": [],
+      "defaultWeight": 900
+    },
+    {
+      "family": "Inter Tight",
+      "category": "clean",
+      "tagline": "Podcast clean",
+      "weights": [
+        600,
         800,
         900
       ],
@@ -221,6 +275,16 @@
       "defaultWeight": 700
     },
     {
+      "family": "Caveat",
+      "category": "editorial",
+      "tagline": "Handwritten note",
+      "weights": [
+        700
+      ],
+      "italics": [],
+      "defaultWeight": 700
+    },
+    {
       "family": "Clash Display",
       "category": "editorial",
       "tagline": "Fashion display",
@@ -286,7 +350,10 @@
       "weights": [
         900
       ],
-      "italics": [],
+      "italics": [
+        700,
+        900
+      ],
       "defaultWeight": 900
     },
     {
@@ -299,6 +366,38 @@
       ],
       "italics": [],
       "defaultWeight": 800
+    },
+    {
+      "family": "Anek Tamil",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd modern",
+      "weights": [
+        700,
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Baloo Thambi 2",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd rounded",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
+    },
+    {
+      "family": "Catamaran",
+      "category": "tamil",
+      "tagline": "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd heavy",
+      "weights": [
+        700,
+        900
+      ],
+      "italics": [],
+      "defaultWeight": 900
     }
   ]
 }

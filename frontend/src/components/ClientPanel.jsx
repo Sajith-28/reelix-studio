@@ -1,0 +1,286 @@
+/**
+ * REELIX — titles and pictures of a client edit.
+ * Every change shows on the video at once, and the export is drawn from the same plan.
+ */
+
+import { useEffect, useState } from 'react';
+import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
+import { canSplit, linesOf, splitLine, textOf, retype } from '../lib/clientStage';
+import { slotName, slotOf, withFont } from './ClientStage';
+import ClipTrimmer from './ClipTrimmer';
+import FontMenu from './FontMenu';
+
+const KINDS = {
+  pair: 'Two-line title', accent: 'Lime title', price: 'Price jump', model: 'Model name', specs: 'Specs', best: 'Gold title',
+  media: 'Picture', follow: 'Follow button', bye: 'Goodbye',
+};
+const LAYOUTS = { behind: 'Top, behind', full: 'Full screen', card: 'Place freely' };
+const NEW_FILE = { unsure: false, enabled: true, px: 0, py: 0, pz: 1, c0: null, c1: null };
+const input = 'w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500';
+
+export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek }) {
+  const [library, setLibrary] = useState([]);
+  const [sources, setSources] = useState({});
+  const [working, setWorking] = useState(null);
+  const [error, setError] = useState(null);
+  const base = `/api/clients/${project.client}/library`;
+
+  useEffect(() => {
+    apiFetch(base).then((r) => (r.ok ? r.json() : [])).then(setLibrary).catch(() => setLibrary([]));
+  }, [base, plan]);
+  useEffect(() => {
+    apiFetch('/api/pictures/sources').then((r) => (r.ok ? r.json() : {})).then(setSources).catch(() => setSources({}));
+  }, []);
+  const [open, part] = (selected || '').split('/');
+  const setOpen = onSelect;
+  const [fontFor, setFontFor] = useState(null); // "e4/top" while its font list is open
+
+  // Something picked on the video is brought into view here
+  useEffect(() => { if (open) document.getElementById(`title-${open}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [open]);
+  const change = onElement;
+  const time = (id) => times.find((t) => t.id === id);
+
+  const send = async (id, path, options_) => {
+    setWorking(id);
+    setError(null);
+    try {
+      const res = await apiFetch(path, options_);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'That did not work.');
+      change(id, { ...NEW_FILE, file: data.file, source: 'own' });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setWorking(null);
+    }
+  };
+  const upload = (e, file) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('tags', e.query || '');
+    form.append('layout', e.layout);
+    send(e.id, base, { method: 'POST', body: form });
+  };
+  // Real footage, a generated picture or a free photo, chosen for what the sentence means.
+  const find = async (e, source) => {
+    setWorking(e.id);
+    setError(null);
+    try {
+      const got = await runJob(`/api/clients/${project.client}/picture`, { topic: e.query, search: e.search || '', scene: e.scene || '', meaning: e.meaning || '', source });
+      change(e.id, { ...NEW_FILE, file: got.file, source: got.source, unsure: !got.checked });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setWorking(null);
+    }
+  };
+  // New elements start on the word under the playhead.
+  const add = (type) => {
+    const words = (project.transcript || []).filter((w) => !w.cut);
+    const now = onSeek();
+    const at = words.reduce((best, w, i) => (Math.abs(w.at - now) < Math.abs(words[best].at - now) ? i : best), 0);
+    const id = `n${Date.now()}`;
+    const span = { w0: words[at]?.i ?? 0, w1: words[Math.min(words.length - 1, at + 3)]?.i ?? 0, enabled: true, id };
+    onPlan([...plan, type === 'model' ? { ...span, type, text: 'M1 Air', behind: options.spec_style === 'gold' } : type === 'media' ? { ...span, type, layout: 'behind', query: '', scene: '', file: null } : { ...span, type, top: 'Top', bottom: 'Bottom' }]);
+    setOpen(id);
+  };
+
+  const sorted = [...plan].sort((a, b) => a.w0 - b.w0);
+  const missing = plan.filter((e) => e.type === 'media' && e.enabled !== false && !e.file).length;
+
+  return (
+    <aside className="w-80 xl:w-96 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-800">
+        <h2 className="text-base font-bold text-slate-100">{project.clientName} style</h2>
+        <p className="text-xs text-slate-400 mt-0.5">{plan.filter((e) => e.enabled !== false).length} titles and pictures</p>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {error && <p role="alert" className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">{error}</p>}
+        {missing > 0 && <p className="text-xs text-amber-200">{missing} picture{missing > 1 ? 's' : ''} still empty. Empty pictures are left out.</p>}
+        {sorted.map((e) => {
+          const t = time(e.id);
+          const on = e.enabled !== false;
+          const label = e.type === 'media' ? e.query || 'Choose a picture' : e.type === 'specs' ? e.lines.map((l) => l.text).join(', ')
+            : e.type === 'follow' ? 'FOLLOW' : e.text || [e.top, e.bottom].filter(Boolean).join(' ');
+          return (
+            <div key={e.id} id={`title-${e.id}`} className={`rounded-xl border ${open === e.id ? 'border-emerald-500/60 bg-slate-950/60' : 'border-slate-800 bg-slate-950/40'} ${on ? '' : 'opacity-50'}`}>
+              <div className="flex items-center gap-2 p-2.5">
+                <input type="checkbox" className="accent-emerald-400" checked={on} aria-label={`Show ${label}`} onChange={(ev) => change(e.id, { enabled: ev.target.checked })} />
+                <button className="flex-1 min-w-0 text-left cursor-pointer" aria-expanded={open === e.id}
+                  onClick={() => { setOpen(open === e.id ? null : e.id); if (t) onSeek(Math.min(t.start + 0.6, (t.start + t.end) / 2)); }}>
+                  <span className="block text-sm font-semibold text-slate-100 truncate">{label}</span>
+                  <span className="block text-xs text-slate-400">{KINDS[e.type]}{e.type === 'media' ? `, ${LAYOUTS[e.layout].toLowerCase()}` : ''}{e.type === 'media' && !e.file ? ', empty' : ''}{e.unsure && <b className="text-amber-300"> · check the picture</b>}{e.check && <b className="text-amber-300"> · check the numbers</b>}</span>
+                </button>
+                <span className="text-xs tabular-nums text-slate-400">{t ? `${t.start.toFixed(1)}s` : 'off'}</span>
+              </div>
+              {open === e.id && (
+                <div className="px-3 pb-3 space-y-2.5">
+                  {e.type !== 'media' && linesOf(e).map((line) => {
+                    const keys = e.split?.includes(line) ? textOf(e, line).trim().split(/\s+/).map((_, i) => `${line}.${i}`) : [line];
+                    return (
+                      <div key={line} className="space-y-1.5">
+                        {keys.map((key) => {
+                          const id = `${e.id}/${key}`;
+                          const q = e.parts?.[key] || {};
+                          const mine = part === key;
+                          return (
+                            <div key={key} className={`rounded-lg p-1.5 -mx-1.5 ${mine ? 'bg-sky-500/10 ring-1 ring-sky-500/50' : ''}`}>
+                              <div className="flex gap-1.5">
+                                <input className={input} value={textOf(e, key)} maxLength={24} aria-label="Text" onFocus={() => (linesOf(e).length > 1 || keys.length > 1) && onSelect(id)}
+                                  onChange={(ev) => change(e.id, retype(e, key, key.includes('.') ? ev.target.value.replace(/\s+/g, '') || '_' : ev.target.value))} />
+                                <button type="button" aria-expanded={fontFor === id} onClick={() => setFontFor(fontFor === id ? null : id)}
+                                  className={`px-2.5 rounded-md text-xs font-semibold border cursor-pointer ${fontFor === id ? 'border-sky-400 text-sky-200' : 'border-slate-700 text-slate-200 hover:border-slate-500'}`}>Font</button>
+                              </div>
+                              {fontFor === id && (
+                                <div className="pt-2">
+                                  <FontMenu client={project.client} clientName={project.clientName} value={q.font || ''} slot={slotOf(e, key)} slotName={slotName(e)} onSaved={onFontSaved}
+                                    onPick={(font) => change(e.id, { parts: withFont(e, [key], font) })} />
+                                </div>
+                              )}
+                              {mine && (
+                                <div className="pt-2 space-y-2">
+                                  <Slider label="Size of this one" value={Math.round((q.size || 1) * 100)} min={20} max={400} unit="%" onChange={(v) => change(e.id, { parts: { ...e.parts, [key]: { ...q, size: v / 100 } } })} />
+                                  <Slider label="Angle of this one" value={Math.round(q.rot || 0)} min={-180} max={180} unit="°" onChange={(v) => change(e.id, { parts: { ...e.parts, [key]: { ...q, rot: v } } })} />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {canSplit(e, line) && (
+                          <button type="button" onClick={() => { change(e.id, splitLine(e, line)); onSelect(e.id); }} className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">
+                            {e.split?.includes(line) ? 'Join the words again' : 'Split into words'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {(e.type === 'media' ? e.layout === 'card' : e.type !== 'follow') && (
+                    <label className="flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+                      <input type="checkbox" className="accent-emerald-400" checked={Boolean(e.behind)} onChange={(ev) => change(e.id, { behind: ev.target.checked })} />
+                      Behind the person
+                    </label>
+                  )}
+                  {e.type === 'media' && (
+                    <>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {Object.entries(LAYOUTS).map(([k, name]) => (
+                          <button key={k} onClick={() => change(e.id, { layout: k, ...(k === 'card' && e.behind === undefined ? { behind: true, cx: 0.5, cy: 0.2 } : {}) })}
+                            className={`px-1 py-1.5 rounded-md text-xs font-semibold border cursor-pointer ${e.layout === k ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700 text-slate-300 hover:border-slate-500'}`}>
+                            {name}
+                          </button>
+                        ))}
+                      </div>
+                      {e.file && (/\.(mp4|mov|webm|m4v)$/i.test(e.file) ? (
+                        <ClipTrimmer key={e.file} src={resolveMediaUrl(`/api/clients/${project.client}/proxy/${encodeURIComponent(e.file)}`)} c0={e.c0} c1={e.c1} spoken={t?.spoken || 2}
+                          onChange={(c0, c1) => change(e.id, { c0, c1, t1: null })} />
+                      ) : <img src={resolveMediaUrl(`${base}/${encodeURIComponent(e.file)}`)} alt="" className="w-full h-28 object-cover rounded-lg bg-black" />)}
+                      {e.file && (
+                        <Slider label="Zoom into the picture" value={e.pz || 1} min={1} max={4} step={0.05} unit="×" onChange={(v) => change(e.id, { pz: v })} />
+                      )}
+                      {e.file && e.layout === 'behind' && <Slider label="Height" value={Math.round((e.h || 0.315) * 100)} min={16} max={60} unit="%" onChange={(v) => change(e.id, { h: v / 100 })} />}
+                      {e.file && e.layout === 'card' && <Slider label="Size" value={Math.round((e.cw || 0.76) * 100)} min={20} max={100} unit="%" onChange={(v) => change(e.id, { cw: v / 100 })} />}
+                      <label className="block text-xs text-slate-400">Topic
+                        <input className={input} value={e.query} placeholder="video editing" onChange={(ev) => change(e.id, { query: ev.target.value })} />
+                      </label>
+                      <label className="block text-xs text-slate-400">What the picture should show
+                        <textarea rows={3} className={`${input} resize-none`} value={e.scene || ''} placeholder="a delighted customer buying a laptop on the spot"
+                          onChange={(ev) => change(e.id, { scene: ev.target.value, meaning: ev.target.value, search: '' })} />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[['video', 'Find real video'], ['generate', 'Generate picture']].map(([k, name]) => (
+                          <button key={k} onClick={() => find(e, k)} disabled={!e.query || working === e.id} title={sources[k] ? '' : 'Needs a free key in the .env file'}
+                            className="py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:opacity-40">
+                            {working === e.id ? 'Working…' : name}
+                          </button>
+                        ))}
+                        <label className="text-center py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer">
+                          Use my own
+                          <input type="file" accept="image/*,video/*" className="hidden" disabled={working === e.id}
+                            onChange={(ev) => ev.target.files?.[0] && upload(e, ev.target.files[0])} />
+                        </label>
+                        <button onClick={() => find(e, 'photo')} disabled={!e.query || working === e.id}
+                          className="py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer disabled:opacity-40">
+                          Free photo
+                        </button>
+                      </div>
+                      {library.length > 0 && (
+                        <label className="block text-xs text-slate-400">From the library
+                          <select className={input} value={e.file || ''} onChange={(ev) => change(e.id, { ...NEW_FILE, file: ev.target.value || null })}>
+                            <option value="">None</option>
+                            {library.map((m) => <option key={m.file} value={m.file}>{m.tags.join(', ') || m.file}</option>)}
+                          </select>
+                        </label>
+                      )}
+                    </>
+                  )}
+                  {t && (
+                    <div className="grid grid-cols-2 gap-2">
+                      {[['t0', 'Starts', t.start], ['t1', 'Ends', t.end]].map(([k, name, auto]) => (
+                        <label key={k} className="text-xs text-slate-400">{name} (s)
+                          <input type="number" step="0.1" min="0" className={input} value={e[k] ?? Math.round(auto * 100) / 100} onChange={(ev) => change(e.id, { [k]: ev.target.value === '' ? null : Number(ev.target.value) })} />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {e.type !== 'media' && (
+                    <Slider label="Size of the whole title" value={Math.round((e.size || 1) * 100)} min={20} max={400} unit="%" onChange={(v) => change(e.id, { size: v / 100 })} />
+                  )}
+                  {(e.type !== 'media' || e.layout === 'card') && (
+                    <Slider label="Angle" value={Math.round(e.rot || 0)} min={-180} max={180} unit="°" onChange={(v) => change(e.id, { rot: v })} />
+                  )}
+                  {[e.dx, e.dy, e.px, e.py, e.cx, e.cy, e.rot, ...Object.values(e.parts || {}).flatMap((q) => [q.dx, q.dy, q.rot])].some((v) => v) && (
+                    <button onClick={() => change(e.id, { dx: 0, dy: 0, px: 0, py: 0, cx: null, cy: null, rot: 0, ...(e.parts ? { parts: Object.fromEntries(Object.entries(e.parts).map(([k, q]) => [k, { font: q.font, size: q.size }])) } : {}) })} className="mr-4 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">Original position</button>
+                  )}
+                  <button onClick={() => onPlan(plan.filter((x) => x.id !== e.id))} className="text-xs font-semibold text-rose-300 hover:text-rose-200 cursor-pointer">Delete</button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div className="flex gap-2 pt-1">
+          {[['pair', 'Add title'], ['model', 'Add model'], ['media', 'Add picture']].map(([k, name]) => (
+            <button key={k} onClick={() => add(k)} className="flex-1 py-2 rounded-lg text-xs font-bold text-slate-200 border border-dashed border-slate-600 hover:border-emerald-500 cursor-pointer">{name}</button>
+          ))}
+        </div>
+
+        <fieldset className="mt-3 pt-3 border-t border-slate-800 space-y-2 text-sm text-slate-200">
+          <legend className="sr-only">Look</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {[['gold', 'Premium look'], ['lime', 'Budget look']].map(([k, name]) => (
+              <button key={k} onClick={() => { onOptions({ ...options, spec_style: k, dark_edges: k === 'gold' }); onPlan(plan.map((e) => (e.type === 'model' ? { ...e, behind: k === 'gold' } : e))); }}
+                className={`py-2 rounded-lg text-xs font-bold border cursor-pointer ${options.spec_style === k ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700 text-slate-300'}`}>
+                {name}
+              </button>
+            ))}
+          </div>
+          {[['grade', 'Colour grade'], ['dark_edges', 'Dark edges'], ['zoom', 'Zooms'], ['logo', 'Logo'], ['endcard', 'Contact card at the end']].map(([k, name]) => (
+            <label key={k} className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" className="accent-emerald-400" checked={options[k] !== false} onChange={(ev) => onOptions({ ...options, [k]: ev.target.checked })} />
+              {name}
+            </label>
+          ))}
+          {options.logo !== false && (
+            <div className="space-y-1">
+              <Slider label="Logo size" value={Math.round((options.logo_w || 0.215) * 100)} min={6} max={90} unit="%" onChange={(v) => onOptions({ ...options, logo_w: v / 100 })} />
+              {(options.logo_x != null || options.logo_rot) && (
+                <button onClick={() => onOptions({ ...options, logo_x: null, logo_y: null, logo_w: null, logo_rot: 0 })} className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">Original logo position</button>
+              )}
+            </div>
+          )}
+          <p className="text-xs text-slate-400 leading-relaxed">Click anything on the video to move, resize or turn it. Double-click a title to retype it. Hold Ctrl to switch off snapping.</p>
+        </fieldset>
+      </div>
+
+    </aside>
+  );
+}
+
+function Slider({ label, value, min, max, step = 1, unit, onChange }) {
+  return (
+    <label className="block text-xs text-slate-400">
+      <span className="flex justify-between"><span>{label}</span><span className="tabular-nums text-slate-200">{Math.round(value * 100) / 100}{unit}</span></span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(ev) => onChange(Number(ev.target.value))} className="w-full accent-emerald-400 cursor-pointer" />
+    </label>
+  );
+}

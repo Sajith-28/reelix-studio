@@ -70,11 +70,24 @@ SOURCES = [
     ("Unbounded", [{"var": GF + "unbounded/Unbounded[wght].ttf", "weight": w} for w in (700, 800, 900)]),
     ("Bodoni Moda", [{"var": GF + "bodonimoda/BodoniModa[opsz,wght].ttf", "weight": 700, "axes": {"opsz": 28}},
                      {"var": GF + "bodonimoda/BodoniModa-Italic[opsz,wght].ttf", "weight": 600, "italic": True, "axes": {"opsz": 28}}]),
+    # Tamil script
+    ("Anek Tamil", [{"var": GF + "anektamil/AnekTamil[wdth,wght].ttf", "weight": w, "axes": {"wdth": 100}} for w in (700, 800)]),
+    ("Catamaran", [{"var": GF + "catamaran/Catamaran[wght].ttf", "weight": w} for w in (700, 900)]),
+    ("Baloo Thambi 2", [{"var": GF + "baloothambi2/BalooThambi2[wght].ttf", "weight": 800}]),
+    # Reels trend faces
+    ("Archivo Expanded", [{"var": GF + "archivo/Archivo[wdth,wght].ttf", "weight": w, "axes": {"wdth": 125}} for w in (800, 900)]),
+    ("Inter Tight", [{"var": GF + "intertight/InterTight[wght].ttf", "weight": w} for w in (600, 800, 900)]),
+    ("Bricolage Grotesque", [{"var": GF + "bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf", "weight": 800,
+                              "axes": {"opsz": 48, "wdth": 100}}]),
+    ("Playfair Display", [{"var": GF + "playfairdisplay/PlayfairDisplay-Italic[wght].ttf", "weight": w, "italic": True} for w in (700, 900)]),
+    ("Luckiest Guy", [{"src": GF + "../apache/luckiestguy/LuckiestGuy-Regular.ttf", "weight": 400}]),
+    ("Caveat", [{"var": GF + "caveat/Caveat[wght].ttf", "weight": 700}]),
 ]
 
 # Picker metadata. Families found on disk but not listed here fall into "clean".
 LIBRARY = {
     "Anton": ("impact", "Hormozi punch"),
+    "Impact": ("impact", "Ameens style"),
     "Archivo Black": ("impact", "Viral headline"),
     "Dela Gothic One": ("impact", "Heavy poster"),
     "Bebas Neue": ("impact", "Tall condensed"),
@@ -100,8 +113,17 @@ LIBRARY = {
     "Cormorant Garamond": ("editorial", "Whisper serif"),
     "Bodoni Moda": ("editorial", "Vogue serif"),
     "Italiana": ("editorial", "Thin couture"),
+    "Anek Tamil": ("tamil", "தமிழ் modern"),
+    "Catamaran": ("tamil", "தமிழ் heavy"),
+    "Baloo Thambi 2": ("tamil", "தமிழ் rounded"),
+    "Archivo Expanded": ("impact", "Wide & loud"),
+    "Luckiest Guy": ("impact", "Comic punch"),
+    "Inter Tight": ("clean", "Podcast clean"),
+    "Bricolage Grotesque": ("clean", "Indie creator"),
+    "Caveat": ("editorial", "Handwritten note"),
 }
-CATEGORY_LABELS = {"impact": "Impact & Viral", "clean": "Clean & Modern", "editorial": "Aesthetic & Editorial"}
+CATEGORY_LABELS = {"impact": "Impact & Viral", "clean": "Clean & Modern", "editorial": "Aesthetic & Editorial",
+                   "tamil": "Tamil Script"}
 
 
 def fetch(src):
@@ -231,6 +253,10 @@ def write_outputs(faces):
             "@font-face { font-family: '%s'; src: url('/fonts/%s') format('%s'); font-weight: %d; font-style: %s; font-display: block; }"
             % (f["family"], f["file"].replace("'", "%27"), "opentype" if f["file"].lower().endswith(".otf") else "truetype",
                f["weight"], "italic" if f["italic"] else "normal"))
+    # Part of Windows, so it is used from there and never copied (see font_index() in services/fonts.py).
+    if not any(f["family"] == "Impact" for f in faces):
+        css.append("@font-face { font-family: 'Impact'; src: local('Impact'), url('/fonts/Anton-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }")
+        faces = [*faces, {"family": "Impact", "weight": 400, "italic": False}]
     with open(CSS_OUT, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(css) + "\n")
 
@@ -244,7 +270,7 @@ def write_outputs(faces):
         weights = sorted(set(e["weights"]))
         out.append({"family": fam, "category": cat, "tagline": tag, "weights": weights,
                     "italics": sorted(set(e["italics"])), "defaultWeight": max(weights) if weights else 400})
-    order = {"impact": 0, "clean": 1, "editorial": 2}
+    order = {"impact": 0, "clean": 1, "editorial": 2, "tamil": 3}
     out.sort(key=lambda x: (order.get(x["category"], 9), x["family"].lower()))
     import json
     with open(LIB_OUT, "w", encoding="utf-8", newline="\n") as fh:

@@ -3,16 +3,21 @@
  * Center panel with video player, live styled caption overlay with kinetic word highlight, and transport controls
  */
 
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useMemo, useState } from 'react';
 import {
   buildShadowFilter,
   buildWordStyle,
   applyTextTransform,
-  groupWordsIntoLines,
+  captionRows,
+  isDuo,
   fitFontSize,
   nearestFontWeight,
+  tamilSafeStyle,
 } from '../lib/captionStyle';
 import NegativeTextCanvas from './NegativeTextCanvas';
+import RotoCanvas from './RotoCanvas';
+import { heroStyle, toRotoUpdates } from '../lib/roto';
+import { cleanWord as toCleanWord } from '../lib/captionText';
 import { refScale } from '../lib/negativeText';
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
@@ -35,21 +40,23 @@ const SNAP_PCT = 1.5;
 // bottom caption / audio strip. Text inside this box stays readable on-platform.
 const SAFE_AREA = { left: 4, right: 86, top: 8, bottom: 80 };
 const FONT_MIN = 12;
-const FONT_MAX = 96;
+const FONT_MAX = 160;
 const TIP_KEY = 'reelix_tip_caption_dismissed';
 
 export default function VideoPreview({
   videoUrl,
-  currentTime,
+  currentTime: parentTime,
   duration,
   isPlaying,
   playbackRate = 1,
   volume,
   isMuted,
-  styleConfig,
-  currentCaption,
+  styleConfig: baseStyle,
   captions = [],
+  matteUrl = null,
+  stage = null, // client edits: ({ videoRef, width, height }) => the live layer over the video
   fps = 30,
+  onVideoError,
   onTimeUpdate,
   onLoadedMetadata,
   onTogglePlay,
@@ -61,11 +68,36 @@ export default function VideoPreview({
   onTrimStart,
   onTrimEnd,
   onOpenShortcuts,
-  onUpdateStyle,
-  onUpdateStyleBatch,
+  onUpdateStyle: updateBase,
+  onUpdateStyleBatch: updateBaseBatch,
 }) {
   const videoRef = useRef(null);
+  // While playing, follow the video every frame (timeupdate only fires ~4×/s, too coarse for karaoke).
+  const [liveTime, setLiveTime] = useState(parentTime);
+  const currentTime = isPlaying ? liveTime : parentTime;
+  useEffect(() => {
+    if (!isPlaying) return undefined;
+    let raf = 0;
+    const tick = () => {
+      if (videoRef.current) setLiveTime(videoRef.current.currentTime);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying]);
+  const currentCaption = captions.find((c) => currentTime >= c.start && currentTime < c.end) || null;
+
+  // A caption behind the person uses the roto style; editing it on the video edits that style.
+  const isHero = Boolean(currentCaption?.behind);
+  const frontCaptions = useMemo(() => captions.filter((c) => !c.behind), [captions]);
+  const styleConfig = useMemo(
+    () => (isHero ? tamilSafeStyle(heroStyle(baseStyle), captions.filter((c) => c.behind)) : tamilSafeStyle(baseStyle, frontCaptions)),
+    [isHero, baseStyle, captions, frontCaptions],
+  );
+  const onUpdateStyleBatch = (updates) => updateBaseBatch?.(isHero ? toRotoUpdates(updates) : updates);
+  const onUpdateStyle = (key, value) => (isHero ? onUpdateStyleBatch({ [key]: value }) : updateBase?.(key, value));
   const containerRef = useRef(null);
+  const reportedRef = useRef(null);
   const [videoDimensions, setVideoDimensions] = useState({ width: 0, height: 0, aspect: '' });
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
@@ -128,12 +160,20 @@ export default function VideoPreview({
   // While playing only large jumps count — timeupdate lag must never seek back.
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !Number.isFinite(currentTime)) return;
-    const diff = Math.abs(v.currentTime - currentTime);
-    if ((!isPlaying && diff > 0.05) || diff > 1.5) {
-      v.currentTime = currentTime;
+    // Our own time reports come back as a prop; only a different value is a real seek.
+    if (!v || !Number.isFinite(parentTime) || parentTime === reportedRef.current) return;
+    const diff = Math.abs(v.currentTime - parentTime);
+    if ((!isPlaying && diff > 0.005) || diff > 0.75) {
+      v.currentTime = parentTime;
     }
-  }, [currentTime, isPlaying]);
+  }, [parentTime, isPlaying]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.volume = volume;
+      videoRef.current.muted = isMuted;
+    }
+  }, [volume, isMuted, videoUrl]);
 
   // Sync Playback Rate
   useEffect(() => {
@@ -372,12 +412,16 @@ export default function VideoPreview({
           {/* HTML5 Video Element */}
           <video
             ref={videoRef}
-            src={videoUrl}
+            src={videoUrl || undefined}
             crossOrigin="anonymous"
-            onTimeUpdate={() => onTimeUpdate(videoRef.current?.currentTime || 0)}
+            onTimeUpdate={() => {
+              reportedRef.current = videoRef.current?.currentTime || 0;
+              onTimeUpdate(reportedRef.current);
+            }}
             onLoadedMetadata={handleLoadedMetadata}
             onClick={onTogglePlay}
-            volume={isMuted ? 0 : volume}
+            onEnded={() => isPlaying && onTogglePlay()}
+            onError={(e) => videoUrl && onVideoError?.(e.currentTarget.error?.code || 0)}
             playsInline
             className="w-full h-full object-contain cursor-pointer block"
           />
@@ -385,7 +429,7 @@ export default function VideoPreview({
           {effectiveNegative && (
             <NegativeTextCanvas
               videoRef={videoRef}
-              captions={captions}
+              captions={frontCaptions}
               styleConfig={styleConfig}
               fps={fps}
               currentTime={currentTime}
@@ -408,7 +452,7 @@ export default function VideoPreview({
             // Fit the widest line to the 85% caption box (measured in unscaled
             // CSS px, since the box is scaled by k afterwards).
             const fittedSize = displaySize.width
-              ? fitFontSize(wordsList, styleConfig, (0.85 * displaySize.width) / k)
+              ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, currentCaption.keywords)
               : styleConfig.fontSize || 28;
             // A fitted caption scales as a whole — letter spacing shrinks with the size.
             const fitScale = fittedSize / (styleConfig.fontSize || 28);
@@ -642,19 +686,18 @@ export default function VideoPreview({
 
               {/* Subtitle Words Content */}
               {(() => {
-                const perLine = Math.max(1, styleConfig.maxWordsPerLine ?? 3);
-                const lines = groupWordsIntoLines(wordsList, perLine);
+                const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
 
                 return (
                   <div
                     className="pointer-events-none"
                     style={{
-                      filter: effectiveNegative ? 'none' : buildShadowFilter(styleConfig),
+                      filter: effectiveNegative || isDuo(styleConfig) ? 'none' : buildShadowFilter(styleConfig),
                       lineHeight: styleConfig.lineHeight ?? 1.05,
                       visibility: effectiveNegative ? 'hidden' : 'visible',
                     }}
                   >
-                    {lines.map((line, lineIdx) => {
+                    {rows.map(({ words: line, first, lower }, lineIdx) => {
                       const justify =
                         styleConfig.textAlign === 'left' ? 'flex-start'
                         : styleConfig.textAlign === 'right' ? 'flex-end'
@@ -662,13 +705,18 @@ export default function VideoPreview({
                       return (
                       <div
                         key={lineIdx}
-                        className="flex flex-nowrap items-center gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
-                        style={{ justifyContent: justify }}
+                        className="flex flex-nowrap items-baseline gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
+                        style={{
+                          justifyContent: justify,
+                          // each row of a two-line caption has its own shadow, so the lower one also falls on the upper
+                          ...(isDuo(styleConfig) && { filter: buildShadowFilter(styleConfig) }),
+                          ...(lower && { columnGap: `${0.26 * (styleConfig.accentScale || 1)}em`, marginTop: lineIdx ? `${-(styleConfig.duoPull || 0)}em` : 0 }),
+                        }}
                       >
                         {line.map((wObj, i) => {
                           const rawWord = (typeof wObj === 'string' ? wObj : wObj?.word) || '';
                           if (!rawWord) return null;
-                          const cleanWord = rawWord.replace(/[^\w]/g, '');
+                          const cleanWord = toCleanWord(rawWord);
 
                           const isActive =
                             wObj?.start != null &&
@@ -685,8 +733,8 @@ export default function VideoPreview({
 
                           return (
                             <span
-                              key={lineIdx * perLine + i}
-                              style={buildWordStyle(fitStyle, { isActive, isKeyword })}
+                              key={first + i}
+                              style={buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower })}
                             >
                               {applyTextTransform(rawWord, styleConfig.textTransform)}
                             </span>
@@ -701,6 +749,12 @@ export default function VideoPreview({
             </div>
           );
         })()}
+
+          {matteUrl && (
+            <RotoCanvas videoRef={videoRef} matteUrl={matteUrl} active={isHero} width={displaySize.width} height={displaySize.height} />
+          )}
+
+          {stage && displaySize.width > 0 && stage({ videoRef, width: displaySize.width, height: displaySize.height })}
 
           <AlignmentGuides
             visible={isDragging || showGrid}
@@ -762,6 +816,9 @@ export default function VideoPreview({
             +3s
           </button>
 
+          {/* Caption tools */}
+          {!stage && (
+            <>
           {/* Cut / Split at Playhead */}
           <button
             onClick={onSplitCaption}
@@ -788,6 +845,8 @@ export default function VideoPreview({
           >
             Trim Out ]
           </button>
+            </>
+          )}
         </div>
 
         {/* Center: Scrubber & Timecode */}

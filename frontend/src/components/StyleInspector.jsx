@@ -16,7 +16,9 @@ import {
   buildShadowFilter,
   buildWordStyle,
   applyTextTransform,
+  isDuo,
 } from '../lib/captionStyle';
+import { ROTO_FONTS } from '../lib/roto';
 import {
   NEGATIVE_VARIANTS,
   NEGATIVE_PRESETS,
@@ -45,8 +47,9 @@ export default function StyleInspector({
   onAutoHighlightAll,
   onAutoSplitLong,
   onUppercaseAll,
+  roto,
 }) {
-  const [activeTab, setActiveTab] = useState('Text'); // Text, VFX & Shadow, Negative, Templates, Transitions, AI Magic
+  const [activeTab, setActiveTab] = useState('Templates'); // Text, VFX & Shadow, Negative, Templates, Transitions, AI Magic
   const [templateCategory, setTemplateCategory] = useState('all');
   const [magicNotice, setMagicNotice] = useState(null);
 
@@ -61,7 +64,7 @@ export default function StyleInspector({
     const preset = isNegative ? transitionToPreset(id) : null;
     updateMany(preset ? { transition: id, inPreset: preset } : { transition: id });
   };
-  const tabs = ['Text', 'VFX & Shadow', ...(isNegative ? ['Negative'] : []), 'Templates', 'Transitions', 'AI Magic'];
+  const tabs = ['Templates', 'Text', 'Roto', 'VFX & Shadow', ...(isNegative ? ['Negative'] : []), 'Transitions', 'AI Magic'];
 
   const visibleTemplates =
     templateCategory === 'all'
@@ -614,6 +617,8 @@ export default function StyleInspector({
           </div>
         )}
 
+        {activeTab === 'Roto' && <RotoPanel styleConfig={styleConfig} updateMany={updateMany} roto={roto} />}
+
         {activeTab === 'Transitions' && (
           <div className="space-y-2.5">
             <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
@@ -711,13 +716,87 @@ export default function StyleInspector({
 }
 
 
+/** Text behind the person: which lines, how they look, and building the cut-out. */
+function RotoPanel({ styleConfig, updateMany, roto }) {
+  const slider = (label, key, min, max, step, fallback, unit) => (
+    <label className="block text-xs font-semibold text-slate-300">
+      <span className="flex justify-between"><span>{label}</span><span className="tabular-nums text-emerald-400">{styleConfig[key] ?? fallback}{unit}</span></span>
+      <input type="range" min={min} max={max} step={step} value={styleConfig[key] ?? fallback}
+        onChange={(e) => updateMany({ [key]: parseFloat(e.target.value) })} className="w-full mt-1 accent-emerald-400 cursor-pointer" />
+    </label>
+  );
+  return (
+    <div className="space-y-4">
+      <p className="text-xs text-slate-300 leading-relaxed">
+        Big headline text that sits behind you. Mark lines with <b>Behind</b> in the caption list, or let REELIX pick the punch lines.
+      </p>
+      <div className="flex gap-2">
+        <button onClick={roto.onPick} className="flex-1 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer">
+          Pick lines for me
+        </button>
+        {roto.count > 0 && (
+          <button onClick={roto.onClear} className="px-3 py-2 rounded-lg text-xs font-bold text-slate-400 hover:text-slate-100 cursor-pointer">Clear</button>
+        )}
+      </div>
+
+      {roto.count > 0 && (
+        <div className="rounded-xl border border-slate-700 bg-slate-950/50 p-3 space-y-2">
+          <div className="text-xs text-slate-300">{roto.count} line{roto.count > 1 ? 's' : ''} behind the person</div>
+          {roto.busy ? (
+            <div role="status">
+              <div className="text-xs text-emerald-300">{roto.busy.stage}… {Math.round(roto.busy.progress * 100)}%</div>
+              <div className="h-1.5 mt-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div className="h-full bg-emerald-400" style={{ width: `${Math.max(3, roto.busy.progress * 100)}%` }} />
+              </div>
+            </div>
+          ) : roto.ready ? (
+            <div className="text-xs text-emerald-300">Cut-out ready. The preview is exactly what exports.</div>
+          ) : (
+            <>
+              <button onClick={roto.onBuild} className="w-full py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">
+                Cut out the person
+              </button>
+              <p className="text-xs text-slate-400">Until then the text shows in front. Export builds the cut-out by itself if you skip this.</p>
+            </>
+          )}
+          {roto.notice && <p className="text-xs text-amber-300">{roto.notice}</p>}
+        </div>
+      )}
+
+      <div>
+        <div className="text-xs font-semibold text-slate-300 mb-1.5">Font</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {ROTO_FONTS.map((f) => (
+            <button key={f} onClick={() => updateMany({ rotoFont: f })}
+              style={{ fontFamily: f, fontWeight: nearestFontWeight(f, 900) }}
+              className={`py-2 px-1 rounded-lg border text-sm truncate cursor-pointer ${
+                (styleConfig.rotoFont || 'Anton') === f ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700 text-slate-200 bg-slate-800/60 hover:border-slate-500'
+              }`}>
+              {f}
+            </button>
+          ))}
+        </div>
+      </div>
+      {slider('Size', 'rotoScale', 1, 5, 0.1, 2.4, '×')}
+      {slider('Height on screen', 'rotoY', 8, 90, 1, 30, '%')}
+      {slider('Words per line', 'rotoWords', 1, 4, 1, 2, '')}
+      <label className="flex items-center justify-between text-xs font-semibold text-slate-300">
+        Colour
+        <input type="color" value={styleConfig.rotoColor || '#ffffff'} onChange={(e) => updateMany({ rotoColor: e.target.value })}
+          className="w-10 h-7 bg-transparent cursor-pointer" />
+      </label>
+    </div>
+  );
+}
+
 /**
  * Miniature live render of a template, drawn with the same style helpers the
  * video overlay uses. The middle word is shown in its "currently spoken" state
  * so karaoke boxes and highlight colours are visible before you apply it.
  */
 function TemplateThumbnail({ tpl }) {
-  const words = ['MAKE', 'IT', 'VIRAL'];
+  const duo = isDuo(tpl);
+  const words = duo ? ['Make it', 'Viral'] : ['MAKE', 'IT', 'VIRAL'];
   const hasCard = tpl.borderStyle === 3 && tpl.backgroundColor && tpl.backgroundColor !== 'transparent';
 
   return (
@@ -742,12 +821,13 @@ function TemplateThumbnail({ tpl }) {
           filter: buildShadowFilter({ ...tpl, shadowBlur: (tpl.shadowBlur ?? 14) * 0.45, shadowDistance: (tpl.shadowDistance ?? 4) * 0.45 }),
         }}
       >
-        <div className="flex flex-wrap justify-center items-center gap-x-1 gap-y-0.5">
+        <div className={duo ? 'flex flex-col items-center text-[17px]' : 'flex flex-wrap justify-center items-baseline gap-x-1 gap-y-0.5'}>
           {words.map((w, i) => (
             <span
               key={w}
               style={{
-                ...buildWordStyle(tpl, { isActive: i === 1 }),
+                ...buildWordStyle(tpl, { isActive: i === 1, isKeyword: i === 1 && Boolean(tpl.accentFontFamily), isLower: duo && i === 1 }),
+                ...(duo && i === 1 && { marginTop: `${-(tpl.duoPull || 0) / (tpl.accentScale || 1)}em` }),
                 WebkitTextStroke:
                   (tpl.strokeWidth ?? 0) > 0 && !(i === 1 && tpl.highlightMode === 'box')
                     ? `${Math.max(0.5, (tpl.strokeWidth ?? 0) * 0.45)}px ${tpl.strokeColor || '#000000'}`

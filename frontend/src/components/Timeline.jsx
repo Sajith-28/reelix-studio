@@ -15,6 +15,9 @@ export default function Timeline({
   onSplitCaption,
   onTrimStart,
   onTrimEnd,
+  peaks = [],
+  joints = [],
+  titles = false, // a client edit: titles and pictures instead of captions
 }) {
   const timelineRef = useRef(null);
   const [zoomLevel, setZoomLevel] = useState(1); // 1x to 3x horizontal zoom
@@ -37,7 +40,7 @@ export default function Timeline({
         <div className="flex items-center gap-4">
           <span className="font-bold text-slate-300">TIMELINE</span>
           <div className="flex items-center gap-2 text-[11px]">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" /> Captions
+            <span className="w-2 h-2 rounded-full bg-emerald-400" /> {titles ? 'Titles' : 'Captions'}
             <span className="w-2 h-2 rounded-full bg-indigo-400" /> Video
             <span className="w-2 h-2 rounded-full bg-cyan-400" /> Audio
           </div>
@@ -45,7 +48,7 @@ export default function Timeline({
 
         {/* Action buttons & Zoom */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1">
+          <div className={titles ? 'hidden' : 'flex items-center gap-1'}>
             <button
               onClick={onSplitCaption}
               title="Split at playhead (C or S)"
@@ -112,7 +115,7 @@ export default function Timeline({
           {/* Track 1: Captions Track */}
           <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center">
             <div className="text-[10px] font-bold text-emerald-400 px-2 z-10 sticky left-0 bg-slate-900/95 border-r border-slate-800/80">
-              CAPTIONS
+              {titles ? 'TITLES' : 'CAPTIONS'}
             </div>
             {safeCaptions.map((cap) => {
               const leftPct = duration ? (cap.start / duration) * 100 : 0;
@@ -151,26 +154,25 @@ export default function Timeline({
             <div className="text-[10px] font-bold text-indigo-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
               VIDEO 1
             </div>
+            {duration > 0 && joints.map((t) => (
+              <div key={t} className="absolute top-1 bottom-1 w-px bg-indigo-200/70 z-10 pointer-events-none" style={{ left: `${(t / duration) * 100}%` }} />
+            ))}
             <div className="flex-1 h-5 bg-indigo-500/20 border border-indigo-500/40 rounded flex items-center justify-between px-2 text-[10px] text-indigo-300 font-mono">
-              <span>📹 Video Track</span>
+              <span>{joints.length + 1} clips</span>
               <span>{formatTime(duration)}</span>
             </div>
           </div>
 
-          {/* Track 3: Audio 1 Track (Simulated Waveform) */}
+          {/* Track 3: real waveform of the edited audio */}
           <div className="h-8 bg-slate-900/90 border border-slate-800 rounded-lg relative overflow-hidden flex items-center px-2">
             <div className="text-[10px] font-bold text-cyan-400 mr-2 z-10 sticky left-0 bg-slate-900/95 pr-2 border-r border-slate-800/80">
               AUDIO 1
             </div>
             <div className="flex-1 h-5 bg-cyan-500/10 border border-cyan-500/30 rounded flex items-center overflow-hidden px-1">
               {/* Waveform graphic bars */}
-              <div className="w-full h-full flex items-center gap-0.5 opacity-60">
-                {Array.from({ length: 80 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="flex-1 bg-cyan-400 rounded-full"
-                    style={{ height: `${20 + (i % 7) * 12}%` }}
-                  />
+              <div className="w-full h-full flex items-center gap-px opacity-80">
+                {peaks.map((p, i) => (
+                  <div key={i} className="flex-1 min-w-0 bg-cyan-400" style={{ height: `${Math.max(3, p * 100)}%` }} />
                 ))}
               </div>
             </div>

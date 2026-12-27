@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { apiUrl } from '../lib/api';
 
 const RESOLUTION_OPTIONS = [
-  { id: 'original', label: '🏆 Highest Resolution (Original / 1080p / 4K)', badge: 'Best Quality' },
+  { id: 'original', label: '🏆 Full quality (up to 1080×1920)', badge: 'Best Quality' },
   { id: '720p', label: '🌟 720p HD (Fast & High Quality)', badge: 'Recommended' },
   { id: '480p', label: '⚡ 480p SD (Standard Quality)', badge: 'Balanced' },
   { id: '360p', label: '📱 360p Mobile (Fast Share)', badge: 'Compact' },
@@ -18,6 +18,8 @@ export default function EditorHeader({
   onRedo,
   onExportSrt,
   onExportVideo,
+  exportOptions = RESOLUTION_OPTIONS,
+  onExportPremiere,
   isExportingVideo,
   onNewProject,
   onSaveProject,
@@ -26,7 +28,8 @@ export default function EditorHeader({
   onToggleAutoSave,
   lastSavedTime,
 }) {
-  const [selectedRes, setSelectedRes] = useState('original');
+  const [pickedRes, setSelectedRes] = useState('original');
+  const selectedRes = exportOptions.some((o) => o.id === pickedRes) ? pickedRes : exportOptions[0].id;
   const [showDropdown, setShowDropdown] = useState(false);
   const dropdownRef = useRef(null);
 
@@ -46,12 +49,7 @@ export default function EditorHeader({
       {/* Back Button & Brand & Project Title */}
       <div className="flex items-center gap-3">
         <button
-          onClick={() => {
-            if (window.confirm('Go back to upload? Your current edits will be saved.')) {
-              onSaveProject?.();
-              onNewProject();
-            }
-          }}
+          onClick={onNewProject}
           title="Back to Upload"
           className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-100 flex items-center justify-center transition-all cursor-pointer border border-slate-700/60"
         >
@@ -177,6 +175,14 @@ export default function EditorHeader({
         </button>
 
         <button
+          onClick={onExportPremiere}
+          title="The same cuts on your original footage, for Premiere Pro (File > Import) or DaVinci Resolve"
+          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700/60 cursor-pointer whitespace-nowrap"
+        >
+          Premiere XML
+        </button>
+
+        <button
           onClick={onExportSrt}
           className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700/60 transition-all flex items-center gap-1.5 cursor-pointer"
         >
@@ -229,7 +235,7 @@ export default function EditorHeader({
               <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
                 Choose Export Resolution
               </div>
-              {RESOLUTION_OPTIONS.map((opt) => (
+              {exportOptions.map((opt) => (
                 <button
                   key={opt.id}
                   onClick={() => {

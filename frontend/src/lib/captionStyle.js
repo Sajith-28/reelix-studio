@@ -40,6 +40,7 @@ export function captionFontString(style, px) {
 }
 
 export const TEMPLATE_CATEGORIES = [
+  { id: 'trending', label: 'Trending', hint: 'Serif and handwritten accents, wide grotesks, clean podcast type. Accents land on highlighted words.' },
   { id: 'premium', label: 'Premium Reels', hint: 'Instagram-grade type: heavy grotesks, true Black weights and editorial serifs' },
   { id: 'karaoke', label: 'Kalakar Karaoke', hint: 'Word-by-word box highlight that follows the voice' },
   { id: 'viral', label: 'Viral Reels', hint: 'High-contrast punch styles built for IG / TikTok' },
@@ -77,9 +78,227 @@ const BASE = {
   bgPadding: 0,
   bgRadius: 0,
   transition: 'Fade In + Slide Up',
+  accentFontFamily: null, // family for the emphasised word; reset here so it never leaks between templates
+  accentItalic: false,
+  accentScale: 1,
+  captionLayout: null, // 'duo' = the last words sit on a line of their own in the accent font, tucked under the rest
+  duoPull: 0,          // how far that line is pulled up, in em of the caption
 };
 
 export const TEMPLATE_PRESETS = [
+  // ───────────────────────────── Trending ─────────────────────────────
+  {
+    // The two-line title of the Ameen Macs edits, as a caption style for whole videos.
+    ...BASE,
+    id: 'trend_ameens_style',
+    category: 'trending',
+    name: 'Ameens Style',
+    captionLayout: 'duo',
+    duoPull: 0.5,
+    fontFamily: 'Impact',
+    fontWeight: 400,
+    fontSize: 28,
+    yPercent: 74,
+    position: 'custom',
+    accentFontFamily: 'Playfair Display',
+    accentItalic: true,
+    accentScale: 1.5,
+    color: '#ffffff',
+    highlightColor: '#b6ff48',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 5,
+    shadowOpacity: 0.85,
+    shadowDistance: 2,
+    karaoke: false,
+    activeScale: 1,
+    textTransform: 'capitalize',
+    letterSpacing: -0.5,
+    lineHeight: 1,
+    maxWordsPerLine: 3,
+    transition: 'Fade In + Slide Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_editorial_mix',
+    category: 'trending',
+    name: 'Editorial Serif Mix',
+    fontFamily: 'Inter Tight',
+    fontWeight: 800,
+    fontSize: 30,
+    accentFontFamily: 'Playfair Display',
+    accentItalic: true,
+    accentScale: 1.12,
+    color: '#ffffff',
+    highlightColor: '#ffffff',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 16,
+    shadowOpacity: 0.55,
+    shadowDistance: 3,
+    karaoke: false,
+    activeScale: 1,
+    textTransform: 'lowercase',
+    letterSpacing: -0.6,
+    maxWordsPerLine: 3,
+    transition: 'Fade In + Slide Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_gold_serif',
+    category: 'trending',
+    name: 'Gold Serif Accent',
+    fontFamily: 'Poppins',
+    fontWeight: 800,
+    fontSize: 28,
+    accentFontFamily: 'Instrument Serif',
+    accentItalic: true,
+    accentScale: 1.28,
+    highlightColor: '#ffd66b',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 16,
+    shadowOpacity: 0.55,
+    shadowDistance: 3,
+    karaoke: false,
+    activeScale: 1,
+    textTransform: 'none',
+    letterSpacing: -0.4,
+    maxWordsPerLine: 3,
+    transition: 'Pop Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_wide_punch',
+    category: 'trending',
+    name: 'Wide Punch',
+    fontFamily: 'Archivo Expanded',
+    fontWeight: 900,
+    fontSize: 24,
+    highlightColor: '#d9ff3f',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 14,
+    shadowOpacity: 0.75,
+    shadowDistance: 3,
+    activeScale: 1.06,
+    letterSpacing: -0.4,
+    maxWordsPerLine: 2,
+    transition: 'Zoom Kinetic',
+  },
+  {
+    ...BASE,
+    id: 'trend_kalakar_box',
+    category: 'trending',
+    name: 'Kalakar Red Box',
+    fontFamily: 'Poppins',
+    fontWeight: 900,
+    fontSize: 29,
+    highlightColor: '#ffffff',
+    highlightMode: 'box',
+    highlightBg: '#e11d2e',
+    highlightTextColor: '#ffffff',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 14,
+    shadowOpacity: 0.8,
+    shadowDistance: 3,
+    activeScale: 1.06,
+    maxWordsPerLine: 3,
+    bgRadius: 7,
+    transition: 'Pop Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_podcast_clean',
+    category: 'trending',
+    name: 'Podcast Clean',
+    fontFamily: 'Inter Tight',
+    fontWeight: 800,
+    fontSize: 26,
+    color: '#ffffff',
+    highlightColor: '#ffe14d',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 16,
+    shadowOpacity: 0.55,
+    shadowDistance: 3,
+    activeScale: 1,
+    textTransform: 'none',
+    letterSpacing: -0.4,
+    maxWordsPerLine: 4,
+    transition: 'None',
+  },
+  {
+    ...BASE,
+    id: 'trend_handwritten',
+    category: 'trending',
+    name: 'Handwritten Note',
+    fontFamily: 'Bricolage Grotesque',
+    fontWeight: 800,
+    fontSize: 28,
+    accentFontFamily: 'Caveat',
+    accentScale: 1.35,
+    highlightColor: '#ff8a3d',
+    highlightMode: 'color',
+    strokeWidth: 0,
+    shadowType: 'cinematic',
+    shadowBlur: 16,
+    shadowOpacity: 0.55,
+    shadowDistance: 3,
+    karaoke: false,
+    activeScale: 1,
+    textTransform: 'lowercase',
+    letterSpacing: -0.4,
+    maxWordsPerLine: 3,
+    transition: 'Fade In + Slide Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_comic_punch',
+    category: 'trending',
+    name: 'Comic Punch',
+    fontFamily: 'Luckiest Guy',
+    fontWeight: 400,
+    fontSize: 32,
+    highlightColor: '#ffd60a',
+    highlightMode: 'color',
+    strokeWidth: 6,
+    shadowType: 'hard',
+    shadowBlur: 0,
+    shadowOpacity: 1,
+    shadowDistance: 3,
+    activeScale: 1.14,
+    letterSpacing: 0.6,
+    maxWordsPerLine: 2,
+    transition: 'Pop Up',
+  },
+  {
+    ...BASE,
+    id: 'trend_tamil_bold',
+    category: 'trending',
+    name: 'தமிழ் Bold',
+    fontFamily: 'Anek Tamil',
+    fontWeight: 800,
+    fontSize: 30,
+    highlightColor: '#ffd60a',
+    highlightMode: 'color',
+    strokeWidth: 3.5,
+    shadowType: 'cinematic',
+    shadowBlur: 12,
+    shadowOpacity: 0.8,
+    shadowDistance: 3,
+    activeScale: 1.08,
+    textTransform: 'none',
+    lineHeight: 1.25,
+    maxWordsPerLine: 2,
+    transition: 'Pop Up',
+  },
   // ───────────────────────────── Premium Reels ─────────────────────────────
   {
     ...BASE,
@@ -1047,6 +1266,19 @@ export const TEMPLATE_PRESETS = [
   },
 ];
 
+const TAMIL_SCRIPT = /[\u0B80-\u0BFF]/;
+const TAMIL_FONTS = ['Anek Tamil', 'Catamaran', 'Baloo Thambi 2'];
+
+/** Tamil script needs a font that has it and no letter-spacing. Mirrors tamil_safe_style() in rendering.py. */
+export function tamilSafeStyle(style, captions) {
+  if (!captions.some((c) => TAMIL_SCRIPT.test(c?.translated_text || ''))) return style;
+  return {
+    ...style, fontFamily: TAMIL_FONTS.includes(style.fontFamily) ? style.fontFamily : TAMIL_FONTS[0], accentFontFamily: null,
+    letterSpacing: 0, italic: false, renderer: 'dom', mixBlendMode: 'normal', lineHeight: Math.max(1.2, Number(style.lineHeight) || 1.05),
+    duoPull: 0.2, // vowel signs above and below the letters need the room
+  };
+}
+
 /** Strips picker-only metadata so applying a template never pollutes styleConfig. */
 export function templateToStyle(tpl) {
   const { id: _id, name: _name, category: _category, ...style } = tpl;
@@ -1066,7 +1298,8 @@ export function hexToRgba(hex, alpha = 1) {
 export function applyTextTransform(text, transform) {
   const t = text || '';
   if (transform === 'lowercase') return t.toLowerCase();
-  if (transform === 'capitalize') return t.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  // First letter of each word only: "don't" → "Don't", "8GB" stays. Mirrors transform_text() in rendering.py.
+  if (transform === 'capitalize') return t.replace(/(^|\s)([^\p{L}\p{N}]*)(\p{L})/gu, (_, a, b, ch) => a + b + ch.toUpperCase());
   if (transform === 'none') return t;
   return t.toUpperCase();
 }
@@ -1091,11 +1324,12 @@ export function buildShadowFilter(style) {
 
 /**
  * CSS for one word span. `isActive` is the karaoke word currently being spoken,
- * `isKeyword` is a manually pinned emphasis word.
+ * `isKeyword` is a manually pinned emphasis word, `isLower` a word of the lower line of a 'duo' caption.
  */
-export function buildWordStyle(style, { isActive = false, isKeyword = false } = {}) {
-  const mode = style.highlightMode || 'color';
-  const emphasised = (isActive && style.karaoke !== false) || isKeyword;
+export function buildWordStyle(style, { isActive = false, isKeyword = false, isLower = false } = {}) {
+  const duo = isDuo(style);
+  const mode = duo ? 'color' : style.highlightMode || 'color';
+  const emphasised = (isActive && style.karaoke !== false) || (isKeyword && !duo);
   const strokeWidth = style.strokeWidth ?? 3.5;
 
   const css = {
@@ -1113,8 +1347,16 @@ export function buildWordStyle(style, { isActive = false, isKeyword = false } = 
 
   // A font pairing swaps the family on the emphasised word. CSS keeps mixed
   // families on the shared line baseline, so only the glyphs change.
-  if (emphasised && style.accentFontFamily && style.accentFontFamily !== style.fontFamily) {
-    css.fontFamily = style.accentFontFamily;
+  if (duo ? isLower : emphasised && style.accentFontFamily && style.accentFontFamily !== style.fontFamily) {
+    const family = style.accentFontFamily || style.fontFamily;
+    css.fontFamily = family;
+    css.fontWeight = nearestFontWeight(family, duo ? 900 : style.fontWeight);
+    if (style.accentItalic && style.accentFontFamily) css.fontStyle = 'italic';
+    if (style.accentScale && style.accentScale !== 1) css.fontSize = `${style.accentScale}em`;
+  }
+  if (isLower) {
+    css.color = style.highlightColor || '#facc15';
+    css.letterSpacing = '0px';
   }
 
   if (!emphasised || mode === 'none') return css;
@@ -1146,25 +1388,59 @@ let _measureCtx = null;
  * wraps or clips: a caption too wide for the frame is scaled down as one unit.
  * Mirrors fit_shrink() in rendering.py, so the export lands on the same size.
  */
-export function fitFontSize(words, style, limitPx) {
+export function fitFontSize(words, style, limitPx, keywords) {
   const fontSize = Number(style.fontSize) || 28;
   if (!limitPx || !words?.length || typeof document === 'undefined') return fontSize;
   if (!_measureCtx) _measureCtx = document.createElement('canvas').getContext('2d');
   const ctx = _measureCtx;
-  ctx.font = captionFontString(style, fontSize);
-  const spacing = Number(style.letterSpacing) || 0;
   let widest = 0;
-  for (const line of groupWordsIntoLines(words, style.maxWordsPerLine)) {
+  for (const { words: line, lower } of captionRows(words, style, keywords)) {
+    const scale = lower ? Number(style.accentScale) || 1 : 1;
+    const spacing = lower ? 0 : Number(style.letterSpacing) || 0;
+    const accent = lower && style.accentFontFamily;
+    ctx.font = captionFontString(accent
+      ? { fontFamily: style.accentFontFamily, fontWeight: 900, italic: style.accentItalic || style.italic }
+      : lower ? { ...style, fontWeight: 900 } : style, fontSize * scale);
     let width = 0;
     for (const w of line) {
       const text = applyTextTransform(typeof w === 'string' ? w : w?.word || '', style.textTransform);
       width += ctx.measureText(text).width + spacing * text.length;
     }
-    width += 0.26 * fontSize * Math.max(0, line.length - 1);
+    width += 0.26 * fontSize * scale * Math.max(0, line.length - 1);
     widest = Math.max(widest, width);
   }
   if (widest <= limitPx) return fontSize;
   return Math.max(12, Math.floor(fontSize * (limitPx / widest)));
+}
+
+/** Two-line captions belong to the ordinary renderer; blend modes and Negative Text keep their own layout. */
+export function isDuo(style) {
+  return style?.captionLayout === 'duo' && style.renderer !== 'negative' && (style.mixBlendMode || 'normal') === 'normal';
+}
+
+const bare = (w) => String((typeof w === 'string' ? w : w?.word) || '').toLowerCase().replace(/[^\p{L}\p{N}\u0B80-\u0BFF]/gu, '');
+
+/**
+ * [{ words, first, lower }] — the rows a caption is drawn in; `first` is the index of the row's first word.
+ * In a 'duo' caption the lower row starts at the highlighted word, else it holds the last word (two when that one is
+ * tiny). Mirrors caption_rows() in rendering.py.
+ */
+export function captionRows(words, style, keywords = []) {
+  const per = Math.max(1, Number(style.maxWordsPerLine) || 3);
+  const chunk = (list) => groupWordsIntoLines(list, per).map((row, i) => ({ words: row, first: i * per, lower: false }));
+  if (!isDuo(style) || !words.length) return chunk(words);
+  const n = words.length;
+  const size = (from) => words.slice(from).reduce((sum, w) => sum + bare(w).length, 0);
+  let cut = n - 1;
+  if (per > 1 && cut > 1 && size(cut) < 4) cut -= 1;
+  const keys = (keywords || []).map(bare).filter(Boolean);
+  for (let i = n - 1; i > 0; i -= 1) {
+    if (keys.includes(bare(words[i]))) {
+      if (n - i <= per && size(i) <= 16) cut = i;
+      break;
+    }
+  }
+  return [...(cut > 0 ? chunk(words.slice(0, cut)) : []), { words: words.slice(cut), first: cut, lower: true }];
 }
 
 /** Chunks words into fixed-width rows so captions stack like Reels cards. */

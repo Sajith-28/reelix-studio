@@ -1,56 +1,19 @@
 import React, { useState, useEffect } from 'react';
 
-const RENDERING_PHASES = [
-  { min: 0, max: 12, label: 'Initializing export pipeline & hardware acceleration...' },
-  { min: 12, max: 28, label: 'Extracting video layers & analyzing dimensions...' },
-  { min: 28, max: 48, label: 'Generating vector ASS subtitle layers...' },
-  { min: 48, max: 74, label: 'Applying high-fidelity studio typography burn-in...' },
-  { min: 74, max: 88, label: 'Executing color space matrices & pixel inversion...' },
-  { min: 88, max: 96, label: 'Multiplexing original AAC audio channels...' },
-  { min: 96, max: 99, label: 'Finalizing MP4 container & compression pass...' },
-  { min: 100, max: 100, label: 'Export complete!' }
-];
-
-export default function RenderingProgressModal({ isDifferenceMode, resolution }) {
-  const [progress, setProgress] = useState(0);
-  const [phaseText, setPhaseText] = useState(RENDERING_PHASES[0].label);
+export default function RenderingProgressModal({ isDifferenceMode, resolution, stage, progress: fraction = 0 }) {
+  const progress = fraction * 100;
+  const phaseText = stage || 'Starting render';
   const [elapsedTime, setElapsedTime] = useState(0);
 
-  // Progressive optimistic counter
   useEffect(() => {
     let startTime = Date.now();
     
     const interval = setInterval(() => {
       setElapsedTime(Math.round((Date.now() - startTime) / 1000));
-      
-      setProgress((prev) => {
-        if (prev >= 98) return 98; // Hold until done
-        
-        // Difference blend mode is heavier and takes longer, so increment slightly slower
-        const stepMax = isDifferenceMode ? 1.5 : 3;
-        const step = 0.5 + Math.random() * stepMax;
-        const next = Math.min(98, prev + step);
-        return parseFloat(next.toFixed(1));
-      });
-    }, 150);
+    }, 500);
 
     return () => clearInterval(interval);
-  }, [isDifferenceMode]);
-
-  // Update status labels based on current progress
-  useEffect(() => {
-    const currentPhase = RENDERING_PHASES.find(
-      (phase) => progress >= phase.min && progress <= phase.max
-    );
-    if (currentPhase) {
-      // Customize dynamic difference engine message
-      if (isDifferenceMode && currentPhase.min === 74) {
-        setPhaseText('Executing GPU-equivalent pixel inversion difference composites...');
-      } else {
-        setPhaseText(currentPhase.label);
-      }
-    }
-  }, [progress, isDifferenceMode]);
+  }, []);
 
   // Calculations for SVGs
   const radius = 64;
@@ -146,7 +109,7 @@ export default function RenderingProgressModal({ isDifferenceMode, resolution })
           <div className="flex flex-col items-end">
             <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Rendering Method</span>
             <span className="text-slate-200 font-medium">
-              {isDifferenceMode ? 'True Pixel Inversion (GPU-piped)' : 'LibASS Vector Burn'}
+              {isDifferenceMode ? 'Per-pixel compositor' : 'LibASS vector'}
             </span>
           </div>
         </div>

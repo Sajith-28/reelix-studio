@@ -71,3 +71,40 @@ export const checkBackendHealth = async (overrideBase = null) => {
     return { online: false, error: err.message };
   }
 };
+
+/** Starts a backend job and polls it to the end. `onProgress({stage, progress})` gets real progress. */
+export async function runJob(path, body, onProgress) {
+  const isForm = body instanceof FormData;
+  let res;
+  try {
+    res = await apiFetch(path, {
+      method: 'POST',
+      body: isForm ? body : JSON.stringify(body),
+      headers: isForm ? {} : { 'Content-Type': 'application/json' },
+    });
+  } catch {
+    throw new Error('Cannot reach the REELIX backend. Start it with START-LOCAL.bat, or set its address in Backend Settings.');
+  }
+  const started = await res.json().catch(() => ({}));
+  if (!res.ok || !started.job) {
+    const detail = typeof started.detail === 'string' ? started.detail : `Backend error (${res.status}).`;
+    throw new Error(detail);
+  }
+  let misses = 0;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400));
+    let job;
+    try {
+      const poll = await apiFetch(`/api/jobs/${started.job}`);
+      job = await poll.json();
+      if (!poll.ok) throw Object.assign(new Error(job.detail || 'The job was lost.'), { fatal: true });
+      misses = 0;
+    } catch (e) {
+      if (e.fatal || ++misses > 10) throw new Error(e.fatal ? e.message : 'Lost connection to the backend.', { cause: e });
+      continue;
+    }
+    if (job.status === 'error') throw new Error(job.error);
+    onProgress?.({ stage: job.stage, progress: job.progress });
+    if (job.status === 'done') return job.result;
+  }
+}

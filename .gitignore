@@ -52,3 +52,16 @@ training/data/*.csv
 *.safetensors
 *.bin
 .cache/huggingface/
+
+# Rough cut projects, uploads and the downloaded roto model
+backend/projects/
+backend/models/
+backend/uploads/
+backend/exports/
+
+# Client footage
+/Ameen input/
+/Ameen output/
+
+# Client packs hold private brand assets, phone numbers and footage
+/backend/clients/*/
