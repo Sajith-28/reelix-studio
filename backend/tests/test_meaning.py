@@ -64,6 +64,21 @@ def test_an_ai_that_ignores_the_limit_is_cut_down(ai):
     assert max(len(t.split()) for t in texts(cap.regroup(*cards_of(TALK)))) <= cap.MOST_WORDS
 
 
+def test_a_cut_through_words_that_belong_together_is_mended(ai):
+    ai({"captions": ["old age people-kkum pudikkira maathiri irunthathu", "athae maathiri intha side vanthu adult", "tickets-kku vanthu free meen kudukkuraanga", "thank you"]})
+    out = texts(cap.regroup(*cards_of(TALK)))
+    assert "adult tickets-kku" in " | ".join(out) and out[0] == "old age people-kkum pudikkira maathiri irunthathu" and out[-1] == "thank you"
+    talk = "so nallaa irukku expo first day maathiri illa."
+    ai({"captions": ["so nallaa irukku expo first day", "maathiri illa"]})
+    assert texts(cap.regroup(*cards_of(talk))) == ["so nallaa irukku", "expo first day maathiri illa"]
+
+
+def test_a_sentence_that_fits_is_one_card_whatever_the_ai_says(ai):
+    ai({"captions": ["old age people-kkum", "pudikkira maathiri irunthathu", "athae maathiri intha side vanthu", "adult tickets-kku vanthu free meen kudukkuraanga", "thank", "you"]})
+    out = texts(cap.regroup(*cards_of(TALK)))
+    assert out[0] == "old age people-kkum pudikkira maathiri irunthathu" and out[-1] == "thank you"
+
+
 def test_a_long_silence_always_splits(ai):
     cards, words = cards_of("one two three four", pause=(2, 2.0))
     assert texts(cap.regroup(cards, words)) == ["one two", "three four"]

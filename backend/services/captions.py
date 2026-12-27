@@ -9,7 +9,7 @@ from services.tanglish import has_tamil, romanize
 MOST_WORDS, MOST_CHARS, ROOM = 7, 44, 60  # ROOM: the most letters when the thought needs them; what one frame may hold; the player lays it out in two or three rows
 # Words that lean on the next one: a caption must not end with them …
 LEANS_ON = set("""oru intha indha antha andha entha endha enga engal enna en un unga avanga romba konjam niraiya nalla nallaa ellaa ella ovvoru innum adhe athe athae
-    first second third old new best more very most so and or but the a an of to in on at for with from by my your our his her their this that these those is are was were be
+    first second third old new adult kids big small free full best more very most so and or but the a an of to in on at for with from by my your our his her their this that these those is are was were be
     can will would should not no if when because than then as ஒரு இந்த அந்த எந்த ரொம்ப கொஞ்சம் நிறைய எல்லா நல்ல என் உன் எங்க உங்க அதே ஒவ்வொரு""".split())
 # … nor may the next one begin with these, which complete the word before them.
 COMPLETES = re.compile(r"^(iruk|irukk|irund|irunth|irunt|illa|pann|pand|panr|pannr|maath|maadh|madhi|mathi|vanthu|vandhu|thaan|dhaan|than$|dhan$|kooda|koodaa|mattum|maari|aagum|aaguthu|aachu|"
@@ -182,7 +182,34 @@ def by_meaning(timed, words, asked=True):
     for c in cards:
         fits = len(c) <= MOST_WORDS and sum(len(w["word"]) + 1 for w in c) <= ROOM + 1
         out += [c] if fits and (asked and len(c) > 1 or len(c) < 4) else balanced(c)
-    return _together(out)
+    return _together(_mended(_whole(out)))
+
+
+def _whole(cards):
+    """A sentence that fits on one card is one card, whoever thought otherwise."""
+    out, sentence = [], []
+    for i, c in enumerate(cards):
+        sentence.append(c)
+        if i + 1 == len(cards) or c[-1]["stop"] or cards[i + 1][0]["start"] - c[-1]["end"] >= 0.5:
+            words = [w for x in sentence for w in x]
+            fits = len(words) <= MOST_WORDS and sum(len(w["word"]) + 1 for w in words) <= ROOM + 1
+            out += [words] if fits else sentence
+            sentence = []
+    return out
+
+
+def _mended(cards):
+    """Where a cut pulls apart words that belong together (adult / tickets-kku, first day / maathiri illa), both cards are split again."""
+    out = []
+    for c in cards:
+        if out and not out[-1][-1]["stop"] and c[0]["start"] - out[-1][-1]["end"] < 0.5 and (
+                out[-1][-1]["word"].lower() in LEANS_ON or COMPLETES.match(c[0]["word"])):
+            again = balanced([*out[-1], *c])
+            if not any(a[-1]["word"].lower() in LEANS_ON or COMPLETES.match(b[0]["word"]) for a, b in zip(again, again[1:])):
+                out[-1:] = again
+                continue
+        out.append(c)
+    return out
 
 
 def _together(cards):
@@ -190,7 +217,7 @@ def _together(cards):
     out = []
     for c in cards:
         if out and not out[-1][-1]["stop"] and (len(c) == 1 or len(out[-1]) == 1) and len(out[-1]) + len(c) <= MOST_WORDS and \
-                sum(len(w["word"]) + 1 for w in (*out[-1], *c)) <= MOST_CHARS and c[0]["start"] - out[-1][-1]["end"] < 0.5:
+                sum(len(w["word"]) + 1 for w in (*out[-1], *c)) <= ROOM and c[0]["start"] - out[-1][-1]["end"] < 0.5:
             out[-1] = [*out[-1], *c]
         else:
             out.append(c)
