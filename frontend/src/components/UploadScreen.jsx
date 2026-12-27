@@ -12,7 +12,7 @@ import Logo from './Logo';
 import StyleChoice from './StyleChoice';
 import LookChoice from './LookChoice';
 import StudioCode from './StudioCode';
-import { apiFetch, connect, serverInfo } from '../lib/api';
+import { apiFetch, connect, serverInfo, signedIn, signOut, whoAmI } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
 const TARGET_LANGUAGES = [
@@ -106,6 +106,8 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
 
       <header className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 flex items-center justify-between gap-3">
         <Logo />
+        <div className="flex items-center gap-2 min-w-0">
+        {signedIn() && !isProcessing && <button type="button" onClick={signOut} title={whoAmI() === 'password' ? 'Signed in with the backup password' : `Signed in as ${whoAmI()}`} className="shrink-0 h-9 px-3.5 rounded-full border border-slate-600 bg-slate-900/70 hover:bg-slate-800 text-sm font-bold text-slate-100 cursor-pointer">Sign out</button>}
         <button
           onClick={() => setIsSettingsOpen(true)}
           title="Server connection and settings"
@@ -121,6 +123,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
               : backendStatus === 'checking' ? 'Connecting, can take a minute' : 'Offline, tap to set up'}
           </span>
         </button>
+        </div>
       </header>
 
       <div className={`relative z-10 mx-auto px-4 sm:px-6 pt-3 sm:pt-4 pb-10 ${isProcessing ? 'max-w-3xl' : 'max-w-6xl'}`}>

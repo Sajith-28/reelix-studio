@@ -1,5 +1,10 @@
 """The access code of the private studio, and videos that arrive in pieces."""
 
+import json
+import os
+import subprocess
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -31,12 +36,55 @@ def test_nothing_is_given_without_the_pass(site, monkeypatch):
     assert site.get("/api/door", params={"k": access.the_pass()}).json()["open"]  # capitals and dashes do not matter
 
 
-def test_the_website_makes_the_same_pass(monkeypatch):
+def test_a_pass_ends_after_a_few_days(monkeypatch):
     monkeypatch.setenv("REELIX_ACCESS_CODE", "Abcd-efgh-2345")
-    # createHmac('sha256', 'abcdefgh2345').update('reelix studio') in api/studio.js
-    import hashlib
-    import hmac
-    assert access.the_pass() == hmac.new(b"abcdefgh2345", b"reelix studio", hashlib.sha256).hexdigest()
+    today = int(time.time() // 86400)
+    assert [access.valid(access.the_pass(today + d)) for d in (-3, -2, 0, 1, 2)] == [False, True, True, True, False]
+    assert not access.valid(f"{today}." + "0" * 64) and not access.valid(None) and not access.valid(f"{today}.é")
+
+
+def test_the_website_lets_in_whom_it_should():
+    """Sessions, passes and Google's signature: api/_door.js on its own, with keys made for the test."""
+    out = subprocess.run(["node", os.path.join(os.path.dirname(__file__), "door_node.mjs")], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-1500:]
+    monkey = json.loads(out.stdout)
+    os.environ["REELIX_ACCESS_CODE"], before = "Abcd-efgh-2345", os.environ.get("REELIX_ACCESS_CODE")
+    try:
+        assert access.valid(monkey["pass"])  # both sides make the same one
+    finally:
+        os.environ.pop("REELIX_ACCESS_CODE") if before is None else os.environ.update(REELIX_ACCESS_CODE=before)
+
+
+def test_the_open_server_asks_the_website(site, monkeypatch):
+    monkeypatch.delenv("REELIX_ACCESS_CODE", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    access._asked.clear()
+    good, asked = f"{int(time.time() // 86400)}." + "a" * 64, []
+
+    class Answer:
+        def __init__(self, is_open):
+            self.is_open = is_open
+
+        def raise_for_status(self):
+            return self
+
+        def json(self):
+            return {"open": self.is_open}
+
+    def get(url, params, timeout):
+        asked.append(params["check"])
+        return Answer(params["check"] == good)
+    monkeypatch.setattr(access.httpx, "get", get)
+    assert site.get("/api/jobs").status_code == site.get("/exports/x.mp4").status_code == site.get("/api/jobs", params={"k": "nonsense"}).status_code == 401
+    assert [site.get("/api/jobs", params={"k": good}).status_code for _ in range(3)] == [200] * 3 and site.get("/health").status_code == 200
+    assert asked == ["", good]  # remembered, and nonsense is never passed on
+
+    def dead(*a, **k):
+        raise access.httpx.ConnectError("no")
+    monkeypatch.setattr(access.httpx, "get", dead)
+    access._asked[good] = (True, 0)
+    assert site.get("/api/jobs", params={"k": good}).status_code == 200 and site.get("/api/jobs", params={"k": good[:-1] + "b"}).status_code == 401
+    access._asked.clear()
 
 
 def test_pieces_in_any_order_make_the_whole_video(site, tmp_path, monkeypatch):

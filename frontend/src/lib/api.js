@@ -21,7 +21,42 @@ const savedPass = () => { try { return localStorage.getItem(PASS) || ''; } catch
 const keepPass = (pass) => { try { if (pass) localStorage.setItem(PASS, pass); else localStorage.removeItem(PASS); } catch { /* private window */ } };
 
 /** What the upload page tells about the server: {private, hasPass, note}. */
-export const serverInfo = () => ({ hosted, private: Boolean(studio), hasPass: Boolean(savedPass()), note: studioNote });
+export const serverInfo = () => ({ hosted, private: Boolean(studio), hasPass: Boolean(savedPass() || session()), note: studioNote });
+
+// ── signing in: with it on, a device keeps a session of its own, and every server wants a pass ──
+const SESSION = 'reelix_session';
+const session = () => { try { return localStorage.getItem(SESSION) || ''; } catch { return memory; } };
+let memory = ''; // a private window that keeps nothing
+let ticket = ''; // the pass for the servers
+const keepSession = (s) => { memory = s; try { if (s) localStorage.setItem(SESSION, s); else localStorage.removeItem(SESSION); } catch { /* private window */ } };
+export const signedIn = () => Boolean(session());
+/** The address this device is signed in with, 'password', or ''. */
+export const whoAmI = () => { try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(session().split('.')[0].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))).email; } catch { return ''; } };
+export function signOut() {
+  [memory, ticket, studio, home] = ['', '', null, null];
+  keepSession('');
+  keepPass('');
+  try { ['reelix_project', 'reelix_projectName'].forEach((k) => sessionStorage.removeItem(k)); } catch { /* private window */ } // the next person does not see this one's video
+  try { window.google?.accounts.id.disableAutoSelect(); } catch { /* it was never loaded */ }
+  window.dispatchEvent(new Event('reelix-signed-out'));
+}
+/** What the front door needs: { gate, google, password }, or null when the website does not answer. */
+export const doorInfo = () => (hosted ? fetch('/api/studio', { cache: 'no-store', signal: AbortSignal.timeout(20000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve({ gate: false }));
+/** Signs this device in with Google's answer or the password. Returns an error text, or ''. */
+export async function signIn(what) {
+  try {
+    const res = await fetch('/api/studio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what), signal: AbortSignal.timeout(30000) });
+    const said = await res.json().catch(() => ({}));
+    if (!res.ok || !said.session) return said.detail || 'Signing in did not work. Please try again.';
+    keepSession(said.session);
+    keepPass('');
+    ticket = said.pass;
+    home = null;
+    return '';
+  } catch {
+    return 'The website does not answer. Check the internet connection and try again.';
+  }
+}
 
 const savedBase = () => {
   try { return cleanUrl(localStorage.getItem('reelix_custom_api_url') || ''); } catch { return ''; }
@@ -41,12 +76,16 @@ export const setApiBase = (url) => {
   }
 };
 
+/** The pass for a server: only our own servers are given one. */
+const passAt = (base) => (studio && base === studio.url ? studio.pass : hosted && (base === standard || base === DETOUR) ? ticket : '');
+
 export const apiUrl = (path) => {
   if (!path) return '';
   const base = getApiBase();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  // Pictures and videos cannot send a header, so the pass of the private studio travels in the address.
-  const pass = studio && base === studio.url ? `${normalizedPath.includes('?') ? '&' : '?'}k=${studio.pass}` : '';
+  // Pictures and videos cannot send a header, so the pass travels in the address.
+  const mine = passAt(base);
+  const pass = mine ? `${normalizedPath.includes('?') ? '&' : '?'}k=${mine}` : '';
   return `${base}${normalizedPath}${pass}`;
 };
 
@@ -60,7 +99,7 @@ export const apiFetch = async (path, options = {}) => {
   if (!studio) return send();
   // The studio's session ends after 45 minutes at most. It is woken again and nobody has to notice.
   const first = await send().catch((e) => { if (e.name === 'AbortError') throw e; return null; });
-  if (first && ![410, 502, 503, 504].includes(first.status)) return first;
+  if (first && ![401, 410, 502, 503, 504].includes(first.status)) return first; // 401: the pass of an earlier day
   if (!(await connect())) throw new Error(studioNote || 'The studio does not answer.');
   return send();
 };
@@ -76,7 +115,7 @@ export const resolveMediaUrl = (url) => {
 export const checkBackendHealth = async (overrideBase = null, patience = 90000) => {
   try {
     const base = overrideBase !== null ? cleanUrl(overrideBase) || standard : getApiBase();
-    const res = await fetch(`${base}/api/jobs${studio && base === studio.url ? `?k=${studio.pass}` : ''}`, {
+    const res = await fetch(`${base}/api/jobs${passAt(base) ? `?k=${passAt(base)}` : ''}`, {
       headers: { 'Bypass-Tunnel-Reminder': 'true', 'ngrok-skip-browser-warning': '1' },
       cache: 'no-store',
       signal: AbortSignal.timeout(patience),
@@ -101,6 +140,8 @@ async function openStudio(ask) {
     });
     const said = await res.json().catch(() => ({}));
     if (res.status === 401) return 'wrong';
+    if (said.pass) ticket = said.pass; // the open server wants one too when the studio cannot be used
+    if (said.session) keepSession(said.session);
     if (!res.ok || !said.url) {
       studioNote = said.detail || 'The studio does not answer.';
       return 'down';
@@ -108,7 +149,7 @@ async function openStudio(ask) {
     studio = { url: said.url, pass: said.pass };
     working = said.url;
     studioNote = '';
-    keepPass(said.pass);
+    keepPass(said.session ? '' : said.keep || said.pass);
     return 'ok';
   } catch {
     studioNote = 'The studio does not answer.';
@@ -124,11 +165,11 @@ export async function enterCode(code) {
 }
 
 async function findBackend(fresh = false) {
-  if (hosted && savedPass() && home !== 'open') {
+  if (hosted && (session() || savedPass()) && (home !== 'open' || !ticket)) {
     for (let tries = 0; tries < 2; tries += 1) {
-      const said = await openStudio({ pass: savedPass(), fresh });
+      const said = await openStudio(session() ? { session: session(), fresh } : { pass: savedPass(), fresh });
       if (said === 'ok') return true;
-      if (said === 'wrong') { keepPass(''); break; }
+      if (said === 'wrong') { if (session()) { signOut(); return false; } keepPass(''); break; }
     }
     if (home === 'studio') return false;
   }
