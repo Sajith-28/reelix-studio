@@ -131,6 +131,13 @@ export default function VideoPreview({
   const captionRef = useRef(null);
   const areaRef = useRef(null);
 
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    const onChange = () => setFull(Boolean(document.fullscreenElement) && document.fullscreenElement === areaRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
   const dismissTip = () => {
     setShowTip(false);
     try { localStorage.setItem(TIP_KEY, '1'); } catch { /* private mode */ }
@@ -223,9 +230,10 @@ export default function VideoPreview({
   };
 
   const handleToggleFullscreen = () => {
-    if (!containerRef.current) return;
+    if (!areaRef.current) return;
     if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().catch(() => {});
+      // The area around the video, not the video's own box: that box must keep the shape of the video, for the text is measured and cut off by it
+      areaRef.current.requestFullscreen?.().catch(() => {});
     } else {
       document.exitFullscreen().catch(() => {});
     }
@@ -534,13 +542,15 @@ export default function VideoPreview({
       )}
 
       {/* Video Container Area with True Video Aspect Ratio */}
-      <div ref={areaRef} onClick={() => { if (performance.now() - settled.current > 250) setIsSelected(false); }} className="flex-1 w-full flex items-center justify-center p-3 sm:p-5 relative overflow-hidden min-h-0">
+      <div ref={areaRef} onClick={() => { if (performance.now() - settled.current > 250) setIsSelected(false); }} className={`flex-1 w-full flex items-center justify-center relative overflow-hidden min-h-0 ${full ? 'bg-black' : 'p-3 sm:p-5'}`}>
         <div
           ref={containerRef}
-          className="relative max-h-full max-w-full flex items-center justify-center rounded-2xl overflow-hidden shadow-2xl border border-slate-800/90 bg-black group transition-all duration-150"
+          className={`relative max-h-full max-w-full flex items-center justify-center overflow-hidden bg-black group ${full ? '' : 'rounded-2xl shadow-2xl border border-slate-800/90 transition-all duration-150'}`}
           style={{
             aspectRatio: videoDimensions.aspect || 'auto',
             maxHeight: '100%',
+            // as large as the screen allows, also for a small video
+            ...(full && videoDimensions.width > 0 && { width: `min(100vw, ${(100 * videoDimensions.width) / videoDimensions.height}vh)` }),
           }}
         >
           {/* HTML5 Video Element */}
@@ -904,7 +914,7 @@ export default function VideoPreview({
           {/* Fullscreen Button */}
           <button
             onClick={handleToggleFullscreen}
-            title="Toggle Fullscreen (F key)" aria-label="Full screen"
+            title="Full screen (Esc to leave)" aria-label="Full screen"
             className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all cursor-pointer"
           >
             ⛶
