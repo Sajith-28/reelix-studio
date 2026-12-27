@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import UploadScreen from './components/UploadScreen';
+import NewVersion from './components/NewVersion';
 import EditorHeader from './components/EditorHeader';
 import CaptionsPanel from './components/CaptionsPanel';
 import VideoPreview from './components/VideoPreview';
@@ -929,6 +930,8 @@ export default function App() {
   // Render Upload Screen if no valid project is loaded
   if (!project || !Array.isArray(project.captions)) {
     return (
+      <>
+      <NewVersion busy={isProcessingUpload} />
       <UploadScreen
         onUploadStart={handleUploadStart}
         onOpenSaved={handleOpenSaved}
@@ -939,11 +942,13 @@ export default function App() {
         progress={uploadJob.progress}
         error={uploadError}
       />
+      </>
     );
   }
 
   return (
     <div data-sheet={sheet} className="h-dvh w-full flex flex-col bg-slate-950 text-slate-100 overflow-hidden font-['Satoshi']">
+      <NewVersion busy={isExportingVideo || Boolean(cutJob || rotoJob || clientJob)} />
       {/* Top Header */}
       <EditorHeader
         projectName={projectName}
