@@ -80,6 +80,92 @@ def _tokens(words, target):
     return out
 
 
+# ── "Ippo namma store-ku paatheenganna Kaushik bro vandhirukkaaru": shown as it is said, up to the customer's arrival ──
+_STORE = re.compile(r"(?:i?s?h?u?[td][oau]+r|sooru|shop|shaap)[a-z]*?(k+u|l[ae])?$")
+_LOOK = re.compile(r"pa+r?[th]+[ie]+n*(?:n|ng|k)")
+_LEAD = re.compile(r"ip+[ao]|in+[ai]+k+[iu]|indru|today")
+_CAME = re.compile(r"van+[dt]h?[aiu]*r+u+k+(\w*)|van+[dt]h?a+([rn]\w*)")
+_POLITE = re.compile(r"(?:[bp]u?ro+|an+a+|ak+a+|sir|saar|mada+m|ma+m|ji|brother|sister|family|customer)$")
+_LINE = 17  # letters that stay large on one line
+
+
+def _heard(w):
+    return re.sub(r"[^a-z]", "", (_BY_TAMIL.get(re.sub(r"[.,?!]", "", w["text"]).strip()) or display_word(w, "Tanglish")).lower())
+
+
+def _came(said, following=""):
+    """(words used, spelling on screen) when somebody "came": vandhirukkaaru, vandhaanga, or "vandhu irukkaaru" as two words."""
+    m, used = _CAME.match(said), 1
+    if not m and re.fullmatch(r"van+[dt]h?u", said) and re.match(r"iru+k+", following):
+        m, used = _CAME.match("vandh" + following), 2
+    if not m:
+        return 0, ""
+    end = m.group(1) if m.group(1) is not None else m.group(2)
+    who = "anga" if "ng" in end else "om" if "om" in end else "aru"
+    return used, f"Vandhu Iruk{who}" if m.group(1) is not None else f"Vandh{who}"
+
+
+def opener(words, first):
+    """
+    Titles for the opening sentence, from the word "namma" on, or [] when no shop is named. Only words that are really said are
+    shown, two lines at a time, each while it is spoken; it ends with the customer's name and arrival when there is one.
+    """
+    said = [_heard(w) for w in words]
+    n = len(words)
+
+    def runs_on(j):
+        """Word j still belongs to the sentence of the word before it."""
+        return j < n and words[j]["start"] - words[j - 1]["end"] < 1.2 and not re.search(r"\d", words[j]["text"]) and said[j] != "hi"
+    shop = next((j for j in range(first + 1, min(n, first + 3)) if _STORE.match(said[j])), None)
+    if shop is None:
+        return []
+    lines = []  # (text, first word, last word)
+    lead = first
+    while lead and first - lead < 2 and _LEAD.match(said[lead - 1]) and words[lead]["start"] - words[lead - 1]["end"] < 0.8:
+        lead -= 1
+    raw = re.sub(r"[.,?!]", "", words[shop]["text"]).strip()
+    tail = "ku" if raw.endswith("கு") else "la" if raw.endswith(("ல", "லே", "லை")) else _STORE.match(said[shop]).group(1) or ""
+    store = ("Shop" if "sho" in said[shop] or "sha" in said[shop] else "Store") + (" Ku" if "k" in tail else " La" if tail else "")
+    if lead < first:
+        lines += [(" ".join([*("Ippo" if said[j].startswith("ip") else "Innaiku" if said[j].startswith("in") and "k" in said[j] else said[j].title() for j in range(lead, first)), "Namma"]), lead, first),
+                  (store, first + 1, shop)]
+    else:
+        lines.append((f"Namma {store}", first, shop))
+    at = shop + 1
+    look = next((j for j in range(at, min(n, at + 2)) if runs_on(j) and _LOOK.match(said[j])), None)
+    if look is not None:
+        lines.append(("Pathingana", look, look))
+        at = look + 1
+    # Who came? A name with "bro", "anna"..., or whoever stands before "vandhirukkaaru".
+    j, polite, came = at, None, 0
+    while runs_on(j) and j < at + 9:
+        came, text = _came(said[j], said[j + 1] if j + 1 < n else "")
+        if came or (polite is not None and j > polite + 1):
+            break
+        if _POLITE.match(said[j]):
+            polite = j
+        if re.search(r"[.?!]$", words[j]["text"]) and polite is None:
+            break
+        j += 1
+    last = j - 1 if came else polite
+    if last is not None and last >= at:
+        row = []
+        for k in range(at, last + 1):
+            if words[k].get("sound") or words[k].get("half"):
+                continue
+            shown = "Bro" if re.fullmatch(r"[bp]u?ro+", said[k]) and k > at else re.sub(r"[.,?!]", "", display_word(words[k], "Tanglish")).strip().title()
+            if row and len(f"{row[0]} {shown}") <= _LINE:
+                row = [f"{row[0]} {shown}", row[1], k]
+            else:
+                lines += [tuple(row)] if row else []
+                row = [shown, k, k]
+        lines += [tuple(row)] if row else []
+    if came:
+        lines.append((text, j, j + came - 1))
+    return [{"type": "pair", "w0": a[1], "w1": (b or a)[2], "top": a[0], "bottom": b[0] if b else ""}
+            for a, b in ((lines[k], lines[k + 1] if k + 1 < len(lines) else None) for k in range(0, len(lines), 2))]
+
+
 def rule_elements(words, target="Tanglish"):
     """Everything in this client's style that follows a fixed pattern."""
     toks = _tokens(words, target)
@@ -98,13 +184,13 @@ def rule_elements(words, target="Tanglish"):
     while i < n:
         t = text[i]
         if not greeted and t == "hi" and at(i + 1, "friends"):
-            add("pair", i, i + 1, top="Hi", bottom="Friends", thin=True)
+            add("pair", i, i + 1, top="Hello" if re.match(r"h[ae]l", romanize(display_word(words[toks[i][1]], target)).lower()) else "Hi", bottom="Friends", thin=True)
             greeted = True
-        elif not opened and t.startswith("namm") and i + 1 < n and (
-                re.match(r"s?(store|stor|ishtor|star)", text[i + 1]) or any(re.match(r"paa?r?t+h?ee", x) for x in text[i + 1: i + 4])):
-            end = next((k for k in range(i + 1, min(n, i + 4)) if re.match(r"paa?r?t", text[k])), i + 1)
-            add("pair", i, end, top="Namma Store la", bottom="Pathingana")
+        elif not opened and t.startswith("namm") and opener(words, toks[i][1]):
+            found += opener(words, toks[i][1])
             opened = True
+            while i + 1 < n and toks[i + 1][1] <= found[-1]["w1"]:
+                i += 1
         elif t.isdigit() and at(i + 1, "k"):
             j = i + 2
             if at(j, "to", "-") or (j < n and text[j].isdigit()):
@@ -136,8 +222,8 @@ def rule_elements(words, target="Tanglish"):
             i += 2
         elif t == "battery" and at(i + 1, "backup"):
             start = i - 1 if i and text[i - 1] in ("better", "best", "good", "super") else i
-            if not any(e.get("bottom") == "Battery Backup" for e in found):
-                add("pair", start, i + 1, top=text[start].title() if start < i else "Super", bottom="Battery Backup", thin=True)
+            if not any((e.get("bottom") or "").endswith("Backup") for e in found):
+                add("pair", start, i + 1, **({"top": text[start].title(), "bottom": "Battery Backup"} if start < i else {"top": "Battery", "bottom": "Backup"}), thin=True)
         elif t == "best" and at(i + 1, "laptop") and not any(e["type"] == "best" for e in found):
             add("best", i, i + 1, top="Best", bottom="Laptop")
         elif t == "follow":

@@ -23,9 +23,31 @@ def test_budget_video_gets_the_editors_titles():
     got = titles("ஹாய் பிரண்ட்ஸ், நம்ம ஸ்டோர்ல பாத்தீங்கன்னா நிறைய பேர் 25k டு 35k பட்ஜெட்ல கேட்டாங்க. ஒரு 10k இன்க்ரீஸ் பண்ணிட்டு எம் சீரிஸ்ல போங்க. "
                  "இது M1 ஏர் 8 GB ரேம் 256 GB ஸ்டோரேஜ். இருக்கறதுலயே பெட்டர் பேட்டரி பேக்கப் மறக்காம ஃபாலோ பண்ணுங்க. டாடா.")
     assert [(k, t) for k, t, _ in got] == [
-        ("pair", "Hi / Friends"), ("pair", "Namma Store la / Pathingana"), ("pair", "25k - 35k / Budget"), ("price", "10K / Increase"),
+        ("pair", "Hi / Friends"), ("pair", "Namma Store La / Pathingana"), ("pair", "25k - 35k / Budget"), ("price", "10K / Increase"),
         ("accent", "M Series"), ("model", "M1 Air"), ("specs", ["8GB RAM", "256GB SSD"]), ("pair", "Better / Battery Backup"),
         ("follow", []), ("bye", "Tata")]
+
+
+@pytest.mark.parametrize("spoken, want", [
+    ("ஹாய் பிரண்ட்ஸ் இப்போ நம்ம ஸ்டோருக்கு பார்த்தீங்கன்னா கௌஷிக்|Kaushik ப்ரோ வந்திருக்காரு. இவர்",
+     ["Hi / Friends", "Ippo Namma / Store Ku", "Pathingana / Kaushik Bro", "Vandhu Irukaru"]),
+    ("hi friends, namma store-ku nishanth bro vandhirukkaaru. nammaltta paathingannaa M1 Pro", ["Hi / Friends", "Namma Store Ku / Nishanth Bro", "Vandhu Irukaru", "M1 Pro"]),
+    ("Hi friends, namma store-ukku paathingannaa saarathi bro vandhurukkaaru ivar paatheengaannaa", ["Hi / Friends", "Namma Store Ku / Pathingana", "Saarathi Bro / Vandhu Irukaru"]),
+    ("hi friends namma sooru-ku paathtinganna saarathi pro vandhirukkaar", ["Hi / Friends", "Namma Store Ku / Pathingana", "Saarathi Bro / Vandhu Irukaru"]),
+    ("hi friends namma store-ku priya madam vandhu irukkaanga avanga", ["Hi / Friends", "Namma Store Ku / Priya Madam", "Vandhu Irukanga"]),
+    ("hi friends namma store-ku thava prakash bro vandhaaru", ["Hi / Friends", "Namma Store Ku / Thava Prakash Bro", "Vandharu"]),
+    ("hi friends namma store-ku venkata subramaniyan bro vandhirukkaaru", ["Hi / Friends", "Namma Store Ku / Venkata", "Subramaniyan Bro / Vandhu Irukaru"]),
+    ("hello friends namma store-la last few days neraya per kettaanga", ["Hello / Friends", "Namma Store La"]),
+    ("hi friends namma laptop nalla irukku. namma paatheenganna romba", ["Hi / Friends"]),  # no shop was named
+    ("hi friends indha laptop romba nalla irukku", ["Hi / Friends"]),
+    ("battery backup nalla irukku", ["Battery / Backup"]),
+])
+def test_the_opener_shows_what_is_said_up_to_the_customer(spoken, want):
+    ws = [{"text": t.split("|")[0], **({"say": t.split("|")[1]} if "|" in t else {}), "start": i * 0.4, "end": i * 0.4 + 0.35} for i, t in enumerate(spoken.split())]
+    got = studio.rule_elements(ws)
+    assert [e.get("text") or " / ".join(x for x in (e["top"], e["bottom"]) if x) for e in got] == want
+    spans = [(e["w0"], e["w1"]) for e in got]
+    assert all(a[1] < b[0] for a, b in zip(spans, spans[1:]))  # every title only while its own words are spoken
 
 
 def test_premium_video_and_english_spelling():
