@@ -14,6 +14,7 @@ import uuid
 
 from PIL import Image, ImageDraw, ImageFont
 
+from services import host
 from services.audio import get_ffmpeg_bin, get_video_info
 from services.fonts import read_face, resolve_face
 
@@ -625,9 +626,9 @@ def render_difference_blend_video(
         scale_filter = ["-vf", f"scale='if(gt(ih,iw),{target_dim},-2)':'if(gt(ih,iw),-2,{target_dim})':flags=lanczos"]
 
     proc = subprocess.Popen(
-        [get_ffmpeg_bin(), "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+        [*host.ffmpeg(), "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
          "-s", f"{width}x{height}", "-pix_fmt", "bgr24", "-r", str(fps), "-i", "-",
-         *scale_filter, "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+         *scale_filter, *host.h264("fast", 18),
          "-pix_fmt", "yuv420p", temp_raw_mp4],
         stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
@@ -1179,8 +1180,8 @@ def _render_captions(
         scale_filter = f",scale='if(gt(ih,iw),{target_dim},-2)':'if(gt(ih,iw),-2,{target_dim})':flags=lanczos"
 
     def build_cmd(vf):
-        return [get_ffmpeg_bin(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i", video_path, "-vf", vf,
-                "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+        return [*host.ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", *host.reading(), "-i", video_path, "-vf", vf,
+                *host.h264("fast", crf), "-pix_fmt", "yuv420p",
                 "-c:a", "copy", "-movflags", "+faststart", output_mp4_path]
 
     def encode(vf):

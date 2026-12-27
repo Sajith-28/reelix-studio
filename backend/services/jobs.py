@@ -5,7 +5,9 @@ import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-_pool = ThreadPoolExecutor(2)  # ffmpeg and onnxruntime already use every core
+from services.host import JOBS
+
+_pool = ThreadPoolExecutor(JOBS)
 _jobs, _lock = {}, threading.Lock()
 
 

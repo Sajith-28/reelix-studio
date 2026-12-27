@@ -123,7 +123,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
               {backendStatus === 'online'
                 ? 'Backend: Online'
                 : backendStatus === 'checking'
-                ? 'Checking Backend...'
+                ? 'Connecting, can take a minute...'
                 : 'Backend Offline (Click to setup)'}
             </span>
             <span className="text-[10px] opacity-75">⚙️</span>

@@ -9,10 +9,11 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from services import host
 from services.audio import get_ffmpeg_bin
+from services.host import MAX_LONG_SIDE
 
 RATE = 48000
-MAX_LONG_SIDE = 1920  # Instagram delivers 1080x1920; larger footage only slows the edit down
 STANDARD_FPS = [Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 1001), Fraction(30),
                 Fraction(50), Fraction(60000, 1001), Fraction(60)]
 
@@ -100,7 +101,7 @@ def render_cut(video_path, segments, fps: Fraction, out_path, has_audio=True, pr
     try:
         with open(script, "w", encoding="ascii") as f:
             f.write(f"{picture_filter(segments, fps, transfer)},format=yuv420p[v]")
-        cmd = [get_ffmpeg_bin(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-hwaccel", "auto", "-i", video_path]
+        cmd = [*host.ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats", *(host.reading() or ["-hwaccel", "auto"]), "-i", video_path]
         if has_audio:
             pcm = cut_audio(_pcm(video_path), segments, float(fps))
             with wave.open(wav_path, "wb") as w:
@@ -113,7 +114,7 @@ def render_cut(video_path, segments, fps: Fraction, out_path, has_audio=True, pr
         if has_audio:
             cmd += ["-map", "1:a", "-c:a", "aac", "-b:a", "256k"]
         # Short GOP: the editor scrubs this file frame by frame.
-        cmd += ["-r", f"{fps.numerator}/{fps.denominator}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+        cmd += ["-r", f"{fps.numerator}/{fps.denominator}", *host.h264("veryfast", 16),
                 "-g", "15", *(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if tone_map(transfer) else []), "-movflags", "+faststart", out_path]
         err_path = base + ".log"
         with open(err_path, "wb") as err:

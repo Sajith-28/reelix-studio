@@ -60,7 +60,7 @@ export const checkBackendHealth = async (overrideBase = null) => {
         'Bypass-Tunnel-Reminder': 'true',
         'ngrok-skip-browser-warning': '1',
       },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(90000), // a free online server sleeps when unused and needs up to a minute to wake
     });
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -91,8 +91,10 @@ export async function runJob(path, body, onProgress) {
     throw new Error(detail);
   }
   let misses = 0;
+  const began = Date.now();
   for (;;) {
-    await new Promise((r) => setTimeout(r, 400));
+    // Quick answers for quick jobs; on long ones the server needs its strength for the video.
+    await new Promise((r) => setTimeout(r, Date.now() - began > 15000 ? 1500 : 400));
     let job;
     try {
       const poll = await apiFetch(`/api/jobs/${started.job}`);

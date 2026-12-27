@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services import clients, jobs, pictures, pipeline, roto
+from services import clients, host, jobs, pictures, pipeline, roto
 from services.keys import key_status
 from services.rendering import render_captioned_video
 from services.srt import generate_srt_content
@@ -114,7 +114,8 @@ def engines():
 @app.get("/api/projects")
 def saved_projects():
     """Projects that can still be opened, because their video is in the uploads folder."""
-    return pipeline.projects()
+    # Online, this list would show every visitor the videos of everybody else.
+    return [] if host.SMALL else pipeline.projects()
 
 
 @app.get("/api/projects/{job_id}/thumb")

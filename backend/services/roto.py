@@ -12,6 +12,7 @@ import hashlib
 import os
 import subprocess
 
+from services import host
 from services.audio import get_ffmpeg_bin, get_video_info
 
 MODEL_URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
@@ -72,6 +73,7 @@ def matte_for(video_path, captions, out_dir, progress=None) -> dict:
     Builds (or reuses) the matte for the current `behind` captions.
     Returns {"path", "suggest_y"}; suggest_y puts the text just behind the top of the head.
     """
+    host.need_power("Cutting out the person")
     import cv2
     import json
     import numpy as np

@@ -25,6 +25,7 @@ import uuid
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from services import host
 from services.audio import get_ffmpeg_bin
 
 # ───────────────────────────── Shared constants ─────────────────────────────
@@ -1018,9 +1019,9 @@ def render_negative_text_video(video_path, captions, style_config, output_dir, r
         scale_filter = ["-vf", f"scale='if(gt(ih,iw),{target_dim},-2)':'if(gt(ih,iw),-2,{target_dim})':flags=lanczos"]
 
     proc = subprocess.Popen(
-        [get_ffmpeg_bin(), "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+        [*host.ffmpeg(), "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
          "-s", f"{width}x{height}", "-pix_fmt", "bgr24", "-r", str(fps), "-i", "-",
-         *scale_filter, "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+         *scale_filter, *host.h264("fast", 18),
          "-pix_fmt", "yuv420p", temp_raw_mp4],
         stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
