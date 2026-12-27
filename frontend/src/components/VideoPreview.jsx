@@ -15,6 +15,7 @@ import { TAMIL_FONTS,
   tamilSafeStyle,
 } from '../lib/captionStyle';
 import { lookOf } from '../lib/captionText';
+import { around, clicked, groupLooks } from '../lib/wordGroup';
 import CaptionTools from './CaptionTools';
 import NegativeTextCanvas from './NegativeTextCanvas';
 import RotoCanvas from './RotoCanvas';
@@ -108,10 +109,11 @@ export default function VideoPreview({
   const [isSelected, setIsSelected] = useState(false);
   const [moved, setMoved] = useState(false); // the drag has really begun
   const [level, setLevel] = useState('word'); // a click takes hold of one word, or of the whole text
-  const [picked, setPicked] = useState(null); // { id, i }: the chosen word and its caption
-  const [liveLook, showLook] = useState(null); // that word's look while it is being dragged
-  const lookRef = useRef(null);
-  const setLiveLook = (look) => { lookRef.current = look; showLook(look); };
+  const [picked, setPicked] = useState(null); // { id, list }: the chosen words and their caption
+  const [adding, setAdding] = useState(false); // every click adds a word, like holding Shift
+  const [live, showLive] = useState(null); // { index: look } while they are being dragged
+  const liveRef = useRef(null);
+  const setLive = (looks) => { liveRef.current = looks; showLive(looks); };
   const [turning, setTurning] = useState(false);
   const turnRef = useRef(null);
   const settled = useRef(0); // when the last drag ended: the click that follows it is not a click
@@ -155,7 +157,8 @@ export default function VideoPreview({
   const effectiveNegative = isNegative && !negativeFallback;
   // Blend and negative styles are drawn as one picture, so their words cannot leave the line
   const canWords = !isNegative && (styleConfig.mixBlendMode || 'normal') === 'normal';
-  const word = canWords && level === 'word' && picked && picked.id === currentCaption?.id ? picked.i : null;
+  const words = canWords && level === 'word' && picked && picked.id === currentCaption?.id ? picked.list : [];
+  const word = words.length ? words[0] : null;
 
   useEffect(() => {
     setNegativeFallback(false);
@@ -240,7 +243,8 @@ export default function VideoPreview({
     if (isPlaying) onTogglePlay(); // the text under the pointer must not run away
     setMoved(false);
     const i = canWords && level === 'word' ? wordAt(e.clientX, e.clientY) : null;
-    if (i !== null) setPicked({ id: currentCaption.id, i });
+    const { now, later } = i === null ? { now: [] } : clicked(words, i, e.shiftKey || adding);
+    if (i !== null) setPicked({ id: currentCaption.id, list: now });
     const rect = containerRef.current.getBoundingClientRect();
     setIsDragging(true);
     setIsSelected(true);
@@ -251,7 +255,7 @@ export default function VideoPreview({
       containerHeight: rect.height,
       initialX: xPercent,
       initialY: yPercent,
-      ...(i === null ? {} : { word: i, look: lookFor(i), middle: middleOf(i, rect) }),
+      ...(i === null ? {} : { items: itemsOf(now, rect), later, ...centerOf(now, rect) }),
     };
   };
 
@@ -266,24 +270,42 @@ export default function VideoPreview({
     });
     return list.length ? list.sort((a, b) => a.d - b.d)[0].i : null;
   };
+  /** While words are being added, a handle lying over another word must not catch the click. */
+  const addsWord = (e) => {
+    if (!words.length || !(e.shiftKey || adding)) return false;
+    const i = wordAt(e.clientX, e.clientY);
+    const b = i === null || words.includes(i) ? null : spanOf(i).getBoundingClientRect();
+    if (!b || e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) return false;
+    e.preventDefault();
+    handleMouseDownDrag(e);
+    return true;
+  };
   const lookFor = (i) => ({ dx: 0, dy: 0, size: 1, rot: 0, font: null, ...lookOf(currentCaption?.words?.[i]) });
-  const middleOf = (i, rect) => {
-    const b = spanOf(i)?.getBoundingClientRect();
-    return b ? [(b.left + b.width / 2 - rect.left) / rect.width, (b.top + b.height / 2 - rect.top) / rect.height] : [0.5, 0.5];
-  };
+  const boxOf = (list) => around(list.map((i) => spanOf(i)?.getBoundingClientRect()));
+  /** The chosen words with their middles, in pixels of the video on screen. */
+  const itemsOf = (list, rect) => list.map((i) => ({ i, box: spanOf(i)?.getBoundingClientRect(), look: lookFor(i) })).filter((w) => w.box)
+    .map(({ i, box, look }) => ({ i, look, at: [box.left + box.width / 2 - rect.left, box.top + box.height / 2 - rect.top] }));
+  const centerOf = (list, rect) => { const b = boxOf(list); return { center: b ? [b.left + b.width / 2 - rect.left, b.top + b.height / 2 - rect.top] : [0, 0] }; };
   const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { font: q.font } : {}) });
-  const giveLook = (change) => { if (word !== null) onWord?.(currentCaption.id, word, { look: tidyLook({ ...lookFor(word), ...change }) }); };
-  const centerWord = () => {
+  const tidyLooks = (looks) => Object.fromEntries(Object.entries(looks).map(([i, q]) => [i, tidyLook(q)]));
+  const mirror = styleConfig.flipH ? -1 : 1;
+  /** Moves, scales or turns the chosen words as one. */
+  const changed = (items, change, W, H) => tidyLooks(groupLooks(items, change, { W, H, mirror }));
+  const giveLooks = (make) => {
+    if (!words.length) return;
     const rect = containerRef.current.getBoundingClientRect();
-    giveLook({ dx: lookFor(word).dx + (0.5 - middleOf(word, rect)[0]) * (styleConfig.flipH ? -1 : 1) });
+    onWord?.(currentCaption.id, { looks: make(itemsOf(words, rect), centerOf(words, rect).center, rect) });
   };
+  const changeWords = (change) => giveLooks((items, center, rect) => changed(items, { about: center, ...change }, rect.width, rect.height));
+  const centerWords = () => giveLooks((items, center, rect) => changed(items, { about: center, dx: rect.width / 2 - center[0] }, rect.width, rect.height));
   const handleTurn = (e) => {
+    if (addsWord(e)) return;
     e.stopPropagation();
     e.preventDefault();
-    const b = spanOf(word)?.getBoundingClientRect();
-    if (!b) return;
-    const [cx, cy] = [b.left + b.width / 2, b.top + b.height / 2];
-    turnRef.current = { cx, cy, from: Math.atan2(e.clientY - cy, e.clientX - cx), look: lookFor(word) };
+    const rect = containerRef.current.getBoundingClientRect();
+    const { center } = centerOf(words, rect);
+    const [cx, cy] = [center[0] + rect.left, center[1] + rect.top];
+    turnRef.current = { cx, cy, from: Math.atan2(e.clientY - cy, e.clientX - cx), items: itemsOf(words, rect), center, W: rect.width, H: rect.height };
     setTurning(true);
   };
 
@@ -291,9 +313,11 @@ export default function VideoPreview({
   // pointer and the caption's centre, so pulling any corner outwards grows it
   // and pushing inwards shrinks it — like a zoom handle in a real editor.
   const handleMouseDownResize = (e) => {
+    if (addsWord(e)) return;
     e.stopPropagation();
     e.preventDefault();
-    const box = (word === null ? captionRef.current : spanOf(word))?.getBoundingClientRect();
+    const rect = containerRef.current.getBoundingClientRect();
+    const box = word === null ? captionRef.current?.getBoundingClientRect() : boxOf(words);
     const cx = box ? box.left + box.width / 2 : e.clientX;
     const cy = box ? box.top + box.height / 2 : e.clientY - 40;
     setIsResizing(true);
@@ -303,7 +327,7 @@ export default function VideoPreview({
       cy,
       startDist: Math.max(8, Math.hypot(e.clientX - cx, e.clientY - cy)),
       initialSize: styleConfig.fontSize || 28,
-      ...(word === null ? {} : { word, look: lookFor(word) }),
+      ...(word === null ? {} : { items: itemsOf(words, rect), ...centerOf(words, rect), W: rect.width, H: rect.height }),
     };
   };
 
@@ -344,18 +368,18 @@ export default function VideoPreview({
         if (!dragRef.current.on && Math.hypot(deltaX, deltaY) < 4) return; // a click with a slightly shaky hand moves nothing
         dragRef.current.on = true;
         setMoved(true);
-        if (dragRef.current.word !== undefined) {
-          const { look, middle, containerWidth, containerHeight } = dragRef.current;
-          const [w, h] = [deltaX / containerWidth, deltaY / containerHeight];
-          let [mx, my] = [Math.max(0, Math.min(1, middle[0] + w)), Math.max(0, Math.min(1, middle[1] + h))]; // never out of reach
-          const [homeX, homeY] = [middle[0] - look.dx * (styleConfig.flipH ? -1 : 1), middle[1] - look.dy];
+        if (dragRef.current.items) {
+          const { items, center, containerWidth: W, containerHeight: H } = dragRef.current;
+          let x = Math.max(0, Math.min(W, center[0] + deltaX)); // never out of reach
+          let y = Math.max(0, Math.min(H, center[1] + deltaY));
           let guide = null;
           if (!e.shiftKey) {
-            if (Math.abs(mx - 0.5) < 0.018) { mx = 0.5; guide = 50; }
-            if (Math.hypot(mx - homeX, my - homeY) < 0.018) { mx = homeX; my = homeY; guide = null; } // back in its line
+            if (Math.abs(x / W - 0.5) < 0.018) { x = W / 2; guide = 50; }
+            const [homeX, homeY] = [center[0] - items[0].look.dx * W * mirror, center[1] - items[0].look.dy * H];
+            if (items.length === 1 && Math.hypot((x - homeX) / W, (y - homeY) / H) < 0.018) { x = homeX; y = homeY; guide = null; } // back in its line
           }
           setSnapGuides({ x: guide, y: null });
-          setLiveLook(tidyLook({ ...look, dx: (mx - homeX) * (styleConfig.flipH ? -1 : 1), dy: my - homeY }));
+          setLive(changed(items, { dx: x - center[0], dy: y - center[1] }, W, H));
           return;
         }
         const deltaXPct = (deltaX / dragRef.current.containerWidth) * 100;
@@ -384,9 +408,11 @@ export default function VideoPreview({
       } else if (resizeRef.current) {
         const { cx, cy, startDist, initialSize } = resizeRef.current;
         const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
-        if (resizeRef.current.word !== undefined) {
-          const size = Math.max(0.2, Math.min(5, resizeRef.current.look.size * (dist / startDist)));
-          setLiveLook(tidyLook({ ...resizeRef.current.look, size: Math.abs(size - 1) < 0.03 ? 1 : size }));
+        if (resizeRef.current.items) {
+          const { items, center, W, H } = resizeRef.current;
+          let factor = dist / startDist;
+          if (items.length === 1 && Math.abs(items[0].look.size * factor - 1) < 0.03) factor = 1 / items[0].look.size;
+          setLive(changed(items, { about: center, scale: factor }, W, H));
           return;
         }
         const newSize = clampSize(initialSize * (dist / startDist));
@@ -394,11 +420,14 @@ export default function VideoPreview({
           onUpdateStyle('fontSize', newSize);
         }
       } else if (turnRef.current) {
-        const { cx, cy, from, look } = turnRef.current;
-        const rot = look.rot + ((Math.atan2(e.clientY - cy, e.clientX - cx) - from) * 180) / Math.PI;
+        const { cx, cy, from, items, center, W, H } = turnRef.current;
+        const had = items.length === 1 ? items[0].look.rot * mirror : 0; // one word stops at upright, a group at eighths of a turn
+        const angle = had + ((Math.atan2(e.clientY - cy, e.clientX - cx) - from) * 180) / Math.PI;
         const step = e.shiftKey ? 15 : 45;
-        const round = Math.round(rot / step) * step;
-        setLiveLook(tidyLook({ ...look, rot: e.shiftKey || Math.abs(rot - round) < 4 ? round : rot }));
+        const round = Math.round(angle / step) * step;
+        const turn = (e.shiftKey || Math.abs(angle - round) < 4 ? round : angle) - had;
+        turnRef.current.shown = Math.round(((had + turn + 540) % 360) - 180);
+        setLive(changed(items, { about: center, turn }, W, H));
       } else if (stretchRef.current) {
         const { side, startX, initialWords } = stretchRef.current;
         const deltaX = e.clientX - startX;
@@ -420,8 +449,9 @@ export default function VideoPreview({
     const handleMouseUp = () => {
       if (!dragRef.current && !resizeRef.current && !stretchRef.current && !turnRef.current) return;
       settled.current = performance.now();
-      const held = dragRef.current?.word ?? resizeRef.current?.word ?? word;
-      if (lookRef.current && held !== null && currentCaption) onWord?.(currentCaption.id, held, { look: lookRef.current });
+      if (liveRef.current && currentCaption) onWord?.(currentCaption.id, { looks: liveRef.current });
+      const drag = dragRef.current;
+      if (drag?.later && !drag.on && currentCaption) setPicked({ id: currentCaption.id, list: drag.later }); // a click, not a drag
       // Quick click on a side arrow: align to that side; the same arrow again brings the text back to the center
       const stretch = stretchRef.current;
       if (stretch && !stretch.hasMoved) onUpdateStyle?.('textAlign', (styleConfig.textAlign || 'center') === stretch.side ? 'center' : stretch.side);
@@ -429,7 +459,7 @@ export default function VideoPreview({
       resizeRef.current = null;
       stretchRef.current = null;
       turnRef.current = null;
-      setLiveLook(null);
+      setLive(null);
       setSnapGuides({ x: null, y: null });
       setIsDragging(false);
       setIsResizing(false);
@@ -454,7 +484,7 @@ export default function VideoPreview({
     const step = e.shiftKey ? 5 : 1;
     const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] || [0, 0];
     if (e.key === 'Escape') setIsSelected(false);
-    else if ((dx || dy) && word !== null) giveLook({ dx: lookFor(word).dx + (dx / 200) * (styleConfig.flipH ? -1 : 1), dy: lookFor(word).dy + dy / 200 });
+    else if ((dx || dy) && word !== null) { const { width, height } = containerRef.current.getBoundingClientRect(); changeWords({ dx: (dx * width) / 200, dy: (dy * height) / 200 }); }
     else if (dx || dy) onUpdateStyleBatch({ xPercent: Math.max(5, Math.min(95, Math.round(xPercent + dx))), yPercent: Math.max(8, Math.min(92, Math.round(yPercent + dy))), position: 'custom' });
     else return;
     e.preventDefault();
@@ -496,7 +526,7 @@ export default function VideoPreview({
       {/* First-run tip */}
       {showTip && currentCaption && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-lg:hidden w-max max-w-[92%] flex items-center gap-3 bg-slate-900/95 border border-emerald-500/40 text-slate-100 text-xs font-semibold px-4 py-2 rounded-2xl shadow-xl">
-          <span>Click the text on the video to change it. Drag to move it.</span>
+          <span>Click a word on the video to change it, drag to move it. Shift + click picks more words.</span>
           <button onClick={dismissTip} className="text-slate-400 hover:text-slate-100 font-bold cursor-pointer" title="Dismiss" aria-label="Dismiss">✕</button>
         </div>
       )}
@@ -644,7 +674,7 @@ export default function VideoPreview({
 
                           const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower });
                           const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
-                          const look = canWords ? lookOf(liveLook && word === first + i ? { look: liveLook } : wObj) : null;
+                          const look = canWords ? lookOf(live?.[first + i] ? { look: live[first + i] } : wObj) : null;
                           if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
                           // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
                           const own = look.font && (TAMIL_FONTS.includes(look.font) || !/[\u0B80-\u0BFF]/.test(rawWord))
@@ -685,20 +715,25 @@ export default function VideoPreview({
         </div>
 
         {isSelected && currentCaption && !isPlaying && !stage && (
-          <CaptionTools area={areaRef} frame={containerRef} target={() => (word === null ? captionRef.current : spanOf(word))} style={styleConfig} x={xPercent} y={yPercent} sizeRange={[FONT_MIN, FONT_MAX]}
+          <CaptionTools area={areaRef} frame={containerRef} target={() => (word === null ? captionRef.current?.getBoundingClientRect() : boxOf(words))}
+            each={() => (words.length > 1 ? words.map((i) => spanOf(i)?.getBoundingClientRect()).filter(Boolean) : [])} style={styleConfig} x={xPercent} y={yPercent} sizeRange={[FONT_MIN, FONT_MAX]}
             level={word === null ? 'text' : 'word'} canWords={canWords}
-            onLevel={(to) => { setLevel(to); if (to === 'word' && picked?.id !== currentCaption.id) setPicked({ id: currentCaption.id, i: 0 }); }}
-            word={word === null ? null : { text: (typeof wordsList[word] === 'string' ? wordsList[word] : wordsList[word]?.word) || '', look: liveLook || lookFor(word), changed: Boolean(lookOf(currentCaption.words?.[word])) }}
-            onWordLook={giveLook} onWordText={(text) => onWord?.(currentCaption.id, word, { text })} onWordCenter={centerWord}
-            onWordReset={() => onWord?.(currentCaption.id, word, { look: null })} onTurnStart={handleTurn}
-            moving={turning && liveLook ? `${liveLook.rot}°` : isDragging && moved && word !== null ? 'Moving this word' : isResizing && liveLook ? `${Math.round(liveLook.size * 100)}%`
+            onLevel={(to) => { setLevel(to); if (to === 'word' && picked?.id !== currentCaption.id) setPicked({ id: currentCaption.id, list: [0] }); }}
+            word={word === null ? null : { count: words.length, all: wordsList.length, text: (typeof wordsList[word] === 'string' ? wordsList[word] : wordsList[word]?.word) || '', look: live?.[word] || lookFor(word),
+              font: new Set(words.map((i) => lookFor(i).font)).size === 1 ? lookFor(word).font || '' : 'mixed', changed: words.some((i) => lookOf(currentCaption.words?.[i])) }}
+            adding={adding} onAdding={() => setAdding((v) => !v)}
+            onWordSize={(by) => changeWords({ scale: words.length === 1 ? Math.max(0.2, Math.min(5, lookFor(word).size + by)) / lookFor(word).size : 1 + by })}
+            onWordFont={(font) => giveLooks((items) => tidyLooks(Object.fromEntries(items.map(({ i, look }) => [i, { ...look, font }]))))}
+            onWordText={(text) => onWord?.(currentCaption.id, { index: word, text })} onWordCenter={centerWords}
+            onWordReset={() => onWord?.(currentCaption.id, { looks: Object.fromEntries(words.map((i) => [i, null])) })} onTurnStart={handleTurn}
+            moving={turning && live ? `${turnRef.current?.shown ?? 0}°` : isDragging && moved && word !== null ? (words.length > 1 ? `Moving ${words.length} words` : 'Moving this word') : isResizing && live ? (words.length > 1 ? `Sizing ${words.length} words` : `${Math.round(live[word].size * 100)}%`)
               : isDragging && moved ? `${Math.round(xPercent)}% across, ${Math.round(yPercent)}% down${snapGuides.x != null || snapGuides.y != null ? ', on the guide' : ''}`
                 : isResizing ? `Size ${styleConfig.fontSize || 28}` : isStretching ? `${styleConfig.maxWordsPerLine ?? 3} words per line` : null}
             grid={showGrid} onGrid={() => setShowGrid((v) => !v)}
             onSize={(v) => onUpdateStyle?.('fontSize', clampSize(v))}
             onStyle={(key, v) => onUpdateStyle?.(key, v)}
             onPlace={(v) => onUpdateStyleBatch?.({ position: 'custom', ...v })}
-            onResizeStart={handleMouseDownResize} onStretchStart={handleMouseDownStretch} onClose={() => setIsSelected(false)} />
+            onResizeStart={handleMouseDownResize} onStretchStart={handleMouseDownStretch} onClose={() => { setIsSelected(false); setAdding(false); }} />
         )}
       </div>
 

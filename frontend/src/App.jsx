@@ -593,10 +593,11 @@ export default function App() {
     pushHistory(updatedCaptions);
   };
 
-  // One word of a caption: its own place, size, angle and font, or another text
-  const handleWord = (id, index, change) => {
+  // Words of a caption: { looks: { index: look or null } } for place, size, angle and font, or { text, index } to retype one
+  const handleWord = (id, change) => {
     if (!project) return;
-    const updated = project.captions.map((c) => (c.id !== id ? c : change.text !== undefined ? withWord(c, index, change.text) : withLook(c, index, change.look)));
+    const updated = project.captions.map((c) => (c.id !== id ? c : change.text !== undefined ? withWord(c, change.index, change.text)
+      : Object.entries(change.looks).reduce((x, [i, look]) => withLook(x, Number(i), look), c)));
     setProject({ ...project, captions: updated });
     pushHistory(updated);
   };
@@ -1247,6 +1248,10 @@ export default function App() {
               <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
                 <span className="text-slate-300">Start from beginning / End</span>
                 <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Home / End</span>
+              </div>
+              <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
+                <span className="text-slate-300">Pick more words on the video</span>
+                <span className="font-mono font-bold bg-slate-700 text-emerald-400 px-1.5 py-0.5 rounded">Shift + Click</span>
               </div>
               <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700/50">
                 <span className="text-slate-300">Resize caption text</span>

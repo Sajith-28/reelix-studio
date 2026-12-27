@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
 import { canSplit, clamp, drawStage, isBack, linesOf, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
+import { around, clicked, follow, sharedScale } from '../lib/wordGroup';
 import FontMenu from './FontMenu';
 
 const RAD = Math.PI / 180;
@@ -44,6 +45,10 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const media = useRef(new Map());
   const [level, setLevel] = useState('word'); // what a click takes hold of: a word, a line or the whole title
   const touched = useRef(null); // where the pointer went down last
+  const [also, setAlso] = useState([]); // chosen together with `selected`: Shift and click, or "Add word"
+  const [adding, setAdding] = useState(false);
+  const joined = useRef(null); // the selection the list above belongs to
+  useEffect(() => { if (joined.current !== selected) { setAlso([]); if (!selected) setAdding(false); } }, [selected]);
   const [ready, setReady] = useState(null); // { layers, images }: a new version is shown only once all of it has loaded
   const [moving, setMoving] = useState(null); // { mode, label, x, y }
   const [guides, setGuides] = useState([]);
@@ -59,7 +64,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const current = useCallback(() => {
     const l = live.current;
     return {
-      plan: l && l.id !== 'logo' ? plan.map((e) => (e.id === l.id ? { ...e, ...l.values } : e)) : plan,
+      plan: l?.many ? plan.map((e) => (l.many[e.id] ? { ...e, ...l.many[e.id] } : e)) : l && l.id !== 'logo' ? plan.map((e) => (e.id === l.id ? { ...e, ...l.values } : e)) : plan,
       options: l?.id === 'logo' ? { ...options, ...l.values } : options,
     };
   }, [plan, options]);
@@ -224,6 +229,23 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const picked = visible.find((x) => x.id === selected) || (whole && { ...whole, id: selected, pose: poseOf(selected, whole.e, whole.l, options, layers) });
   const chosen = picked?.pose ? picked : undefined; // right after a change its lettering may still be on the way
   const part = partKey(chosen?.id);
+  const find = (id) => { const x = visible.find((o) => o.e && o.e.id === baseId(id)); const at = x && poseOf(id, x.e, x.l, current().options, layers); return at?.kind === 'free' ? { ...x, id, pose: at } : null; };
+  const group = also.length && chosen?.pose.kind === 'free' && chosen.id !== 'logo' ? [chosen, ...also.map(find).filter(Boolean)] : [];
+  const upright = (o) => { const [rx, ry] = reach(o.pose); return { left: o.pose.x - rx, right: o.pose.x + rx, top: o.pose.y - ry, bottom: o.pose.y + ry }; };
+  const frameOf = (list) => { const b = around(list.map(upright)); return b && { kind: 'free', x: b.left + b.width / 2, y: b.top + b.height / 2, w: b.width, h: b.height, rot: 0, scale: 1, min: 0.05, max: 20 }; };
+  /** Everything chosen, changed as one: { element id: its new values }. */
+  const together = (list, change) => {
+    const scale = sharedScale(list.map((o) => o.pose.scale), change.scale ?? 1, 0.2, 4);
+    const next = {};
+    list.forEach((o) => {
+      const [x, y] = follow([o.pose.x, o.pose.y], { ...change, scale });
+      const e = { ...o.e, ...next[o.e.id] };
+      next[o.e.id] = { ...next[o.e.id], ...valuesFor(o.id, e, o.l, { ...o.pose, x, y, scale: o.pose.scale * scale, rot: o.pose.rot + (change.turn || 0) }, layers) };
+    });
+    return next;
+  };
+  const putAll = (many) => Object.entries(many).forEach(([id, values]) => onElement(id, values));
+  const choose = (list) => { joined.current = list[0] ?? null; setAlso(list.slice(1)); if ((list[0] ?? null) !== selected) onSelect(list[0] ?? null); };
   const at = (ev) => { const r = root.current.getBoundingClientRect(); return [(ev.clientX - r.left) / k, (ev.clientY - r.top) / k]; };
   const hit = (x, y) => {
     if (chosen && chosen.pose.kind === 'free' && inside(chosen.pose, x, y, 4 / k)) return chosen;
@@ -249,7 +271,13 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     ev.stopPropagation();
     root.current.setPointerCapture?.(ev.pointerId);
     const [x, y] = at(ev);
-    gesture.current = { target, mode, x, y, pose: target.pose, start: { ...target.e }, moved: false, others: shown().filter((o) => o.id !== target.id && baseId(o.id) !== target.id && o.pose.kind === 'free').map((o) => o.pose) };
+    gesture.current = { target, mode, x, y, pose: target.pose, start: { ...target.e }, moved: false, others: target.list ? [] : shown().filter((o) => o.id !== target.id && baseId(o.id) !== target.id && o.pose.kind === 'free').map((o) => o.pose) };
+  };
+
+  /** While words are being added, a handle lying over another word must not catch the click. */
+  const grab = (ev, target, mode) => {
+    const under = (ev.shiftKey || adding) && target.id !== 'logo' ? topmost(...at(ev)) : null;
+    if (under?.e && under.pose.kind === 'free' && ![chosen, ...group].some((o) => o.id === under.id)) { ev.stopPropagation(); down(ev); } else begin(ev, target, mode);
   };
 
   const down = (ev) => {
@@ -257,9 +285,22 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     if (ev.button !== 0) return;
     const [x, y] = at(ev);
     touched.current = [x, y];
+    const add = ev.shiftKey || adding;
+    const under = add || group.length ? topmost(x, y) : null;
+    if (under?.e && under.pose.kind === 'free' && (group.length || (add && chosen?.pose.kind === 'free' && chosen.id !== 'logo'))) {
+      document.activeElement?.blur?.();
+      setEditing(false);
+      const { now, later } = clicked(group.length ? group.map((o) => o.id) : [chosen.id], under.id, add);
+      choose(now);
+      const list = now.map((id) => [chosen, ...group, under].find((o) => o.id === id)).filter(Boolean);
+      begin(ev, list.length > 1 ? { id: 'group', list, pose: frameOf(list) } : list[0], 'move');
+      if (gesture.current) gesture.current.later = later;
+      return;
+    }
     const target = hit(x, y);
     document.activeElement?.blur?.();
     if (!target) {
+      if (add && selected) return; // a miss while adding keeps what is chosen
       setEditing(false);
       if (selected) onSelect(null); else onTogglePlay();
       return;
@@ -284,6 +325,31 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     const { target, pose } = g;
     const near = SNAP / k;
     const free = ev.ctrlKey || ev.metaKey;
+    if (target.list) {
+      let change;
+      let text;
+      const guide = [];
+      if (g.mode === 'move') {
+        let [dx, dy] = [x - g.x, y - g.y];
+        if (!free && Math.abs(pose.x + dx - W / 2) <= near) { dx = W / 2 - pose.x; guide.push(['x', 0.5]); }
+        dx = clamp(pose.x + dx, 0, W) - pose.x;
+        dy = clamp(pose.y + dy, 0, H) - pose.y;
+        [change, text] = [{ dx, dy }, `${target.list.length} together`];
+      } else if (g.mode === 'size') {
+        const scale = Math.hypot(x - pose.x, y - pose.y) / Math.max(1, Math.hypot(g.x - pose.x, g.y - pose.y));
+        [change, text] = [{ about: [pose.x, pose.y], scale }, `${Math.round(scale * 100)}%`];
+      } else {
+        const angle = (Math.atan2(y - pose.y, x - pose.x) - Math.atan2(g.y - pose.y, g.x - pose.x)) / RAD;
+        const step = ev.shiftKey ? 15 : 45;
+        const turn = ev.shiftKey || (!free && Math.abs(angle - Math.round(angle / step) * step) < 3) ? Math.round(angle / step) * step : angle;
+        [change, text] = [{ about: [pose.x, pose.y], turn }, `${Math.round(turn)}°`];
+      }
+      live.current = { many: together(target.list, change) };
+      setGuides(guide);
+      setMoving({ mode: g.mode, label: text, x: x * k, y: y * k });
+      paintRef.current();
+      return;
+    }
     let values;
     let label;
     const lines = [];
@@ -348,7 +414,10 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     live.current = null;
     setMoving(null);
     setGuides([]);
-    if (keep && g?.moved && l) put(g.target, l.values); else paintRef.current();
+    if (keep && g?.moved && l?.many) putAll(l.many);
+    else if (keep && g?.moved && l) put(g.target, l.values); else paintRef.current();
+    if (keep && g?.later && !g.moved) { choose(g.later); return; }
+    if (g?.target.list || g?.later !== undefined) return;
     // A plain click inside the selection picks the line right under the pointer
     if (keep && g && !g.moved && g.click && g.mode === 'move') { const t = topmost(...g.click); if (t && t.id !== g.target.id) { onSelect(t.id); setEditing(false); } }
   };
@@ -377,6 +446,8 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     const key = partKey(target.id);
     put(target, target.id === 'logo' ? LOGO_HOME : key === undefined ? { ...HOME, parts: homeParts(target.e.parts) } : { parts: homeParts(target.e.parts, key) });
   };
+  // The last word first, so the numbers of the others stay right
+  const deleteAll = () => (group.length > 1 ? group.map((o) => o.id).sort().reverse() : [chosen.id]).forEach((id) => onDelete(id));
   const keys = useRef(null);
   keys.current = (ev) => {
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && ev.target.type !== 'range' && ev.target.type !== 'checkbox') {
@@ -390,8 +461,9 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
       const d = (ev.shiftKey ? 0.025 : 0.0025) * layers.W;
       const [dx, dy] = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[ev.key];
       if (chosen.pose.kind !== 'free') return;
-      put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...chosen.pose, x: chosen.pose.x + dx, y: chosen.pose.y + dy }, layers));
-    } else if (ev.key === 'Delete' || ev.key === 'Backspace') onDelete(chosen.id);
+      if (group.length > 1) putAll(together(group, { dx, dy }));
+      else put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...chosen.pose, x: chosen.pose.x + dx, y: chosen.pose.y + dy }, layers));
+    } else if (ev.key === 'Delete' || ev.key === 'Backspace') deleteAll();
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'd' && chosen.id !== 'logo') onDuplicate(chosen.id);
     else if (ev.key === 'Enter' && canType(chosen.e)) setEditing('text');
     else return;
@@ -429,7 +501,10 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const wide = Math.round(clamp(width * ratio, 540, 1080));
   const box = (p, extra = {}) => ({ left: p.x * k, top: p.y * k, width: p.w * k, height: p.h * k, transform: `translate(-50%, -50%) rotate(${p.rot}deg)`, ...extra });
-  const pose = chosen?.pose;
+  const several = group.length > 1;
+  const live2 = several && gesture.current?.target.list ? live.current?.many : null; // the frame follows while they are dragged
+  const pose = several ? frameOf(live2 ? group.map((o) => ({ ...o, pose: poseOf(o.id, { ...o.e, ...live2[o.e.id] }, o.l, options, layers) || o.pose })) : group) : chosen?.pose;
+  const held = several ? { id: 'group', list: group, pose } : chosen;
   const outline = !isPlaying && hover && hover !== selected && !moving ? visible.find((x) => x.id === hover)?.pose : null;
   const cursor = moving ? { move: 'grabbing', size: 'nwse-resize', turn: 'grabbing', height: 'ns-resize' }[moving.mode] : hover && !isPlaying ? 'move' : 'default';
 
@@ -449,14 +524,15 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
 
       {pose && !isPlaying && root.current && createPortal(
         <div className="fixed z-[35] pointer-events-none" style={(({ left, top }) => ({ left, top, width, height }))(root.current.getBoundingClientRect())}>
-        <div data-selected={chosen.id} className="absolute border-[1.5px] border-sky-400 pointer-events-none" style={box(pose)}>
+        {several && group.map((o) => <div key={o.id} data-mark={o.id} className="absolute border border-sky-300 bg-sky-300/10 rounded-sm" style={box((live2 && poseOf(o.id, { ...o.e, ...live2[o.e.id] }, o.l, options, layers)) || o.pose)} />)}
+        <div data-selected={several ? 'group' : chosen.id} className="absolute border-[1.5px] border-sky-400 pointer-events-none" style={box(pose)}>
           {pose.kind === 'free' && [[0, 0], [1, 0], [0, 1], [1, 1]].map(([cx, cy]) => (
             <Handle key={`${cx}${cy}`} name={`corner-${cx}${cy}`} label="Resize" style={{ left: `${cx * 100}%`, top: `${cy * 100}%`, cursor: (cx === cy) === (Math.abs(((pose.rot % 180) + 180) % 180 - 90) > 45) ? 'nwse-resize' : 'nesw-resize' }}
-              onPointerDown={(ev) => begin(ev, chosen, 'size')}><span className="w-2.5 h-2.5 bg-white border-[1.5px] border-sky-500 rounded-[3px]" /></Handle>
+              onPointerDown={(ev) => grab(ev, held, 'size')}><span className="w-2.5 h-2.5 bg-white border-[1.5px] border-sky-500 rounded-[3px]" /></Handle>
           ))}
           {pose.kind === 'free' && (
             // Below the box when the box touches the top of the picture
-            <Handle name="turn" label="Rotate" style={{ left: '50%', top: pose.y - pose.h / 2 < 40 / k ? 'calc(100% + 24px)' : '-24px', cursor: 'grab' }} onPointerDown={(ev) => begin(ev, chosen, 'turn')}>
+            <Handle name="turn" label="Rotate" style={{ left: '50%', top: pose.y - pose.h / 2 < 40 / k ? 'calc(100% + 24px)' : '-24px', cursor: 'grab' }} onPointerDown={(ev) => grab(ev, held, 'turn')}>
               <span className="w-5 h-5 rounded-full bg-white border-[1.5px] border-sky-500 text-sky-600 flex items-center justify-center">
                 <svg viewBox="0 0 24 24" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7" /></svg>
               </span>
@@ -477,20 +553,38 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
 
       {pose && !isPlaying && !moving && (
         <Tools root={root} pose={pose} k={k} beside={editing === 'font' && window.innerWidth > 900}>
-          {editing === 'text' && canType(chosen.e) && (
+          {several && (
+            <div className="p-1 w-max max-w-64" onWheel={(ev) => ev.stopPropagation()}>
+              <div className="flex items-center gap-1">
+                <span className="px-2 text-xs font-bold text-emerald-200 whitespace-nowrap">{group.length} words chosen</span>
+                <Tool label={adding ? 'Stop adding' : 'Add another word (or hold Shift and click)'} on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />
+                <Tool label="Change the font of all" on={editing === 'font'} onClick={() => setEditing(editing === 'font' ? false : 'font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />
+                <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => putAll(together(group, { dx: layers.W / 2 - pose.x }))} />
+                <Tool label="Back to the original place" path="M4 4v6h6M4.5 10a8 8 0 1 1-.4 5" onClick={() => { const next = {}; group.forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], ...(key === undefined ? { ...HOME, parts: homeParts(e.parts) } : { parts: homeParts(e.parts, key) }) }; }); putAll(next); }} />
+                <Tool label="Delete all" path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" onClick={deleteAll} />
+              </div>
+              {editing === 'font' && group.some((o) => canType(o.e)) && (
+                <div className="p-1 w-60">
+                  <FontMenu client={project.client} clientName={project.clientName} value="" slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
+                    onPick={(font) => { const next = {}; group.filter((o) => canType(o.e)).forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], parts: withFont(e, key === undefined ? linesOf(e) : [key], font) }; }); putAll(next); }} />
+                </div>
+              )}
+            </div>
+          )}
+          {!several && editing === 'text' && canType(chosen.e) && (
             <div className="p-2 w-56 space-y-1.5">
               {(part !== undefined && part !== 'hands' ? [part] : linesOf(chosen.e)).map((key, i) => (
                 <Field key={key} first={i === 0} value={textOf(chosen.e, key)} onChange={(v) => onElement(chosen.e.id, retype(chosen.e, key, key.includes('.') ? v.replace(/\s+/g, '') || '_' : v))} onDone={() => setEditing(false)} />
               ))}
             </div>
           )}
-          {editing === 'font' && canType(chosen.e) && (
+          {!several && editing === 'font' && canType(chosen.e) && (
             <div className="p-2 w-64" onWheel={(ev) => ev.stopPropagation()}>
               <FontMenu client={project.client} clientName={project.clientName} value={chosen.e.parts?.[piecesOf(chosen.e, part ?? linesOf(chosen.e)[0])[0]]?.font || chosen.e.parts?.[part]?.font || ''} slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
                 onPick={(font) => onElement(chosen.e.id, { parts: withFont(chosen.e, part === undefined ? linesOf(chosen.e) : [part], font) })} />
             </div>
           )}
-          {!(editing && canType(chosen.e)) && (
+          {!several && !(editing && canType(chosen.e)) && (
             <div className="p-1">
             {canType(chosen.e) && part !== 'hands' && (chosen.l.parts?.length > 1 || linesOf(chosen.e).some((l) => canSplit(chosen.e, l))) && (
               <div className="flex gap-1 mb-1" role="group" aria-label="What to change">
@@ -501,6 +595,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
               </div>
             )}
             <div className="flex items-center justify-center">
+              {pose.kind === 'free' && chosen.id !== 'logo' && part !== 'hands' && <Tool label="Add another word (or hold Shift and click)" on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />}
               {canType(chosen.e) && part !== 'hands' && <Tool label="Edit text" onClick={() => setEditing('text')} path="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4" />}
               {canType(chosen.e) && part !== 'hands' && <Tool label="Change the font" onClick={() => setEditing('font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />}
               {pose.kind === 'free' && <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...pose, x: layers.W / 2 }, layers))} />}

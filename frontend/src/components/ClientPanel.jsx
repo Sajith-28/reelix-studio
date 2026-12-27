@@ -164,7 +164,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                     );
                   })}
                   {e.type !== 'media' && e.type !== 'follow' && linesOf(e).some((l) => canSplit(e, l)) && (
-                    <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word.</p>
+                    <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word. Shift + click on the video picks more words.</p>
                   )}
                   {(e.type === 'media' ? e.layout === 'card' : e.type !== 'follow') && (
                     <label className="flex items-center gap-2 text-sm text-slate-200 cursor-pointer">

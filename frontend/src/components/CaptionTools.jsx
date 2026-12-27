@@ -11,19 +11,22 @@ const NAMES = { left: 'Left', center: 'Center', right: 'Right' };
 
 const Icon = ({ d }) => <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
-export default function CaptionTools({ area, frame, target, moving, style, x, y, sizeRange, grid, onGrid, onSize, onStyle, onPlace, onResizeStart, onStretchStart, onClose,
-  level, canWords, onLevel, word, onWordLook, onWordText, onWordCenter, onWordReset, onTurnStart }) {
+export default function CaptionTools({ area, frame, target, each, moving, style, x, y, sizeRange, grid, onGrid, onSize, onStyle, onPlace, onResizeStart, onStretchStart, onClose,
+  level, canWords, onLevel, word, adding, onAdding, onWordSize, onWordFont, onWordText, onWordCenter, onWordReset, onTurnStart }) {
   const panel = useRef(null);
   const [box, setBox] = useState(null); // the caption, in pixels of the player area
+  const [marks, setMarks] = useState([]); // each word, when several are chosen
   const [size, setSize] = useState([420, 90]);
   const [more, setMore] = useState(false); // little room: the rarer options wait behind a button
 
   // Measured after every change: the caption moves, grows, and is another one a moment later
   useLayoutEffect(() => {
-    const [a, c] = [area.current?.getBoundingClientRect(), target()?.getBoundingClientRect()];
+    const [a, c] = [area.current?.getBoundingClientRect(), target()];
     const f = frame.current?.getBoundingClientRect();
     const next = a && c && f ? { x: c.left - a.left, y: c.top - a.top, w: c.width, h: c.height, W: a.width, H: a.height, L: f.left - a.left, R: a.right - f.right } : null;
     setBox((b) => (b && next && Object.keys(next).every((k) => Math.abs(b[k] - next[k]) < 0.5) ? b : next));
+    const list = a ? each().map((m) => [m.left - a.left, m.top - a.top, m.width, m.height].map(Math.round)) : [];
+    setMarks((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list));
     if (panel.current) {
       const { offsetWidth: w, offsetHeight: h } = panel.current;
       setSize((s) => (s[0] === w && s[1] === h ? s : [w, h]));
@@ -66,6 +69,8 @@ export default function CaptionTools({ area, frame, target, moving, style, x, y,
     <div className="absolute inset-0 z-40 pointer-events-none" data-caption-tools onClick={(e) => e.stopPropagation()}>
       <div className="absolute rounded-md border-2 border-emerald-400" style={{ left: box.x - 3, top: box.y - 3, width: box.w + 6, height: box.h + 6 }} />
 
+      {marks.map(([l, t, w, h], i) => <div key={i} data-mark className="absolute rounded-sm border border-emerald-300 bg-emerald-300/10" style={{ left: l, top: t, width: w, height: h }} />)}
+
       {[[0, 0], [1, 0], [0, 1], [1, 1]].map(([cx, cy]) => (
         <div key={`${cx}${cy}`} data-corner={`${cx}${cy}`} role="presentation" title="Drag to make the text larger or smaller" onPointerDown={onResizeStart}
           style={{ ...at(box.x + cx * box.w + (cx ? 3 : -3), box.y + cy * box.h + (cy ? 3 : -3)), cursor: cx === cy ? 'nwse-resize' : 'nesw-resize' }} className={`${round} w-9 h-9`}>
@@ -75,7 +80,7 @@ export default function CaptionTools({ area, frame, target, moving, style, x, y,
       {!word && side('left', box.x - 20)}
       {!word && side('right', box.x + box.w + 20)}
       {word && (
-        <div data-turn role="presentation" title="Drag to turn this word" onPointerDown={onTurnStart} style={{ ...at(box.x + box.w / 2, box.y - 22), cursor: 'grab' }} className={`${round} w-9 h-9`}>
+        <div data-turn role="presentation" title={word.count > 1 ? 'Drag to turn these words' : 'Drag to turn this word'} onPointerDown={onTurnStart} style={{ ...at(box.x + box.w / 2, box.y - 22), cursor: 'grab' }} className={`${round} w-9 h-9`}>
           <span className="w-7 h-7 rounded-full grid place-items-center bg-slate-950 border-2 border-marigold text-marigold shadow-lg"><Icon d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7" /></span>
         </div>
       )}
@@ -97,15 +102,18 @@ export default function CaptionTools({ area, frame, target, moving, style, x, y,
           </div>
           {word && (
             <>
-              <WordField key={word.text} value={word.text} onDone={onWordText} />
+              {word.count > 1 ? <span className="h-8 px-2.5 grid place-items-center rounded-lg bg-emerald-400/15 text-sm font-bold text-emerald-200">{word.count} words chosen</span>
+                : <WordField key={word.text} value={word.text} onDone={onWordText} />}
+              {word.all > 1 && <button type="button" aria-pressed={adding} title="Click more words to change them together. On a keyboard: hold Shift and click." className={chip(adding)} onClick={onAdding}>{adding ? 'Click a word' : 'Add word'}<span className="sr-only"> to the selection</span></button>}
               <div className={group} role="group" aria-label="Size of this word">
                 <span className={label}>Size</span>
-                <button type="button" aria-label="Smaller word" className={chip(false)} onClick={() => onWordLook({ size: Math.max(0.2, word.look.size - 0.1) })}>−</button>
-                <span className="w-11 text-center text-sm font-bold tabular-nums text-slate-50">{Math.round(word.look.size * 100)}%</span>
-                <button type="button" aria-label="Larger word" className={chip(false)} onClick={() => onWordLook({ size: Math.min(5, word.look.size + 0.1) })}>+</button>
+                <button type="button" aria-label="Smaller word" className={chip(false)} onClick={() => onWordSize(-0.1)}>−</button>
+                {word.count === 1 && <span className="w-11 text-center text-sm font-bold tabular-nums text-slate-50">{Math.round(word.look.size * 100)}%</span>}
+                <button type="button" aria-label="Larger word" className={chip(false)} onClick={() => onWordSize(0.1)}>+</button>
               </div>
               <label className={group}><span className={label}>Font</span>
-                <select aria-label="Font of this word" value={word.look.font || ''} onChange={(e) => onWordLook({ font: e.target.value || null })} className="h-8 max-w-40 bg-slate-800 border border-slate-600 rounded-lg px-2 text-xs font-bold text-slate-100 cursor-pointer">
+                <select aria-label="Font of this word" value={word.font} onChange={(e) => onWordFont(e.target.value || null)} className="h-8 max-w-40 bg-slate-800 border border-slate-600 rounded-lg px-2 text-xs font-bold text-slate-100 cursor-pointer">
+                  {word.font === 'mixed' && <option value="mixed" disabled>Different fonts</option>}
                   <option value="">Same as the text</option>
                   {FONT_LIBRARY.map((f) => <option key={f.family} value={f.family} style={{ fontFamily: f.family }}>{f.family}</option>)}
                 </select>
