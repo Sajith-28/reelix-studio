@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from services import asr, captions as cap, cutter, inserts, lanes, reel, roughcut, stop
+from services import asr, captions as cap, cutter, inserts, lanes, reel, roughcut, stop, usage
 from services.audio import extract_audio, get_ffmpeg_bin, get_video_info
 from services.llm import ask_json
 from services.tanglish import alike, dictionary, has_tamil, in_step
@@ -501,8 +501,11 @@ def discard(job_id):
 
 def process(report, job_id, *args):
     """Upload → finished cut with captions. Cancelled on the way, it leaves nothing behind."""
+    was = usage.before()
     try:
-        return _process(report, job_id, *args)
+        out = _process(report, job_id, *args)
+        usage.video(was)
+        return out
     except stop.Stopped:
         discard(job_id)
         raise

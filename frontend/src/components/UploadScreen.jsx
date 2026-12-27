@@ -12,6 +12,7 @@ import Logo from './Logo';
 import StyleChoice from './StyleChoice';
 import LookChoice from './LookChoice';
 import StudioCode from './StudioCode';
+import VideosLeft from './VideosLeft';
 import { apiFetch, connect, serverInfo, signedIn, signOut, whoAmI } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
@@ -132,6 +133,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
           Drop a raw take. Get a finished reel.
         </h1>
       )}
+      {!isProcessing && <VideosLeft online={backendStatus === 'online'} />}
       <div className={isProcessing ? '' : 'flex flex-col lg:flex-row items-stretch lg:items-start gap-5 lg:gap-6'}>
       <div className="flex-1 min-w-0 panel-3d rounded-[28px] p-4 sm:p-5 relative">
         {!isProcessing ? (

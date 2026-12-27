@@ -6,7 +6,7 @@ import re
 import time
 from concurrent.futures import FIRST_COMPLETED, wait
 
-from services import stop
+from services import stop, usage
 from services.asr import GROQ_URL, SpeechError, gemini_post, gemini_ready, post_with_retry
 from services.keys import gemini_keys, get_key
 
@@ -103,6 +103,7 @@ def ask_json(prompt: str, audio=None, patience=25.0, quick=False):
                 if "HTTP 503" in str(e) or "timed out" in str(e):
                     _resting[model] = time.monotonic() + 600
                 raise
+            usage.asked("small" if quick else "review")
             return parse_json("".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"] if not p.get("thought")))
 
         models = _available(QUICK if quick else STRONG[:]) or ()

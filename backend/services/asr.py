@@ -23,7 +23,7 @@ import wave
 import httpx
 import numpy as np
 
-from services import stop
+from services import stop, usage
 from services.audio import get_ffmpeg_bin
 from services.keys import gemini_keys, get_key
 from services.spoken_specs import write_specs
@@ -42,7 +42,7 @@ SARVAM_LANGS = {"ta", "en", "hi", "ml", "te", "kn", "bn"}
 
 
 class SpeechError(RuntimeError):
-    pass
+    limit = None  # requests a day, when a service says that they are used up
 
 
 def lang_code(name: str):
@@ -81,7 +81,10 @@ def post_with_retry(url, *, attempts=4, timeout=180.0, **kw) -> dict:
                 429: "free-tier limit reached"}.get(res.status_code)
         if res.status_code == 429 and "perday" in res.text.replace(" ", "").lower():
             hint = "free-tier limit per day reached"
-        raise SpeechError(f"HTTP {res.status_code}{f' ({hint})' if hint else ''}: {msg}")
+        failure = SpeechError(f"HTTP {res.status_code}{f' ({hint})' if hint else ''}: {msg}")
+        named = re.search(r'"quotaValue":\s*"?(\d+)', res.text) or re.search(r"limit: (\d+)", str(msg))
+        failure.limit = int(named[1]) if named and hint and "per day" in hint else None
+        raise failure
     raise SpeechError("no response")
 
 
@@ -115,14 +118,18 @@ def gemini_post(path, model, *, attempts=1, **kw) -> dict:
     failure = SpeechError("no Gemini key can be used right now: free limit reached or key refused")
     for i, key in enumerate(order):
         try:
-            return post_with_retry(f"{GEMINI_URL}{path}", attempts=attempts if i == len(order) - 1 else 1,
-                                   headers={"x-goog-api-key": key}, **kw)
+            out = post_with_retry(f"{GEMINI_URL}{path}", attempts=attempts if i == len(order) - 1 else 1,
+                                  headers={"x-goog-api-key": key}, **kw)
+            usage.answered(model, key)
+            return out
         except SpeechError as e:
             text, failure = str(e), e
             if "switched off the free tier" in text or re.search(r"HTTP 40[13]|API key (not valid|expired)", text):
                 _key_rest[key, "*"] = time.monotonic() + 1800
             elif "HTTP 429" in text:
                 _key_rest[key, model] = time.monotonic() + (3 * 3600 if "per day" in text else 60)
+                if "per day" in text:
+                    usage.full(model, key, e.limit)
             else:
                 raise
             print(f"[gemini] key {keys.index(key) + 1} of {len(keys)} put aside for {model}: {text[:120]}")

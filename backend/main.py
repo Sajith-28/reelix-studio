@@ -133,6 +133,13 @@ def engines():
     return key_status()
 
 
+@app.get("/api/left")
+def videos_left():
+    """About how many more videos can be made today; null where that cannot be said."""
+    from services import keys, llm, usage
+    return None if host.SMALL or not keys.gemini_keys() else usage.left(llm.STRONG, keys.gemini_keys())
+
+
 @app.get("/api/projects")
 def saved_projects():
     """Projects that can still be opened, because their video is in the uploads folder."""
