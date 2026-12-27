@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from services import asr, captions as cap, cutter, roughcut, stop
+from services import asr, captions as cap, cutter, lanes, roughcut, stop
 from services.audio import extract_audio, get_video_info
 from services.llm import ask_json
 from services.tanglish import alike, dictionary, has_tamil, in_step
@@ -45,19 +45,19 @@ def save(p):
 
 
 # ───────────────────────────── saved projects ─────────────────────────────
-EDITS = ("plan", "options", "style", "name")  # what the editor changes without a new cut
+EDITS = ("plan", "options", "style", "name", "clips", "splits", "sound", "lines")  # what the editor changes without a new cut
 
 
 def _here(name):
     return bool(name) and os.path.isfile(os.path.join(UPLOADS, os.path.basename(name)))
 
 
-def _keep_edits(p):
-    """Takes over what the editor saved while a long job was running, then writes the project."""
+def _keep_edits(p, own=()):
+    """Takes over what the editor saved while a long job was running, except the fields in `own`, then writes the project."""
     with _saving:
         try:
             now = load(p["job_id"])
-            p.update({k: now[k] for k in (*EDITS, "saved") if k in now})
+            p.update({k: now[k] for k in (*EDITS, "saved") if k in now and k not in own})
         except ValueError:
             pass
         save(p)
@@ -368,8 +368,9 @@ def _fps(p):
     return Fraction(*p["fps"])
 
 
-def _segments(p):
-    return roughcut.keep_segments(p["cuts"], p["words"], float(_fps(p)), p["total_frames"], p["overrides"])
+def _segments(p, by_hand=True):
+    """The frames that stay. `by_hand`: with the clips cut or brought back on the timeline."""
+    return roughcut.keep_segments(p["cuts"], p["words"], float(_fps(p)), p["total_frames"], p["overrides"], p.get("clips") if by_hand else None)
 
 
 def _render(p, report, lo, hi):
@@ -405,7 +406,8 @@ def view(p, cards=None, warnings=()):
         "resolution": f"{p['width']}x{p['height']}", "source_language": p["language"], "target_language": p["target"],
         "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
-        "joints": tmap.joints(), "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
+        "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": p["total_frames"],
+        "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
         "transcript": [{"i": i, "text": cap.display_word(w, p["target"]), "at": round(tmap.to_edit(w["start"]), 3),
                         "src": round(w["start"], 2), "line": _new_line(p["words"], i),
@@ -518,27 +520,43 @@ def regroup(report, job_id, cards):
     return {"captions": cap.regroup(cards, p["words"])}
 
 
-def recut(report, job_id, cards, enabled, overrides, settings):
-    """Applies toggles / struck words / new silence settings, keeping every caption edit already made."""
+def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=None, options=None):
+    """Applies toggles / struck words / new silence settings / clips changed on the timeline, keeping every caption edit already made."""
     p = load(job_id)
     fps = float(_fps(p))
     old_segments = p["segments"]
     old = roughcut.TimeMap(old_segments, fps)
+    if clips is not None:
+        p["clips"] = lanes.tidy(clips, p["total_frames"])
+
+    def newest_wins(start, end):  # a click in the rough cut comes after what was done on the timeline
+        p["clips"] = lanes.paint(p.get("clips") or [], int(start * fps), int(end * fps) + 1)
     for c in p["cuts"]:
         if c["id"] in enabled:
+            if c["enabled"] != bool(enabled[c["id"]]):
+                newest_wins(c["start"], c["end"])
             c["enabled"] = bool(enabled[c["id"]])
+    for k in {**p["overrides"], **(overrides or {})}:
+        if str(k).isdigit() and int(k) < len(p["words"]) and p["overrides"].get(str(k)) != (overrides or {}).get(k):
+            newest_wins(p["words"][int(k)]["start"] - 0.08, p["words"][int(k)]["end"] + 0.08)
     if settings:
         p["settings"] = roughcut.settings_with_defaults({**p["settings"], **settings})
         _detect(p)
     p["overrides"] = {str(int(k)): v for k, v in (overrides or {}).items() if v in ("keep", "cut")}
     p["segments"] = _segments(p)
-    if p["segments"] == old_segments:
+    own = {"clips"}
+    if plan is not None and p.get("client"):
+        p["plan"], p["options"] = plan, {**(p.get("options") or {}), **(options or {})}
+        own |= {"plan", "options"}
+    if [tuple(s) for s in p["segments"]] == [tuple(s) for s in old_segments]:
         p["captions"] = cards
-        _keep_edits(p)
+        _keep_edits(p, own)
         return view(p, cards)
     new = roughcut.TimeMap(p["segments"], fps)
     _need_source(p)
-    report("Moving your captions to the new cut", 0.05)
+    report("Moving your titles to the new cut" if p.get("client") else "Moving your captions to the new cut", 0.05)
+    if "plan" in own:
+        p["plan"], p["options"] = lanes.carry_times(p["plan"], p["options"], old, new)
     moved = cap.carry_over(cards, old, new)
     back = {i for i, w in enumerate(p["words"])
             if old.kept(w["start"], w["end"]) < 0.5 <= new.kept(w["start"], w["end"])}
@@ -548,7 +566,7 @@ def recut(report, job_id, cards, enabled, overrides, settings):
         moved += extra
     p["captions"] = cap.finish(moved, new.duration)
     _render(p, report, 0.1, 1.0)
-    _keep_edits(p)
+    _keep_edits(p, own)
     return view(p, warnings=(warn,))
 
 
@@ -613,7 +631,7 @@ def client_people(job_id, ranges, grade=True):
     return compositor.people(os.path.join(UPLOADS, p["cut"]), ranges, clients.load(p["client"]) if p.get("client") else None, {**(p.get("options") or {}), "grade": grade})
 
 
-def client_render(report, job_id, plan, options, full, out_dir, quality="full"):
+def client_render(report, job_id, plan, options, full, out_dir, quality="full", sound=None):
     """Renders the client edit of the current cut and remembers the plan."""
     from services import compositor
     with _saving:
@@ -628,7 +646,7 @@ def client_render(report, job_id, plan, options, full, out_dir, quality="full"):
     tmap = roughcut.TimeMap(p["segments"], float(_fps(p)))
     name = f"client_{job_id}_{'final' if full else p['draft']}.mp4"
     elements = compositor.render(p, os.path.join(UPLOADS, p["cut"]), os.path.join(out_dir, name), tmap, quality if full else "draft", report,
-                                 os.path.join(UPLOADS, p["source"]))
+                                 os.path.join(UPLOADS, p["source"]), sound)
     if not full:
         for old in glob.glob(os.path.join(out_dir, f"client_{job_id}_*.mp4")):
             n = re.search(r"_(\d+)\.mp4$", old)

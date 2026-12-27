@@ -1,0 +1,333 @@
+/**
+ * REELIX — the arithmetic of the timeline: text lines, moving and trimming, and the clips of the video.
+ * Nothing here draws or stores anything, so it can be tested on its own (backend/tests/timeline_node.mjs).
+ *
+ * `clips` and `sound` are lists of [first frame, last frame (exclusive), value] in frames of the ORIGINAL recording.
+ * backend/services/lanes.py works with the same lists: change both together.
+ */
+import { splitWords } from './captionText';
+
+const EPS = 0.02; // seconds two blocks may touch without counting as overlapping
+export const SHORTEST = 0.1; // seconds a text can be trimmed to
+const CLIP_MIN = 3; // frames of a clip that always stay
+const round3 = (v) => Math.round(v * 1000) / 1000;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ───────────── text lines ─────────────
+
+const meets = (a, b) => a.start < b.end - EPS && b.start < a.end - EPS;
+
+/**
+ * Which text line every block stands on: its own if it is free there, else the next one below that is. Blocks in `moved` give way
+ * to the others, so dropping something never pushes away what was already there. Returns a Map from id to line.
+ */
+export function pack(items, moved = []) {
+  const lines = [];
+  const at = new Map();
+  const late = new Set(moved);
+  const order = [...items].sort((a, b) => late.has(a.id) - late.has(b.id) || (a.line || 0) - (b.line || 0) || a.start - b.start);
+  for (const item of order) {
+    let n = Math.max(0, item.line || 0);
+    while (lines[n]?.some((other) => meets(item, other))) n += 1;
+    (lines[n] ||= []).push(item);
+    at.set(item.id, n);
+  }
+  return at;
+}
+
+/**
+ * Captions with their text lines settled. A caption that runs into the next one by a blink is shortened; one that really overlaps
+ * goes down to the next free line. Returns the same list when nothing has to change.
+ */
+export function settle(captions, moved = []) {
+  const late = new Set(moved);
+  let changed = false;
+  const sorted = [...captions].sort((a, b) => a.start - b.start);
+  const next = new Map(captions.map((c) => [c.id, c]));
+  sorted.forEach((c, i) => {
+    const mate = sorted.slice(i + 1).find((o) => (o.line || 0) === (c.line || 0));
+    const over = mate ? c.end - mate.start : 0;
+    if (over > EPS && over <= 0.15 && mate.start - c.start > 0.3 && !late.has(mate.id)) {
+      next.set(c.id, { ...c, end: mate.start });
+      changed = true;
+    }
+  });
+  const list = captions.map((c) => next.get(c.id));
+  const at = pack(list, moved);
+  const out = list.map((c) => {
+    if ((c.line || 0) === at.get(c.id)) return c;
+    changed = true;
+    return { ...c, line: at.get(c.id) };
+  });
+  return changed ? out : captions;
+}
+
+/** In order of time and numbered again. `ids`: from the old number to the new one. */
+export function renumber(captions) {
+  const ids = new Map();
+  const list = [...captions].sort((a, b) => a.start - b.start || (a.line || 0) - (b.line || 0)).map((c, i) => { ids.set(c.id, i + 1); return c.id === i + 1 ? c : { ...c, id: i + 1 }; });
+  return { captions: list, ids };
+}
+
+/** A caption `by` seconds later; its words go along. */
+export const shifted = (c, by) => ({
+  ...c, start: round3(c.start + by), end: round3(c.end + by),
+  words: (c.words || []).map((w) => ({ ...w, start: round3(w.start + by), end: round3(w.end + by) })),
+});
+
+/** The style for a caption on text line `line`: every line stands one step higher, or lower when the text is near the top. */
+export function lifted(style, line) {
+  const n = Math.trunc(Number(line) || 0);
+  if (n <= 0) return style;
+  const y = style.yPercent ?? (style.position === 'top' ? 15 : style.position === 'center' ? 50 : 82);
+  const step = clamp((Number(style.fontSize ?? 28) * Number(style.lineHeight ?? 1.05) * 2) / 5.2 + 3, 12, 24);
+  return { ...style, yPercent: Math.round(clamp(y + (y >= 40 ? -step : step) * n, 5, 95) * 100) / 100 };
+}
+
+/** The words of a caption with their times; a text that was retyped without them shares the caption's time. */
+export function wordsOf(caption) {
+  const text = splitWords(caption?.translated_text);
+  if (caption?.words?.length && caption.words.length === text.length) return caption.words;
+  return text.map((word) => ({ word, start: caption?.start || 0, end: caption?.end || 0 }));
+}
+
+// ───────────── dragging ─────────────
+
+/** The closest of `points` within `reach`, or null. */
+export function nearest(time, points, reach) {
+  let best = null;
+  for (const p of points) if (Math.abs(p - time) <= reach && (best === null || Math.abs(p - time) < Math.abs(best - time))) best = p;
+  return best;
+}
+
+/** How far blocks really move: inside the video, and with an edge on a snap point when one is near. { by, snap } */
+export function moveBy(items, by, { points = [], reach = 0, duration = Infinity } = {}) {
+  const from = Math.min(...items.map((i) => i.start));
+  const to = Math.max(...items.map((i) => i.end));
+  let snap = null;
+  let best = by;
+  for (const edge of [from, to]) {
+    const p = nearest(edge + by, points, snap === null ? reach : Math.abs(best - by));
+    if (p !== null && (snap === null || Math.abs(p - edge - by) < Math.abs(best - by))) { snap = p; best = p - edge; }
+  }
+  const inside = clamp(best, -from, Math.max(-from, duration - to));
+  return { by: inside, snap: Math.abs(inside - best) < 1e-6 ? snap : null };
+}
+
+/** Where a dragged edge ends up. { time, snap } */
+export function trimTo(item, side, time, { points = [], reach = 0, duration = Infinity, least = SHORTEST } = {}) {
+  const snap = nearest(time, points, reach);
+  const [lo, hi] = side === 'start' ? [0, item.end - least] : [item.start + least, duration];
+  const t = clamp(snap ?? time, lo, hi);
+  return { time: t, snap: t === snap ? snap : null };
+}
+
+// ───────────── clips of the video ─────────────
+
+/** The list with [a, b) set to `value`; null takes the range out of the list. */
+export function paint(list, a, b, value = null) {
+  const out = [];
+  for (const [x, y, v] of list || []) {
+    if (x < Math.min(y, a)) out.push([x, Math.min(y, a), v]);
+    if (Math.max(x, b) < y) out.push([Math.max(x, b), y, v]);
+  }
+  if (value !== null && b > a) out.push([a, b, value]);
+  out.sort((p, q) => p[0] - q[0]);
+  const joined = [];
+  for (const r of out) {
+    const last = joined.at(-1);
+    if (last && last[1] === r[0] && last[2] === r[2]) last[1] = r[1];
+    else joined.push([...r]);
+  }
+  return joined;
+}
+
+/** Parts of the ranges that lie inside [a, b). */
+const within = (ranges, a, b) => ranges.map(([x, y]) => [Math.max(x, a), Math.min(y, b)]).filter(([x, y]) => y > x);
+/** What is in `ranges` but not in `others`. */
+export function minus(ranges, others) {
+  let left = ranges.map(([a, b]) => [a, b]);
+  for (const [a, b] of others) left = left.flatMap(([x, y]) => [[x, Math.min(y, a)], [Math.max(x, b), y]].filter(([p, q]) => q > p));
+  return left;
+}
+const length = (ranges) => ranges.reduce((n, [a, b]) => n + b - a, 0);
+
+/** The frames that stay: the automatic cut with the changes made by hand on top. */
+export function wanted(auto, clips) {
+  const keep = (clips || []).filter((c) => c[2]);
+  const drop = (clips || []).filter((c) => !c[2]);
+  const all = [...minus(auto || [], [...keep, ...drop]), ...keep.map(([a, b]) => [a, b])].sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const r of all) {
+    if (out.length && out.at(-1)[1] === r[0]) out.at(-1)[1] = r[1];
+    else out.push([...r]);
+  }
+  return out;
+}
+
+/** The smallest list that makes [a, b) stay or go. */
+export function choose(clips, auto, a, b, stays) {
+  if (b <= a) return clips || [];
+  const has = within(auto, a, b);
+  let out = paint(clips, a, b);
+  for (const [x, y] of stays ? minus([[a, b]], has) : has) out = paint(out, x, y, stays ? 1 : 0);
+  return out;
+}
+
+/**
+ * The clips on the video track, in the time of the video that is playing now.
+ * { a, b: its frames in the recording, start, end: seconds, from, to: the frames that stay, gone, before, after: frames brought back at its edges }
+ */
+export function piecesOf(project) {
+  const fps = project.fps || 30;
+  const now = project.segments || [];
+  const want = wanted(project.auto || now, project.clips);
+  const added = minus(want, now);
+  const cuts = [...(project.splits || [])].sort((x, y) => x - y);
+  const out = [];
+  let frame = 0;
+  now.forEach(([a, b]) => {
+    const edges = [a, ...cuts.filter((s) => s > a && s < b), b];
+    for (let i = 0; i + 1 < edges.length; i += 1) {
+      const [x, y] = [edges[i], edges[i + 1]];
+      const left = within(want, x, y);
+      out.push({
+        a: x, b: y, start: (frame + x - a) / fps, end: (frame + y - a) / fps, gone: !left.length,
+        from: left.length ? left[0][0] : x, to: left.length ? left.at(-1)[1] : y,
+        before: added.filter((r) => r[1] === x).reduce((n, r) => n + r[1] - r[0], 0), after: added.filter((r) => r[0] === y).reduce((n, r) => n + r[1] - r[0], 0),
+      });
+    }
+    frame += b - a;
+  });
+  return out;
+}
+
+/** How the video would change with the next "Apply": seconds taken out and brought back, and the parts to skip while playing. */
+export function pendingOf(project) {
+  const fps = project.fps || 30;
+  const now = project.segments || [];
+  const want = wanted(project.auto || now, project.clips);
+  const [removed, added] = [minus(now, want), minus(want, now)];
+  return { dirty: removed.length + added.length > 0, removed: length(removed) / fps, added: length(added) / fps, skips: toEdit(now, removed, fps).map(([s, e]) => [s, e]) };
+}
+
+/** The changes to the clips that are not in the video yet, forgotten again. */
+export function discarded(project) {
+  const auto = project.auto || project.segments;
+  const want = wanted(auto, project.clips);
+  let clips = project.clips || [];
+  for (const [a, b] of minus(project.segments, want)) clips = choose(clips, auto, a, b, true);
+  for (const [a, b] of minus(want, project.segments)) clips = choose(clips, auto, a, b, false);
+  return clips;
+}
+
+/** Ranges of the recording as [start, end, value] seconds of the edit; parts that are not in it are left out. */
+export function toEdit(segments, ranges, fps) {
+  const out = [];
+  let frame = 0;
+  for (const [a, b] of segments || []) {
+    for (const [x, y, v] of ranges || []) {
+      const [p, q] = [Math.max(a, x), Math.min(b, y)];
+      if (q > p) out.push([(frame + p - a) / fps, (frame + q - a) / fps, v]);
+    }
+    frame += b - a;
+  }
+  return out.sort((p, q) => p[0] - q[0]);
+}
+
+/** The frame of the recording that is on screen at `time` seconds of the edit. */
+export function frameAt(segments, time, fps) {
+  let f = Math.round(time * fps);
+  for (const [a, b] of segments || []) {
+    if (f < b - a) return a + Math.max(0, f);
+    f -= b - a;
+  }
+  return segments?.length ? segments.at(-1)[1] : 0;
+}
+
+/** The change that puts one edge of a clip on `frame`. Outward it brings footage back, as far as the clip next to it. */
+export function trimClip(project, pieces, index, side, frame) {
+  const p = pieces[index];
+  const auto = project.auto || project.segments;
+  let clips = project.clips || [];
+  if (side === 'start') {
+    const lo = index ? pieces[index - 1].b : 0;
+    const f = clamp(Math.round(frame), lo, p.to - CLIP_MIN);
+    const now = p.before ? p.a - p.before : p.from;
+    if (f < now) clips = choose(clips, auto, f, now, true);
+    clips = choose(clips, auto, lo, f, false);
+  } else {
+    const hi = index + 1 < pieces.length ? pieces[index + 1].a : project.total_frames ?? p.b;
+    const f = clamp(Math.round(frame), p.from + CLIP_MIN, hi);
+    const now = p.after ? p.b + p.after : p.to;
+    if (f > now) clips = choose(clips, auto, now, f, true);
+    clips = choose(clips, auto, f, hi, false);
+  }
+  return clips;
+}
+
+/** Takes a clip out, or brings it back. Null when nothing would be left of the video. */
+export function toggleClip(project, piece) {
+  const auto = project.auto || project.segments;
+  const clips = choose(project.clips, auto, piece.a, piece.b, piece.gone);
+  return length(wanted(auto, clips)) < 0.5 * (project.fps || 30) ? null : clips;
+}
+
+/** The recording cut in two at `time`, or null where there is a cut already. */
+export function splitAt(project, time) {
+  const fps = project.fps || 30;
+  const f = frameAt(project.segments, time, fps);
+  const near = piecesOf(project).find((p) => f >= p.a && f < p.b);
+  if (!near || f - near.a < CLIP_MIN || near.b - f < CLIP_MIN) return null;
+  return [...(project.splits || []), f].sort((a, b) => a - b);
+}
+
+// ───────────── sound ─────────────
+
+/** What is heard of a clip: { from, to: frames, level: 0 to 1, silent }. */
+export function soundOf(sound, piece) {
+  const own = within2(sound, piece.a, piece.b);
+  const mute = own.filter((r) => r[2] <= 0);
+  const heard = minus([[piece.a, piece.b]], mute);
+  if (!heard.length) return { from: piece.a, to: piece.b, level: 0, silent: true };
+  const [from, to] = [heard[0][0], heard.at(-1)[1]];
+  return { from, to, level: own.find((r) => r[0] <= from && r[1] > from)?.[2] ?? 1, silent: false };
+}
+const within2 = (ranges, a, b) => (ranges || []).map(([x, y, v]) => [Math.max(x, a), Math.min(y, b), v]).filter(([x, y]) => y > x);
+
+/** The sound of a clip with another loudness; a clip that was silent is heard from end to end again. */
+export function setLevel(sound, piece, level) {
+  const now = soundOf(sound, piece);
+  const v = Math.round(clamp(level, 0, 1) * 100) / 100;
+  return paint(sound, now.from, now.to, v >= 1 ? null : v);
+}
+
+/** The sound of a clip starting later or ending earlier than its picture. */
+export function trimSound(sound, piece, side, frame) {
+  const now = soundOf(sound, piece);
+  const v = now.level >= 1 || now.silent ? null : now.level;
+  const f = Math.round(frame);
+  if (side === 'start') {
+    const at = clamp(f, piece.a, now.to - CLIP_MIN);
+    return paint(paint(sound, at, now.to, v), piece.a, at, at > piece.a ? 0 : null);
+  }
+  const at = clamp(f, now.from + CLIP_MIN, piece.b);
+  return paint(paint(sound, now.from, at, v), at, piece.b, at < piece.b ? 0 : null);
+}
+
+// ───────────── the ruler ─────────────
+
+const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+/** { big, small }: seconds between two labels and between two marks. */
+export function ruler(perSecond) {
+  const big = STEPS.find((s) => s * perSecond >= 64) ?? 600;
+  return { big, small: big / (big === 0.2 || big === 2 ? 4 : 5) };
+}
+
+export function clock(sec, exact = true) {
+  const t = Math.max(0, Number(sec) || 0);
+  const whole = exact ? Math.floor(t * 10 + 1e-6) / 10 : Math.round(t * 10) / 10;
+  const m = Math.floor(whole / 60);
+  const s = whole - m * 60;
+  return `${m}:${exact || s % 1 ? s.toFixed(1).padStart(4, '0') : String(Math.round(s)).padStart(2, '0')}`;
+}

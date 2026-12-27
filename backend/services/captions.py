@@ -226,10 +226,10 @@ def _together(cards):
 
 def regroup(cards, words=None):
     """Existing cards grouped again by meaning. Every word keeps its text, time and look; cards behind the person stay as they are."""
-    fixed = [c for c in cards if c.get("behind")]
+    fixed = [c for c in cards if c.get("behind") or c.get("line")]  # text on a line of its own was put there by hand
     timed = []
     for c in cards:
-        if c.get("behind"):
+        if c.get("behind") or c.get("line"):
             continue
         toks, own = (c.get("translated_text") or "").split(), c.get("words") or []
         if len(own) != len(toks):  # retyped by hand: spread the words over the card
@@ -275,7 +275,8 @@ def finish(cards, duration, hold=0.25):
     """Sort, number, round, and hold each card until the next one when the gap is tiny (no flicker)."""
     cards = sorted((c for c in cards if c["translated_text"].strip()), key=lambda c: c["start"])
     for i, c in enumerate(cards):
-        nxt = cards[i + 1]["start"] if i + 1 < len(cards) else duration
+        # only a card on the same text line can be in its way
+        nxt = next((n["start"] for n in cards[i + 1:] if (n.get("line") or 0) == (c.get("line") or 0)), duration)
         if 0 <= nxt - c["end"] <= hold or c["end"] > nxt:
             c["end"] = nxt
         c["end"] = max(c["end"], c["start"] + 0.05)

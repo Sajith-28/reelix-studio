@@ -25,7 +25,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services import access, clients, host, jobs, pictures, pipeline, roto
+from services import access, clients, host, jobs, lanes, pictures, pipeline, roto
+from services.audio import get_video_info
 from services.keys import key_status
 from services.rendering import render_captioned_video
 from services.srt import generate_srt_content
@@ -163,6 +164,10 @@ class SavedEdits(BaseModel):
     captions: list | None = None
     style: dict | None = None
     name: str | None = None
+    clips: list | None = None
+    splits: list | None = None
+    sound: list | None = None
+    lines: int | None = None
 
 
 @app.post("/api/projects/{job_id}/save")
@@ -309,11 +314,14 @@ class RecutRequest(BaseModel):
     enabled: dict = {}
     overrides: dict = {}
     settings: dict | None = None
+    clips: list | None = None
+    plan: list | None = None
+    options: dict | None = None
 
 
 @app.post("/api/recut")
 def recut(req: RecutRequest):
-    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings)}
+    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings, req.clips, req.plan, req.options)}
 
 
 class RegroupRequest(BaseModel):
@@ -337,13 +345,14 @@ class ClientRender(BaseModel):
     plan: list
     options: dict = {}
     quality: str = "draft"
+    sound: list = []
 
 
 @app.post("/api/client-render")
 def client_render(req: ClientRender):
     """Saves the title plan and renders the client edit: a quick draft for the editor, or the full export."""
     full = req.quality in ("full", "4k")
-    return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality)}
+    return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality, req.sound)}
 
 
 @app.get("/api/clients/{client}/looks")
@@ -616,6 +625,7 @@ class ExportVideoRequest(BaseModel):
     captions: list
     style: dict
     resolution: str = "original"
+    sound: list = []
 
 
 @app.post("/api/export-video")
@@ -628,6 +638,9 @@ def export_video(req: ExportVideoRequest):
             video_path=video, captions=req.captions, style_config=req.style, output_dir=EXPORTS_DIR,
             resolution=req.resolution or "original", matte_dir=UPLOADS_DIR, progress=report,
         )
+        if req.sound:
+            report("Setting the sound", 0.98)
+            lanes.set_sound(path, req.sound, get_video_info(video)["duration"])
         return {"export_url": f"/exports/{os.path.basename(path)}", "resolution": req.resolution or "original"}
     return {"job": jobs.start(run)}
 

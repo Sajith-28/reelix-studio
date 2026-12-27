@@ -1001,7 +1001,7 @@ def render_negative_text_video(video_path, captions, style_config, output_dir, r
     renderers = []
     for c in captions:
         try:
-            r = NegativeCaptionRenderer(c, style_config, width, height, fps, font_path)
+            r = NegativeCaptionRenderer(c, lanes.lifted(style_config, c.get("line")), width, height, fps, font_path)
             if r.words:
                 renderers.append(r)
         except Exception as e:  # one bad caption must not kill the export

@@ -57,10 +57,11 @@ def cut_audio(pcm, segments, fps, fade=0.004):
     return np.concatenate(out) if out else np.zeros((0, 2), np.int16)
 
 
-def peaks(pcm, count=600):
-    """0…1 loudness per timeline bar for the real waveform."""
+def peaks(pcm, count=None):
+    """0…1 loudness per timeline bar for the real waveform: fine enough to see single words when the timeline is zoomed in."""
     if not len(pcm):
         return []
+    count = count or int(min(4000, max(600, len(pcm) / RATE * 25)))
     mono = np.abs(pcm.astype(np.float32)).max(axis=1)
     bars = [float(c.max()) if len(c) else 0.0 for c in np.array_split(mono, min(count, len(mono)))]
     top = max(max(bars), 1.0)

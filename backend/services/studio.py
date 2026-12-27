@@ -522,7 +522,10 @@ def timed(plan, words, tmap):
         if e["type"] == "media":  # how long the words alone would show it
             x["spoken"] = round(max(1.6, tmap.to_edit(words[w1]["end"]) + 0.15 - a), 2)
         if e.get("lines"):
-            x["lines"] = [{**ln, "at": max(a, tmap.to_edit(words[min(int(ln["w"]), len(words) - 1)]["start"]) - 0.06)} for ln in e["lines"]]
+            by = float(e.get("moved") or 0)  # the whole title was moved on the timeline: its lines go along
+            x["lines"] = [{**ln, "at": max(a, tmap.to_edit(words[min(int(ln["w"]), len(words) - 1)]["start"]) - 0.06 + by)} for ln in e["lines"]]
+            if by:
+                x["lines"] = [{**ln, "at": max(a, min(ln["at"], x["end"] - 0.3))} for ln in x["lines"]]
         out.append(x)
     out.sort(key=lambda e: e["start"])
     front = [e for e in out if e["type"] in FRONT]

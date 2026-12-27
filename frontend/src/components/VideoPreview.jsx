@@ -24,6 +24,7 @@ import { cleanWord as toCleanWord } from '../lib/captionText';
 import { refScale } from '../lib/negativeText';
 import { isKinetic } from '../lib/kinetic';
 import KineticCaption from './KineticCaption';
+import { lifted, wordsOf } from '../lib/timeline';
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
 const TRANSITIONS = {
@@ -47,6 +48,8 @@ const SAFE_AREA = { left: 4, right: 86, top: 8, bottom: 80 };
 const FONT_MIN = 12;
 const FONT_MAX = 160;
 const TIP_KEY = 'reelix_tip_caption_dismissed';
+
+const NOTHING = [];
 
 export default function VideoPreview({
   videoUrl,
@@ -76,22 +79,49 @@ export default function VideoPreview({
   onUpdateStyle: updateBase,
   onWord,
   onUpdateStyleBatch: updateBaseBatch,
+  selectedId = null, // the caption chosen in the list or on the timeline: it is the one that can be edited when several are on screen
+  onPick,
+  clockRef,
+  skips = NOTHING, // [[start, end]]: clips that will be removed are jumped over
+  levels = NOTHING, // [[start, end, loudness]]: parts of the sound that are quieter
 }) {
   const videoRef = useRef(null);
   // While playing, follow the video every frame (timeupdate only fires ~4×/s, too coarse for karaoke).
   const [liveTime, setLiveTime] = useState(parentTime);
   const currentTime = isPlaying ? liveTime : parentTime;
+  const skipsRef = useRef(skips);
+  skipsRef.current = skips;
+  const loudRef = useRef(null);
+  loudRef.current = (v) => {
+    const level = levels.find(([a, b]) => v.currentTime >= a && v.currentTime < b)?.[2] ?? 1;
+    const want = Math.max(0, Math.min(1, volume * level));
+    if (Math.abs(v.volume - want) > 0.001) v.volume = want;
+  };
+  const loud = (v) => loudRef.current(v);
+  useEffect(() => {
+    if (!clockRef) return undefined;
+    clockRef.current = () => videoRef.current?.currentTime;
+    return () => { clockRef.current = null; };
+  }, [clockRef]);
   useEffect(() => {
     if (!isPlaying) return undefined;
     let raf = 0;
     const tick = () => {
-      if (videoRef.current) setLiveTime(videoRef.current.currentTime);
+      const v = videoRef.current;
+      if (v) {
+        const over = skipsRef.current.find(([a, b]) => v.currentTime >= a - 0.01 && v.currentTime < b - 0.02);
+        if (over && !v.seeking) v.currentTime = Math.min(over[1], v.duration || over[1]);
+        setLiveTime(v.currentTime);
+        loud(v);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [isPlaying]);
-  const currentCaption = captions.find((c) => currentTime >= c.start && currentTime < c.end) || null;
+  // Texts on several lines can be on screen together. The chosen one, else the first line, is the one with the handles.
+  const onScreen = captions.filter((c) => currentTime >= c.start && currentTime < c.end).sort((a, b) => (a.line || 0) - (b.line || 0));
+  const currentCaption = onScreen.find((c) => c.id === selectedId) || onScreen[0] || null;
 
   // A caption behind the person uses the roto style; editing it on the video edits that style.
   const isHero = Boolean(currentCaption?.behind);
@@ -198,10 +228,11 @@ export default function VideoPreview({
 
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.volume = volume;
+      loud(videoRef.current);
       videoRef.current.muted = isMuted;
     }
-  }, [volume, isMuted, videoUrl]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [volume, isMuted, videoUrl, levels]);
 
   // Sync Playback Rate
   useEffect(() => {
@@ -511,25 +542,147 @@ export default function VideoPreview({
   // words[] array (Whisper word-level timestamps) becomes stale. We detect
   // this mismatch by comparing word counts and always fall back to splitting
   // translated_text so the preview reflects edits immediately.
-  const wordsList = (() => {
-    const text = currentCaption?.translated_text || '';
-    const textWords = text.split(/\s+/).filter(Boolean);
-    const hasValidWords =
-      Array.isArray(currentCaption?.words) &&
-      currentCaption.words.length > 0 &&
-      currentCaption.words.length === textWords.length;
+  const wordsList = wordsOf(currentCaption);
 
-    if (hasValidWords) {
-      // Words array is in sync with current text — use it for per-word highlight
-      return currentCaption.words;
-    }
-    // Text was edited or no word timestamps — split translated_text directly
-    return textWords.map((w) => ({
-      word: w,
-      start: currentCaption?.start || 0,
-      end: currentCaption?.end || 0,
-    }));
-  })();
+  /** The style a caption is drawn in: one behind the person has the roto style. */
+  const styleOf = (c) => (c.behind ? tamilSafeStyle(heroStyle(baseStyle), captions.filter((x) => x.behind)) : tamilSafeStyle(baseStyle, frontCaptions));
+
+  /** One caption on the video. `main`: the one with the handles; the others are chosen by a click. */
+  const drawCaption = (currentCaption, main, styleConfig, wordsList, live) => {
+    const elapsed = Math.max(0, currentTime - currentCaption.start);
+    const plan = TRANSITIONS[styleConfig.transition] || TRANSITIONS['Fade In + Slide Up'];
+    const progress = plan.seconds > 0 ? Math.min(1, elapsed / plan.seconds) : 1;
+    const opacity = plan.fade ? progress : 1;
+    const slideY = plan.slide ? (1 - progress) * SLIDE_UP_PIXELS : 0;
+    const scale = plan.scaleFrom + (1 - plan.scaleFrom) * progress;
+    const k = previewScale;
+    // Fit the widest line to the 85% caption box (measured in unscaled
+    // CSS px, since the box is scaled by k afterwards).
+    const kinetic = isKinetic(styleConfig) && !effectiveNegative;
+    const fittedSize = displaySize.width && !kinetic
+      ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, currentCaption.keywords)
+      : styleConfig.fontSize || 28;
+    // A fitted caption scales as a whole — letter spacing shrinks with the size.
+    const fitScale = fittedSize / (styleConfig.fontSize || 28);
+    const fitStyle = fitScale < 1
+      ? { ...styleConfig, letterSpacing: (Number(styleConfig.letterSpacing) || 0) * fitScale }
+      : styleConfig;
+
+    return (
+      <div
+        key={main ? 'main' : currentCaption.id}
+        ref={main ? captionRef : undefined}
+        data-caption={currentCaption.id}
+        onPointerDown={main ? handleMouseDownDrag : (e) => { if (e.button) return; e.stopPropagation(); if (isPlaying) onTogglePlay(); setPicked(null); setIsSelected(true); onPick?.(currentCaption.id); }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setIsSelected(true);
+        }}
+        className={`absolute z-30 cursor-grab active:cursor-grabbing select-none touch-none ${isSelected && main ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
+        style={{
+          left: `${styleConfig.xPercent ?? 50}%`,
+          top: `${lifted({ ...styleConfig, yPercent: styleConfig.yPercent ?? (styleConfig.position === 'top' ? 15 : styleConfig.position === 'center' ? 50 : 82) }, currentCaption.line).yPercent}%`,
+          transform: `translate(-50%, calc(-50% + ${slideY * k}px)) scale(${scale * k}) ${styleConfig.flipH ? 'scaleX(-1)' : ''}`,
+          opacity: opacity,
+          maxWidth: 'none',
+          textAlign: styleConfig.textAlign || 'center',
+          fontFamily: styleConfig.fontFamily || 'Montserrat',
+          fontWeight: nearestFontWeight(styleConfig.fontFamily, styleConfig.fontWeight),
+          fontSize: `${fittedSize}px`,
+          // Never let the browser fake a weight the family does not ship —
+          // the export renders the real file, so the preview must too.
+          fontSynthesisWeight: 'none',
+          fontKerning: 'normal',
+          fontFeatureSettings: '"kern" 1, "liga" 1',
+          textRendering: 'geometricPrecision',
+          color: styleConfig.color || '#ffffff',
+          backgroundColor: effectiveNegative ? 'transparent' : (styleConfig.backgroundColor || 'transparent'),
+          padding: `${styleConfig.bgPadding ?? 6}px ${(styleConfig.bgPadding ?? 6) * 1.6}px`,
+          borderRadius: `${styleConfig.bgRadius ?? 12}px`,
+          ...(kinetic && styleConfig.cardShadow && { boxShadow: '0 4px 20px rgba(0, 0, 0, 0.38)' }),
+          mixBlendMode: effectiveNegative ? 'normal' : (isNegative ? 'difference' : (styleConfig.mixBlendMode || 'normal')),
+          willChange: 'transform, opacity',
+        }}
+      >
+      {/* Subtitle Words Content */}
+      {kinetic ? (
+        <div className="pointer-events-none">
+          <KineticCaption words={wordsList} style={styleConfig} keywords={currentCaption.keywords} start={currentCaption.start} end={currentCaption.end} time={currentTime}
+            limit={displaySize.width ? ((styleConfig.maxWidth || 0.85) * displaySize.width) / k / (styleConfig.fontSize || 28) : undefined}
+            lookAt={(i) => lookOf(live?.[i] ? { look: live[i] } : wordsList[i])} width={displaySize.width / k} height={displaySize.height / k} ghost={main && isSelected && !isPlaying} />
+        </div>
+      ) : (() => {
+        const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
+
+        return (
+          <div
+            className="pointer-events-none"
+            style={{
+              filter: effectiveNegative || isDuo(styleConfig) ? 'none' : buildShadowFilter(styleConfig),
+              lineHeight: styleConfig.lineHeight ?? 1.05,
+              visibility: effectiveNegative ? 'hidden' : 'visible',
+            }}
+          >
+            {rows.map(({ words: line, first, lower }, lineIdx) => {
+              const justify =
+                styleConfig.textAlign === 'left' ? 'flex-start'
+                : styleConfig.textAlign === 'right' ? 'flex-end'
+                : 'center';
+              return (
+              <div
+                key={lineIdx}
+                className="flex flex-nowrap items-baseline gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
+                style={{
+                  justifyContent: justify,
+                  // each row of a two-line caption has its own shadow, so the lower one also falls on the upper
+                  ...(isDuo(styleConfig) && { filter: buildShadowFilter(styleConfig) }),
+                  ...(lower && { columnGap: `${0.26 * (styleConfig.accentScale || 1)}em`, marginTop: lineIdx ? `${-(styleConfig.duoPull || 0)}em` : 0 }),
+                }}
+              >
+                {line.map((wObj, i) => {
+                  const rawWord = (typeof wObj === 'string' ? wObj : wObj?.word) || '';
+                  if (!rawWord) return null;
+                  const cleanWord = toCleanWord(rawWord);
+
+                  const isActive =
+                    wObj?.start != null &&
+                    wObj?.end != null &&
+                    currentTime >= wObj.start &&
+                    currentTime <= wObj.end;
+
+                  const isKeyword =
+                    Array.isArray(currentCaption?.keywords) &&
+                    cleanWord.length > 0 &&
+                    currentCaption.keywords.some(
+                      (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
+                    );
+
+                  const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower });
+                  const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
+                  const look = canWords ? lookOf(live?.[first + i] ? { look: live[first + i] } : wObj) : null;
+                  if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
+                  // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
+                  const own = look.font && (TAMIL_FONTS.includes(look.font) || !/[\u0B80-\u0BFF]/.test(rawWord))
+                    ? { fontFamily: look.font, fontWeight: nearestFontWeight(look.font, styleConfig.fontWeight), fontStyle: 'normal' } : {};
+                  return (
+                    <span key={first + i} style={{ ...css, transform: 'none', visibility: 'hidden', position: 'relative' }}>
+                      {shownText}
+                      <span data-word={first + i} style={{ ...css, ...own, fontSize: '1em', position: 'absolute', left: '50%', top: '50%', visibility: effectiveNegative ? 'hidden' : 'visible', whiteSpace: 'nowrap', pointerEvents: 'auto', transition: 'none',
+                        transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size}) ${css.transform || ''}` }}>
+                        {shownText}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            ); })}
+
+          </div>
+        );
+      })()}
+    </div>
+    );
+  };
 
   return (
     <main className="studio-video flex-1 min-w-0 bg-slate-950 flex flex-col justify-between items-center relative overflow-hidden select-none">
@@ -585,140 +738,7 @@ export default function VideoPreview({
           )}
 
           {/* Real-time Interactive & Draggable Reels Subtitle Overlay */}
-          {currentCaption && (() => {
-            const elapsed = Math.max(0, currentTime - currentCaption.start);
-            const plan = TRANSITIONS[styleConfig.transition] || TRANSITIONS['Fade In + Slide Up'];
-            const progress = plan.seconds > 0 ? Math.min(1, elapsed / plan.seconds) : 1;
-            const opacity = plan.fade ? progress : 1;
-            const slideY = plan.slide ? (1 - progress) * SLIDE_UP_PIXELS : 0;
-            const scale = plan.scaleFrom + (1 - plan.scaleFrom) * progress;
-            const k = previewScale;
-            // Fit the widest line to the 85% caption box (measured in unscaled
-            // CSS px, since the box is scaled by k afterwards).
-            const kinetic = isKinetic(styleConfig) && !effectiveNegative;
-            const fittedSize = displaySize.width && !kinetic
-              ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, currentCaption.keywords)
-              : styleConfig.fontSize || 28;
-            // A fitted caption scales as a whole — letter spacing shrinks with the size.
-            const fitScale = fittedSize / (styleConfig.fontSize || 28);
-            const fitStyle = fitScale < 1
-              ? { ...styleConfig, letterSpacing: (Number(styleConfig.letterSpacing) || 0) * fitScale }
-              : styleConfig;
-
-            return (
-              <div
-                ref={captionRef}
-                onPointerDown={handleMouseDownDrag}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsSelected(true);
-                }}
-                className={`absolute z-30 cursor-grab active:cursor-grabbing select-none touch-none ${isSelected ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
-                style={{
-                  left: `${xPercent}%`,
-                  top: `${yPercent}%`,
-                  transform: `translate(-50%, calc(-50% + ${slideY * k}px)) scale(${scale * k}) ${styleConfig.flipH ? 'scaleX(-1)' : ''}`,
-                  opacity: opacity,
-                  maxWidth: 'none',
-                  textAlign: styleConfig.textAlign || 'center',
-                  fontFamily: styleConfig.fontFamily || 'Montserrat',
-                  fontWeight: nearestFontWeight(styleConfig.fontFamily, styleConfig.fontWeight),
-                  fontSize: `${fittedSize}px`,
-                  // Never let the browser fake a weight the family does not ship —
-                  // the export renders the real file, so the preview must too.
-                  fontSynthesisWeight: 'none',
-                  fontKerning: 'normal',
-                  fontFeatureSettings: '"kern" 1, "liga" 1',
-                  textRendering: 'geometricPrecision',
-                  color: styleConfig.color || '#ffffff',
-                  backgroundColor: effectiveNegative ? 'transparent' : (styleConfig.backgroundColor || 'transparent'),
-                  padding: `${styleConfig.bgPadding ?? 6}px ${(styleConfig.bgPadding ?? 6) * 1.6}px`,
-                  borderRadius: `${styleConfig.bgRadius ?? 12}px`,
-                  ...(kinetic && styleConfig.cardShadow && { boxShadow: '0 4px 20px rgba(0, 0, 0, 0.38)' }),
-                  mixBlendMode: effectiveNegative ? 'normal' : (isNegative ? 'difference' : (styleConfig.mixBlendMode || 'normal')),
-                  willChange: 'transform, opacity',
-                }}
-              >
-              {/* Subtitle Words Content */}
-              {kinetic ? (
-                <div className="pointer-events-none">
-                  <KineticCaption words={wordsList} style={styleConfig} keywords={currentCaption.keywords} start={currentCaption.start} end={currentCaption.end} time={currentTime}
-                    limit={displaySize.width ? ((styleConfig.maxWidth || 0.85) * displaySize.width) / k / (styleConfig.fontSize || 28) : undefined}
-                    lookAt={(i) => lookOf(live?.[i] ? { look: live[i] } : wordsList[i])} width={displaySize.width / k} height={displaySize.height / k} ghost={isSelected && !isPlaying} />
-                </div>
-              ) : (() => {
-                const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
-
-                return (
-                  <div
-                    className="pointer-events-none"
-                    style={{
-                      filter: effectiveNegative || isDuo(styleConfig) ? 'none' : buildShadowFilter(styleConfig),
-                      lineHeight: styleConfig.lineHeight ?? 1.05,
-                      visibility: effectiveNegative ? 'hidden' : 'visible',
-                    }}
-                  >
-                    {rows.map(({ words: line, first, lower }, lineIdx) => {
-                      const justify =
-                        styleConfig.textAlign === 'left' ? 'flex-start'
-                        : styleConfig.textAlign === 'right' ? 'flex-end'
-                        : 'center';
-                      return (
-                      <div
-                        key={lineIdx}
-                        className="flex flex-nowrap items-baseline gap-x-[0.26em] gap-y-[0.08em] whitespace-nowrap"
-                        style={{
-                          justifyContent: justify,
-                          // each row of a two-line caption has its own shadow, so the lower one also falls on the upper
-                          ...(isDuo(styleConfig) && { filter: buildShadowFilter(styleConfig) }),
-                          ...(lower && { columnGap: `${0.26 * (styleConfig.accentScale || 1)}em`, marginTop: lineIdx ? `${-(styleConfig.duoPull || 0)}em` : 0 }),
-                        }}
-                      >
-                        {line.map((wObj, i) => {
-                          const rawWord = (typeof wObj === 'string' ? wObj : wObj?.word) || '';
-                          if (!rawWord) return null;
-                          const cleanWord = toCleanWord(rawWord);
-
-                          const isActive =
-                            wObj?.start != null &&
-                            wObj?.end != null &&
-                            currentTime >= wObj.start &&
-                            currentTime <= wObj.end;
-
-                          const isKeyword =
-                            Array.isArray(currentCaption?.keywords) &&
-                            cleanWord.length > 0 &&
-                            currentCaption.keywords.some(
-                              (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
-                            );
-
-                          const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower });
-                          const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
-                          const look = canWords ? lookOf(live?.[first + i] ? { look: live[first + i] } : wObj) : null;
-                          if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
-                          // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
-                          const own = look.font && (TAMIL_FONTS.includes(look.font) || !/[\u0B80-\u0BFF]/.test(rawWord))
-                            ? { fontFamily: look.font, fontWeight: nearestFontWeight(look.font, styleConfig.fontWeight), fontStyle: 'normal' } : {};
-                          return (
-                            <span key={first + i} style={{ ...css, transform: 'none', visibility: 'hidden', position: 'relative' }}>
-                              {shownText}
-                              <span data-word={first + i} style={{ ...css, ...own, fontSize: '1em', position: 'absolute', left: '50%', top: '50%', visibility: effectiveNegative ? 'hidden' : 'visible', whiteSpace: 'nowrap', pointerEvents: 'auto', transition: 'none',
-                                transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size}) ${css.transform || ''}` }}>
-                                {shownText}
-                              </span>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    ); })}
-
-                  </div>
-                );
-              })()}
-            </div>
-          );
-        })()}
-
+          {onScreen.map((shownCaption) => { const main = shownCaption === currentCaption; return drawCaption(shownCaption, main, main ? styleConfig : styleOf(shownCaption), main ? wordsList : wordsOf(shownCaption), main ? live : null); })}
           {matteUrl && (
             <RotoCanvas videoRef={videoRef} matteUrl={matteUrl} active={isHero} width={displaySize.width} height={displaySize.height} />
           )}

@@ -796,10 +796,11 @@ def finalize_cuts(cuts, previous=None):
 
 # ───────────────────────────── keep-list ─────────────────────────────
 
-def keep_segments(cuts, words, fps, total_frames, overrides=None):
+def keep_segments(cuts, words, fps, total_frames, overrides=None, clips=None):
     """
     [(first_frame, last_frame_exclusive)] of source frames that stay.
     `overrides` maps word index → "keep" | "cut" (clicks in the transcript) and beats every cut.
+    `clips` are the ranges cut or brought back by hand on the timeline (services/lanes.py) and beat everything.
     """
     keep = np.ones(total_frames, dtype=bool)
 
@@ -831,7 +832,11 @@ def keep_segments(cuts, words, fps, total_frames, overrides=None):
                 keep[a:b] = False
             elif bounded and b - a < MIN_CLIP_FRAMES and not has_word:
                 keep[a:b] = False
+    for a, b, stays in clips or []:
+        keep[max(0, int(a)):min(total_frames, int(b))] = bool(stays)
     segs = [(int(a), int(b)) for a, b in _runs(keep)]
+    if clips and sum(b - a for a, b in segs) < 0.3 * fps:
+        raise ValueError("Nothing would be left of the video. Bring back at least one clip.")
     return segs or [(0, total_frames)]
 
 

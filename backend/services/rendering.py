@@ -12,12 +12,13 @@ import os
 import re
 import subprocess
 import uuid
+from functools import partial
 
 from PIL import Image, ImageDraw, ImageFont
 
 from services import host
 from services.audio import get_ffmpeg_bin, get_video_info
-from services import kinetic
+from services import kinetic, lanes
 from services.fonts import read_face, resolve_face
 
 TRANSITION_SECONDS = 0.18
@@ -622,6 +623,7 @@ def render_difference_blend_video(
         cap_start = int(round(float(c.get("start", 0.0)) * fps))
         for seg in highlight_segments(c, words, style_config, fps):
             timeline.append({**seg, "caption_start": cap_start, "words": words,
+                             "y": int(round(height * float(lanes.lifted(style_config, c.get("line")).get("yPercent", 82)) / 100.0)),
                              "keywords": keywords, "key": (c_idx, seg["active"])})
 
     tile_cache = {}
@@ -661,8 +663,11 @@ def render_difference_blend_video(
         if not ok:
             break
 
-        seg = next((s for s in timeline if s["start_frame"] <= frame_idx < s["end_frame"]), None)
-        if seg is not None:
+        lines_done = set()
+        for seg in timeline:
+            if not seg["start_frame"] <= frame_idx < seg["end_frame"] or seg["y"] in lines_done:
+                continue
+            lines_done.add(seg["y"])
             rgb, alpha, tw, th = get_tile(seg)
 
             entry = frame_idx - seg["caption_start"]
@@ -679,7 +684,7 @@ def render_difference_blend_video(
                 tw, th = sw, sh
 
             composite_difference(frame, rgb, alpha,
-                                 pos_x - tw // 2, pos_y - th // 2 + offset_y, opacity)
+                                 pos_x - tw // 2, seg["y"] - th // 2 + offset_y, opacity)
 
         proc.stdin.write(frame.tobytes())
         frame_idx += 1
@@ -778,6 +783,7 @@ def _render_captions(
     """
     Burns one set of captions in one style. The Negative Text renderer and difference
     blending route to the pixel compositors; everything else goes through LibASS.
+    Captions on another text line stand a step higher (services/lanes.py).
     """
     if style_config.get("renderer") == "negative":
         from services.negative_text import render_negative_text_video
@@ -798,8 +804,16 @@ def _render_captions(
     v_info = get_video_info(video_path)
     vid_w = int(v_info.get("width", 1080))
     vid_h = int(v_info.get("height", 1920))
-    if kinetic.is_kinetic(style_config):
-        return _burn(video_path, kinetic.ass_script(captions, style_config, vid_w, vid_h), v_info, output_dir, resolution, crf, progress)
+    draw = kinetic.ass_script if kinetic.is_kinetic(style_config) else partial(_ass_script, fps=float(v_info.get("fps", 30) or 30))
+    script = None
+    for line, own in lanes.by_line(captions) or [(0, captions)]:
+        part = draw(own, lanes.lifted(style_config, line), vid_w, vid_h)
+        script = part if script is None else script.rstrip("\n") + "\n" + "\n".join(x for x in part.splitlines() if x.startswith("Dialogue:"))
+    return _burn(video_path, script, v_info, output_dir, resolution, crf, progress)
+
+
+def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
+    """The whole subtitle file for captions of one text line in an ordinary style."""
     scale = (vid_h / 520.0) if vid_h >= vid_w else (vid_w / 640.0)
 
     face = style_face(style_config)
@@ -975,7 +989,7 @@ def _render_captions(
             return "", ""
         return "{" + "".join(on) + "}", "{" + "".join(off) + "}"
 
-    fps_hint = float(v_info.get("fps", 30) or 30)
+    fps_hint = fps or 30.0
 
     # Every caption line is its own event, so line spacing, alignment and the highlight boxes land
     # where the browser puts them (LibASS spaces lines by the font's win metrics, often far too loose).
@@ -1267,7 +1281,7 @@ def _render_captions(
                             event(2, "HiBox", "", highlight_box(line_x, base_y, left, width, shrink, active_pct / 100 if active else 1.0, first))
                 event(3, "Default", f"{{{at()}}}", body)
 
-    return _burn(video_path, "\n".join(ass_lines), v_info, output_dir, resolution, crf, progress)
+    return "\n".join(ass_lines)
 
 
 def _burn(video_path, script, v_info, output_dir, resolution, crf, progress) -> str:

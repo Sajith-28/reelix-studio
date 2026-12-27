@@ -1,176 +1,507 @@
 /**
- * SUBLYX — Timeline Component
- * Bottom multi-track editor timeline (Captions Track, Video Track, Audio Track) with interactive playhead
+ * REELIX — the timeline: text lines, the clips of the video and their sound on one ruler.
+ * Blocks are dragged to move, pulled at an edge to trim, dropped on another line to stand there. Texts that overlap get lines of
+ * their own. The arithmetic lives in lib/timeline.js; every change goes up through the on… props, so undo and saving see it.
  */
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { clock, moveBy, nearest, pack, paint, pendingOf, piecesOf, ruler, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo } from '../lib/timeline';
+import FilmStrip from './FilmStrip';
 
-import { useRef, useState } from 'react';
+const RULER = 24;
+const ROW = 32;
+const VIDEO = 46;
+const SOUND = 38;
+const REACH = 8; // pixels within which an edge jumps to a snap point
+const MOST = 260; // pixels per second at the largest zoom
+const READABLE = 80; // and at the start
+const HEIGHT_KEY = 'reelix_timeline_height';
+const SNAP_KEY = 'reelix_timeline_snap';
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const kept = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const keep = (key, v) => { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* private mode */ } };
+
+const TONES = {
+  text: ['bg-emerald-500/25 text-emerald-100 border-emerald-400/50 hover:bg-emerald-500/40', 'bg-emerald-400 text-slate-950 border-emerald-100'],
+  picture: ['bg-ultra/25 text-[#e6daff] border-ultra/60 hover:bg-ultra/40', 'bg-ultra text-slate-950 border-[#efe6ff]'],
+  extra: ['bg-marigold/20 text-amber-100 border-marigold/50 hover:bg-marigold/35', 'bg-marigold text-slate-950 border-amber-100'],
+};
+
+const PATHS = {
+  add: 'M12 5v14M5 12h14', split: 'M12 3v18M7 8l-4 4 4 4M17 8l4 4-4 4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', back: 'M4 4v6h6M4.5 10a8 8 0 1 1-.4 5',
+  in: 'M7 4v16M20 12H11M14 8l-4 4 4 4', out: 'M17 4v16M4 12h9M10 8l4 4-4 4', magnet: 'M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4', fit: 'M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3',
+  sound: 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11', mute: 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5',
+};
+const Icon = ({ d, size = 16 }) => <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d.split('|').map((x) => <path key={x} d={x} />)}</svg>;
+
+function Tool({ icon, name, hint, onClick, disabled, on, wide }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} title={hint} aria-label={name} aria-pressed={on}
+      className={`h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-default ${on ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 enabled:hover:bg-slate-700'}`}>
+      <Icon d={PATHS[icon]} />{wide && <span className="max-xl:hidden">{name}</span>}
+    </button>
+  );
+}
 
 export default function Timeline({
-  captions = [],
-  currentTime = 0,
-  duration = 0,
-  selectedCaptionId,
-  onSelectCaption,
-  onSeek,
-  onSplitCaption,
-  onTrimStart,
-  onTrimEnd,
-  peaks = [],
-  joints = [],
-  titles = false, // a client edit: titles and pictures instead of captions
+  project, items = [], titles = false, duration = 0, currentTime = 0, isPlaying = false, clockRef, videoUrl,
+  selected = null, onSelect, clip = null, onClip, onSeek, onPause,
+  onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
-  const timelineRef = useRef(null);
-  const [zoomLevel, setZoomLevel] = useState(1); // 1x to 3x horizontal zoom
-  const safeCaptions = Array.isArray(captions) ? captions : [];
+  const fps = project.fps || 30;
+  const canCut = Boolean(project.segments?.length);
+  const film = canCut ? project.segments.reduce((n, [a, b]) => n + b - a, 0) / fps : duration; // without the end card
+  const total = Math.max(duration, film, 0.1);
 
-  const handleTimelineClick = (e) => {
-    if (!timelineRef.current || !duration) return;
-    const rect = timelineRef.current.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const newTime = Math.max(0, Math.min(duration, (clickX / rect.width) * duration));
-    onSeek(newTime);
+  // ── size and zoom ──
+  const view = useRef(null);
+  const inner = useRef(null);
+  const [room, setRoom] = useState(900);
+  const [phone, setPhone] = useState(false);
+  const head = phone ? 58 : 92;
+  useEffect(() => {
+    const ro = new ResizeObserver(([e]) => { setRoom(e.contentRect.width); setPhone(window.innerWidth < 640); });
+    ro.observe(view.current);
+    return () => ro.disconnect();
+  }, []);
+  const [zoom, setZoom] = useState(null); // null: as large as it takes to read the blocks
+  const fit = Math.max(1, (room - head - 14) / total);
+  const zoomMost = Math.max(1, MOST / fit);
+  const zoomNow = clamp(zoom ?? READABLE / fit, 1, zoomMost);
+  const scale = fit * zoomNow; // pixels per second
+  const width = total * scale;
+  const anchor = useRef(null); // { time, x }: what stays under the pointer while zooming
+  const zoomTo = (z, at) => {
+    const box = view.current.getBoundingClientRect();
+    const here = (now() * scale) - view.current.scrollLeft;
+    const x = at ?? (here >= 0 && here <= room - head ? here : (room - head) / 2);
+    anchor.current = { time: (view.current.scrollLeft + x) / scale, x, box };
+    setZoom(clamp(z, 1, zoomMost));
+  };
+  useLayoutEffect(() => {
+    if (!anchor.current) return;
+    view.current.scrollLeft = anchor.current.time * scale - anchor.current.x;
+    anchor.current = null;
+  }, [scale]);
+  const wheel = useRef(null);
+  wheel.current = (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    zoomTo(zoomNow * Math.exp(-clamp(e.deltaY, -120, 120) * 0.0035), clamp(e.clientX - view.current.getBoundingClientRect().left - head, 0, room - head));
+  };
+  useEffect(() => {
+    const el = view.current;
+    const on = (e) => wheel.current(e);
+    el.addEventListener('wheel', on, { passive: false });
+    return () => el.removeEventListener('wheel', on);
+  }, []);
+
+  // ── the playhead ──
+  const playhead = useRef(null);
+  const now = () => (isPlaying ? clockRef?.current?.() ?? currentTime : currentTime);
+  const place = (t) => {
+    if (!playhead.current) return;
+    playhead.current.style.transform = `translateX(${head + t * scale}px)`;
+  };
+  const inSight = (t, page) => {
+    const el = view.current;
+    const x = t * scale;
+    const wide = el.clientWidth - head;
+    if (x < el.scrollLeft || x > el.scrollLeft + wide - 24) el.scrollLeft = page ? x - 40 : x - wide / 2;
+  };
+  useLayoutEffect(() => {
+    if (!isPlaying) { place(currentTime); return undefined; }
+    let raf = 0;
+    const tick = () => { const t = now(); place(t); if (!live.current) inSight(t, true); raf = requestAnimationFrame(tick); };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, currentTime, scale, head]);
+  useEffect(() => { if (!isPlaying && !live.current) inSight(currentTime, false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTime]);
+
+  // ── what is being dragged ──
+  const live = useRef(null);
+  const [drag, showDrag] = useState(null); // { list: Map(id → block), snap, note } or { values, snap, note }
+  const [snapping, setSnapping] = useState(() => kept(SNAP_KEY) !== '0');
+  const [others, setOthers] = useState({ of: null, list: [] }); // blocks chosen with Shift besides `selected`; another choice made anywhere forgets them
+  const more = useMemo(() => (others.of === selected ? others.list : []), [others, selected]);
+  const setMore = (list, of = selected) => setOthers({ of, list });
+  const chosen = useMemo(() => [...new Set([selected, ...more])].filter((id) => id !== null && items.some((i) => i.id === id)), [selected, more, items]);
+  const shownProject = drag?.values ? { ...project, ...drag.values } : project;
+  const pieces = useMemo(() => (canCut ? piecesOf(shownProject) : (project.joints || []).concat(film).map((end, i, all) => ({ a: i, b: i + 1, start: i ? all[i - 1] : 0, end, from: i, to: i + 1, before: 0, after: 0 }))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shownProject.segments, shownProject.auto, shownProject.clips, shownProject.splits, canCut, film]);
+  const pending = useMemo(() => (canCut ? pendingOf(project) : { dirty: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project.segments, project.auto, project.clips, canCut]);
+  const sound = shownProject.sound || [];
+
+  const blocks = useMemo(() => {
+    const list = drag?.list ? items.map((i) => ({ ...i, ...drag.list.get(i.id) })) : items;
+    const at = pack(list, drag?.list ? [...drag.list.keys()] : []);
+    return list.map((i) => ({ ...i, line: at.get(i.id) }));
+  }, [items, drag]);
+  const used = blocks.reduce((n, b) => Math.max(n, b.line + 1), 0);
+  const rows = Math.max(1, project.lines || 1, used) + (drag?.moving ? (used >= Math.max(project.lines || 1, used) ? 1 : 0) : 0);
+
+  const time = (e) => (e.clientX - inner.current.getBoundingClientRect().left - head) / scale;
+  const points = (without = []) => [0, film, now(), ...pieces.flatMap((p) => [p.start, p.end]), ...items.filter((i) => !without.includes(i.id)).flatMap((i) => [i.start, i.end])];
+
+  /** Follows the pointer until it is let go. `move(e)` returns what to show; `done(shown)` keeps it. Esc puts everything back. */
+  const follow = (e, move, done, tap) => {
+    e.stopPropagation();
+    if (e.button) return;
+    const from = [e.clientX, e.clientY];
+    const mine = {};
+    live.current = mine;
+    let shown = null;
+    let on = false;
+    const onMove = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (!on && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) < (e.pointerType === 'touch' ? 8 : 4)) return;
+      if (!on) { on = true; onPause(); }
+      const box = view.current.getBoundingClientRect(); // at the edge of what is visible, the timeline moves along
+      if (ev.clientX > box.right - 28) view.current.scrollLeft += 12;
+      else if (ev.clientX < box.left + head + 28) view.current.scrollLeft -= 12;
+      shown = move(ev);
+      showDrag(shown);
+    };
+    const end = (ok) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      if (live.current === mine) live.current = null;
+      showDrag(null);
+      if (ok && on && shown) done(shown);
+      else if (ok && !on) tap?.();
+    };
+    const up = (ev) => { if (ev.pointerId === e.pointerId) end(true); };
+    const cancel = (ev) => { if (ev.pointerId === e.pointerId) end(false); };
+    const key = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); end(false); } };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
   };
 
-  const playheadPercent = duration ? (currentTime / duration) * 100 : 0;
+  const scrub = (e) => {
+    if (e.button) return;
+    const go = (ev) => onSeek(clamp(time(ev), 0, total - 0.02));
+    onPause();
+    go(e);
+    follow(e, (ev) => { go(ev); return null; }, () => {});
+  };
+
+  const choose = (id, add) => {
+    if (add && selected !== null && selected !== id) { setMore(more.includes(id) ? more.filter((x) => x !== id) : [...more, id]); return; }
+    setMore([]);
+    onSelect(id);
+  };
+
+  const grabBlock = (e, item) => {
+    if (e.button) return;
+    const start = time(e);
+    const row = inner.current.getBoundingClientRect();
+    const lineOf = (y) => Math.floor((y - row.top - RULER) / ROW);
+    const inGroup = chosen.includes(item.id) && chosen.length > 1;
+    const add = e.shiftKey || e.ctrlKey || e.metaKey;
+    const group = inGroup ? items.filter((i) => chosen.includes(i.id)) : [item];
+    const lines = new Map(blocks.map((b) => [b.id, b.line]));
+    const top = Math.min(...group.map((i) => lines.get(i.id)));
+    const magnets = points(group.map((i) => i.id));
+    follow(e, (ev) => {
+      const { by, snap } = moveBy(group, time(ev) - start, { points: magnets, reach: snapping && !ev.altKey ? REACH / scale : 0, duration: total });
+      const down = Math.max(-top, Math.min(rows - top, lineOf(ev.clientY) - lineOf(e.clientY)));
+      return { moving: true, by, snap, list: new Map(group.map((i) => [i.id, { start: i.start + by, end: i.end + by, line: lines.get(i.id) + down }])), note: { x: ev.clientX, y: ev.clientY, text: `${clock(group[0].start + by)}  (${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s)` } };
+    }, (got) => {
+      if (!inGroup && item.id !== selected) choose(item.id, false);
+      const ids = onMove([...got.list].map(([id, v]) => ({ id, by: got.by, ...v })), 'move'); // captions are numbered by time, so they may have new numbers
+      if (ids && inGroup) setMore(more.map((id) => ids.get(id) ?? id), ids.get(selected) ?? selected);
+    }, () => { choose(item.id, add); if (!add && !inGroup && (now() < item.start || now() >= item.end)) onSeek(item.rest ?? item.start); });
+  };
+
+  const grabEdge = (e, item, side) => {
+    const magnets = points([item.id]);
+    const off = time(e) - item[side];
+    const line = blocks.find((b) => b.id === item.id).line;
+    follow(e, (ev) => {
+      const got = trimTo(item, side, time(ev) - off, { points: magnets, reach: snapping && !ev.altKey ? REACH / scale : 0, duration: total, least: titles ? 0.3 : undefined });
+      const next = { ...item, [side]: got.time };
+      return { snap: got.snap, list: new Map([[item.id, { start: next.start, end: next.end, line }]]), note: { x: ev.clientX, y: ev.clientY, text: `${side === 'start' ? 'Starts' : 'Ends'} ${clock(got.time)}, ${(next.end - next.start).toFixed(1)}s long` } };
+    }, (got) => { choose(item.id, false); onMove([{ id: item.id, by: 0, ...got.list.get(item.id) }], side); }, () => choose(item.id, false));
+  };
+
+  const grabClip = (e, track, index, side) => {
+    const p = pieces[index];
+    if (!side || !canCut) {
+      follow(e, () => null, () => {}, () => { onClip({ track, a: p.a }); const t = time(e); if (t >= p.start && t < p.end) { onPause(); onSeek(clamp(t, 0, total)); } });
+      return;
+    }
+    const magnets = [now(), ...items.flatMap((i) => [i.start, i.end])];
+    const begin = time(e);
+    const heard = soundOf(sound, p);
+    const was = track === 'sound' ? heard[side === 'start' ? 'from' : 'to'] : side === 'start' ? (p.before ? p.a - p.before : p.from) : p.after ? p.b + p.after : p.to;
+    follow(e, (ev) => {
+      const t = p.start + (was - p.a) / fps + time(ev) - begin;
+      const snap = snapping && !ev.altKey ? nearest(t, magnets, REACH / scale) : null;
+      const frame = p.a + Math.round(((snap ?? t) - p.start) * fps);
+      const values = track === 'sound' ? { sound: trimSound(project.sound || [], p, side, frame) } : { clips: trimClip(project, pieces, index, side, frame) };
+      const after = track === 'sound' ? soundOf(values.sound, p) : piecesOf({ ...project, ...values })[index];
+      const now_ = track === 'sound' ? after[side === 'start' ? 'from' : 'to'] : side === 'start' ? (after.before ? after.a - after.before : after.from) : after.after ? after.b + after.after : after.to;
+      const by = (side === 'start' ? was - now_ : now_ - was) / fps;
+      if (track === 'video' && now_ >= p.a && now_ <= p.b) onSeek(clamp(p.start + (now_ - p.a) / fps - (side === 'end' ? 1 / fps : 0), 0, total)); // the picture the clip will start or end with
+      return { values, snap, note: { x: ev.clientX, y: ev.clientY, text: `${by < 0 ? '−' : '+'}${Math.abs(by).toFixed(1)}s${track === 'sound' ? ' of sound' : ''}` } };
+    }, (got) => { onClip({ track, a: p.a }); onVideo(got.values); }, () => onClip({ track, a: p.a }));
+  };
+
+  // ── the chosen thing ──
+  const item = chosen.length === 1 ? items.find((i) => i.id === chosen[0]) : null;
+  const at = clip ? pieces.findIndex((p) => p.a <= clip.a && p.b > clip.a) : -1;
+  const piece = at >= 0 ? pieces[at] : null;
+  const field = useRef(null);
+  const [typing, setTyping] = useState(0);
+  useEffect(() => { if (typing) { field.current?.focus(); field.current?.select(); } }, [typing]);
+  const silent = pieces.length > 0 && pieces.every((p) => soundOf(sound, p).silent);
+  const heardNow = piece && soundOf(sound, piece);
+
+  // ── height ──
+  const [tall, setTall] = useState(() => Number(kept(HEIGHT_KEY)) || null);
+  const natural = RULER + rows * ROW + VIDEO + SOUND + 14;
+  const height = tall ? clamp(tall, 110, Math.round(window.innerHeight * 0.6)) : Math.min(natural, phone ? 250 : 300);
+  const resize = (e) => {
+    const [y, h] = [e.clientY, height];
+    follow(e, (ev) => { const v = clamp(h + y - ev.clientY, 110, Math.round(window.innerHeight * 0.6)); setTall(v); keep(HEIGHT_KEY, String(Math.round(v))); return null; }, () => {});
+  };
+
+  // The blocks get the same functions every time, so playing does not draw them all again
+  const acts = useRef({});
+  acts.current = { grabBlock, grabEdge, grabClip, type: (id) => { choose(id, false); setTyping((v) => v + 1); } };
+  const stable = useMemo(() => Object.fromEntries(['grabBlock', 'grabEdge', 'grabClip', 'type'].map((k) => [k, (...a) => acts.current[k](...a)])), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const levels = useMemo(() => (canCut ? toEdit(project.segments, sound, fps) : null), [canCut, project.segments, shownProject.sound, fps]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const heard = useMemo(() => pieces.map((p) => (canCut ? soundOf(sound, p) : null)), [pieces, shownProject.sound, canCut]);
+
+  const { big, small } = ruler(scale);
+  const marks = useMemo(() => Array.from({ length: Math.floor(total / big) + 1 }, (_, i) => i * big), [total, big]);
+  const label = 'sticky left-0 z-30 shrink-0 flex items-center gap-1 px-2 text-xs font-bold bg-slate-900 border-r border-slate-700';
+  const seconds = (v) => `${v.toFixed(1)}s`;
 
   return (
-    <div className="h-40 bg-slate-900 border-t border-slate-700 flex flex-col shrink-0 select-none">
-      {/* Timeline Controls Header */}
-      <div className="h-8 px-4 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400 bg-slate-950/40">
-        <span className="hidden sm:block font-bold text-slate-200">Timeline</span>
+    <section aria-label="Timeline" className="bg-slate-900 border-t border-slate-700 flex flex-col shrink-0 select-none relative">
+      <div onPointerDown={resize} onDoubleClick={() => { setTall(null); keep(HEIGHT_KEY, null); }} title="Drag to make the timeline taller. Double-click for the usual height." role="separator" aria-orientation="horizontal"
+        className="absolute -top-1 inset-x-0 h-2.5 z-50 cursor-ns-resize touch-none group flex justify-center max-lg:hidden"><span className="mt-0.5 w-12 h-1 rounded-full bg-slate-600 group-hover:bg-marigold" /></div>
 
-        {/* Action buttons & Zoom */}
-        <div className="flex-1 sm:flex-none flex items-center justify-between sm:justify-end gap-3 whitespace-nowrap">
-          <div className={titles ? 'hidden' : 'flex items-center gap-1'}>
-            <button
-              onClick={onSplitCaption}
-              title="Split at playhead (C or S)"
-              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 text-[11px] font-bold border border-slate-700 cursor-pointer"
-            >
-              ✂️ Cut
-            </button>
-            <button
-              onClick={onTrimStart}
-              title="Trim start to playhead ([)"
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold border border-slate-700 cursor-pointer"
-            >
-              [ In
-            </button>
-            <button
-              onClick={onTrimEnd}
-              title="Trim end to playhead (])"
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold border border-slate-700 cursor-pointer"
-            >
-              Out ]
-            </button>
-          </div>
+      {/* What can be done, and the chosen block */}
+      <div className="px-2 sm:px-3 py-1.5 border-b border-slate-800 flex max-lg:flex-wrap items-center gap-1.5 bg-slate-950/40">
+        <button type="button" onClick={() => { onAddText(); setTyping((n) => n + 1); }} title="Add a text at the playhead" className="btn-film btn-film-sm h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-black whitespace-nowrap shrink-0"><Icon d={PATHS.add} />Text</button>
+        <Tool wide icon="split" name="Split" hint={piece ? 'Split this clip at the playhead (S)' : titles ? 'Split the video at the playhead (S)' : 'Split the text or the clip at the playhead (S)'} onClick={onSplit} disabled={!canCut && titles} />
+        <Tool icon="in" name="Start here" hint="Start the chosen block at the playhead ([)" onClick={() => onTrimHere('start')} disabled={!item && !piece} />
+        <Tool icon="out" name="End here" hint="End the chosen block at the playhead (])" onClick={() => onTrimHere('end')} disabled={!item && !piece} />
+        <Tool icon="copy" name="Duplicate" hint="Duplicate the chosen text" onClick={() => onDuplicate(item.id)} disabled={!item} />
+        {piece?.gone
+          ? <Tool wide icon="back" name="Bring back" hint="Put this clip back into the video (Delete)" onClick={() => onToggleClip(piece)} />
+          : <Tool wide icon="bin" name="Delete" hint="Delete what is chosen (Delete)" disabled={!chosen.length && (!piece || !canCut)} onClick={() => (piece ? (clip.track === 'sound' ? onVideo({ sound: setLevel(sound, piece, 0) }) : onToggleClip(piece)) : (onDelete(chosen), setMore([])))} />}
 
-          <div className="flex items-center gap-1 border-l border-slate-800 pl-3">
-            <button
-              onClick={() => setZoomLevel((z) => Math.max(1, z - 0.5))}
-              className="w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 flex items-center justify-center font-bold text-xs cursor-pointer"
-              title="Zoom out" aria-label="Zoom out"
-            >
-              -
-            </button>
-            <span className="text-[10px] text-slate-400 font-bold">{zoomLevel}x</span>
-            <button
-              onClick={() => setZoomLevel((z) => Math.min(3, z + 0.5))}
-              className="w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 flex items-center justify-center font-bold text-xs cursor-pointer"
-              title="Zoom in" aria-label="Zoom in"
-            >
-              +
-            </button>
-          </div>
+        <div className="flex-1 min-w-0 max-lg:order-last max-lg:basis-full flex items-center gap-2 px-1">
+          {item?.fields?.length ? (
+            <>
+              {item.fields.map((f, i) => (
+                <input key={`${item.id} ${f.key}`} ref={i === 0 ? field : undefined} value={f.value} onChange={(e) => onText(item.id, f.key, e.target.value)} aria-label="Text of the chosen block" placeholder="Type the text"
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur(); }}
+                  className="flex-1 min-w-0 h-8 px-3 rounded-lg bg-slate-950 border border-slate-600 text-sm font-semibold text-slate-50 select-text focus:outline-none focus:border-emerald-400" />
+              ))}
+              <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap max-xl:hidden">{clock(item.start)} to {clock(item.end)}</span>
+            </>
+          ) : chosen.length > 1 ? (
+            <p className="text-xs font-semibold text-slate-200 truncate">{chosen.length} blocks chosen. Drag one and all of them move.</p>
+          ) : item ? (
+            <p className="text-xs font-semibold text-slate-200 truncate">{item.text}, {seconds(item.end - item.start)}</p>
+          ) : piece && clip.track === 'sound' ? (
+            <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-slate-200">
+              <Tool icon={heardNow.silent ? 'mute' : 'sound'} name={heardNow.silent ? 'Sound on' : 'Mute this clip'} hint={heardNow.silent ? 'Let this clip be heard again' : 'Mute this clip'} on={heardNow.silent} onClick={() => onVideo({ sound: setLevel(sound, piece, heardNow.silent ? 1 : 0) })} />
+              <input type="range" min="0" max="100" step="1" value={Math.round(heardNow.level * 100)} aria-label="Loudness of this clip" onChange={(e) => { const v = Number(e.target.value) / 100; if (v > 0 || !heardNow.silent) onVideo({ sound: setLevel(sound, piece, v) }); }} className="w-32 sm:w-44" />
+              <span className="tabular-nums whitespace-nowrap">{Math.round(heardNow.level * 100)}% loud</span>
+            </div>
+          ) : piece ? (
+            <p className="text-xs font-semibold text-slate-200 truncate">{piece.gone ? `Clip ${at + 1} will be removed. Press Bring back to keep it.` : `Clip ${at + 1} of ${pieces.length}, ${seconds((piece.to - piece.from) / (canCut ? fps : 1) || piece.end - piece.start)}. Pull an edge to trim it.`}</p>
+          ) : (
+            <p className="text-xs text-slate-400 truncate max-lg:hidden">Click a block to change it. Drag to move, pull an edge to trim, drop it on another line.</p>
+          )}
+        </div>
 
-          <div className="text-marigold font-bold text-xs tabular-nums whitespace-nowrap">
-            {formatTime(currentTime)} / {formatTime(duration)}
+        {pending.dirty && (
+          <div className="flex items-center gap-1.5 shrink-0 rounded-xl bg-amber-500/15 border border-marigold/60 pl-2.5 p-0.5" role="status">
+            <span className="text-xs font-bold text-amber-100 tabular-nums whitespace-nowrap">{[pending.removed > 0.01 && `−${seconds(pending.removed)}`, pending.added > 0.01 && `+${seconds(pending.added)}`].filter(Boolean).join(' ')}</span>
+            <button type="button" onClick={onDiscard} title="Forget the changes to the clips" className="h-7 px-2 rounded-lg text-xs font-bold text-slate-200 hover:bg-slate-800 cursor-pointer">Discard</button>
+            <button type="button" onClick={onApply} title="Make the video with these changes" className="btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap">Apply cuts</button>
           </div>
+        )}
+        <div className="flex items-center gap-1 shrink-0 max-lg:ml-auto">
+          <Tool icon="magnet" name="Snapping" hint={snapping ? 'Snapping is on: edges jump to each other (hold Alt to pause it)' : 'Snapping is off'} on={snapping} onClick={() => { keep(SNAP_KEY, snapping ? '0' : '1'); setSnapping(!snapping); }} />
+          <Tool icon="fit" name="Show all" hint="Show the whole video" onClick={() => { setZoom(1); view.current.scrollLeft = 0; }} disabled={zoomNow <= 1.001} />
+          <input type="range" min="0" max="100" step="1" aria-label="Zoom of the timeline" title="Zoom (Ctrl + scroll)" value={zoomMost > 1 ? (Math.log(zoomNow) / Math.log(zoomMost)) * 100 : 0}
+            onChange={(e) => zoomTo(zoomMost ** (Number(e.target.value) / 100))} className="w-20 xl:w-28 max-sm:hidden" />
+          <span className="pl-1 text-xs font-bold text-marigold tabular-nums whitespace-nowrap max-sm:hidden" data-time>{clock(currentTime)} / {clock(duration)}</span>
         </div>
       </div>
 
-      {/* The labels stand still; everything on the right shares one ruler */}
-      <div className="flex-1 min-h-0 flex bg-slate-950">
-        <div className="shrink-0 w-[68px] sm:w-20 py-2 px-2 space-y-1.5 text-xs font-bold border-r border-slate-700 bg-slate-900">
-          <div className="h-8 flex items-center text-emerald-300">{titles ? 'Titles' : 'Captions'}</div>
-          <div className="h-8 flex items-center text-indigo-300">Video</div>
-          <div className="h-8 flex items-center text-cyan-300">Audio</div>
-        </div>
-      <div className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden relative">
-        <div
-          ref={timelineRef}
-          onClick={handleTimelineClick}
-          className="h-full relative cursor-crosshair py-2 space-y-1.5"
-          style={{ width: `${zoomLevel * 100}%`, minWidth: '100%' }}
-        >
-          {/* Playhead */}
-          <div className="absolute top-0 bottom-0 w-0.5 -ml-px bg-marigold z-20 pointer-events-none shadow-[0_0_12px_#ff7a1a]" style={{ left: `${playheadPercent}%` }}>
-            <div className="w-3.5 h-3.5 bg-marigold -translate-x-1.5 rotate-45 rounded-sm shadow-md" />
-          </div>
-
-          {/* Track 1: captions or titles */}
-          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
-            {safeCaptions.map((cap) => {
-              const leftPct = duration ? (cap.start / duration) * 100 : 0;
-              const widthPct = duration ? ((cap.end - cap.start) / duration) * 100 : 0;
-              const isSelected = cap.id === selectedCaptionId;
-              const isPlayingNow = currentTime >= cap.start && currentTime <= cap.end;
-
-              return (
-                <div
-                  key={cap.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectCaption(cap.id, cap.start);
-                  }}
-                  className={`absolute h-6 rounded px-1.5 text-[10px] font-bold flex items-center truncate transition-all cursor-pointer ${
-                    isPlayingNow
-                      ? 'bg-amber-400 text-slate-950 border border-amber-200 shadow-lg z-15'
-                      : isSelected
-                      ? 'bg-emerald-500 text-slate-950 font-bold border border-emerald-300 shadow-md z-10'
-                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                  }`}
-                  style={{
-                    left: `${leftPct}%`,
-                    width: `${Math.max(widthPct, 0.8)}%`,
-                  }}
-                  title={`${cap?.translated_text || ''} (${cap?.start ?? 0}s - ${cap?.end ?? 0}s)`}
-                >
-                  {cap?.translated_text || ''}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Track 2: the clips of the cut */}
-          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
-            {duration > 0 && joints.map((t) => (
-              <div key={t} className="absolute top-1 bottom-1 w-0.5 -ml-px bg-slate-950 z-10 pointer-events-none" style={{ left: `${(t / duration) * 100}%` }} />
-            ))}
-            <div className="flex-1 h-6 bg-indigo-400/30 border-y border-indigo-300/60 flex items-center justify-between px-2 text-xs text-indigo-100 font-semibold tabular-nums">
-              <span className="relative z-10 bg-[#33305e] px-1 rounded">{joints.length + 1} clips</span>
-              <span className="relative z-10 bg-[#33305e] px-1 rounded">{formatTime(duration)}</span>
+      {/* The tracks: one ruler for all of them, the names stay on the left */}
+      <div ref={view} className="overflow-auto overscroll-contain bg-slate-950 relative" style={{ height }} data-tracks>
+        <div ref={inner} className="relative" style={{ width: head + width + 14, minWidth: '100%', minHeight: '100%' }}>
+          <div className="sticky top-0 z-40 flex" style={{ height: RULER }}>
+            <div className={`${label} !z-40 text-slate-400 tabular-nums`} style={{ width: head }}>{phone ? clock(currentTime) : 'Time'}</div>
+            <div data-ruler onPointerDown={scrub} className="relative flex-1 bg-slate-900 border-b border-slate-700 cursor-ew-resize touch-none overflow-hidden"
+              style={{ backgroundImage: 'linear-gradient(90deg, var(--color-slate-600) 1px, transparent 1px)', backgroundSize: `${small * scale}px 5px`, backgroundPosition: '0 100%', backgroundRepeat: 'repeat-x' }}>
+              {marks.map((t) => <span key={t} className="absolute top-0 bottom-0 border-l border-slate-500 pl-1 text-[10px] leading-4 text-slate-300 tabular-nums pointer-events-none" style={{ left: t * scale }}>{clock(t, false)}</span>)}
             </div>
           </div>
 
-          {/* Track 3: real waveform of the edited audio */}
-          <div className="h-8 bg-slate-900 relative overflow-hidden flex items-center">
-            {/* One drawing instead of hundreds of boxes: those had no width left on a phone */}
-            <svg className="w-full h-6 bg-cyan-400/10 text-cyan-300" viewBox={`0 0 ${Math.max(1, peaks.length)} 100`} preserveAspectRatio="none" aria-hidden="true">
-              <path fill="currentColor" d={peaks.map((p, i) => { const h = Math.max(3, p * 100); return `M${i} ${50 - h / 2}h.62v${h}h-.62z`; }).join('')} />
-            </svg>
+          {Array.from({ length: rows }, (_, n) => (
+            <div key={n} className="flex" style={{ height: ROW }}>
+              <div className={`${label} text-emerald-300`} style={{ width: head }}>
+                <span className="flex-1 truncate">{phone ? `T${n + 1}` : `Text ${n + 1}`}</span>
+                {n === rows - 1 && !drag && (n >= used && n > 0
+                  ? <button type="button" onClick={() => onLines(rows - 1)} title="Remove this empty line" aria-label="Remove this empty line" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 leading-none cursor-pointer">×</button>
+                  : <button type="button" onClick={() => onLines(rows + 1)} title="Add another text line" aria-label="Add another text line" className="w-5 h-5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 leading-none cursor-pointer">+</button>)}
+              </div>
+              <div data-line={n} onPointerDown={(e) => { if (e.pointerType !== 'touch') { onSelect(null); onClip(null); setMore([]); scrub(e); } }} onClick={(e) => { if (e.target === e.currentTarget) onSeek(clamp(time(e), 0, total - 0.02)); }}
+                className={`relative flex-1 border-b border-slate-800/80 ${drag?.moving && [...drag.list.keys()].some((id) => blocks.find((b) => b.id === id)?.line === n) ? 'bg-emerald-400/10' : n % 2 ? 'bg-slate-900/70' : 'bg-slate-900/40'}`}>
+                {blocks.filter((b) => b.line === n).map((b) => (
+                  <Block key={b.id} block={b} scale={scale} on={chosen.includes(b.id)} held={Boolean(drag?.list?.has(b.id))} onGrab={stable.grabBlock} onEdge={stable.grabEdge} onType={stable.type} />
+                ))}
+              </div>
+            </div>
+          ))}
+
+          <div className="flex" style={{ height: VIDEO }}>
+            <div className={`${label} text-[#cdb8ff]`} style={{ width: head }}><span className="truncate">Video</span></div>
+            <div className="relative flex-1 bg-slate-950 border-b border-slate-800">
+              <div className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
+              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} />)}
+              {total - film > 0.3 && <div className="absolute inset-y-1 rounded-md border border-dashed border-slate-600 bg-slate-800/60 px-2 flex items-center text-[11px] font-semibold text-slate-300 overflow-hidden whitespace-nowrap" style={{ left: film * scale + 2, width: (total - film) * scale - 2 }}>End card</div>}
+            </div>
           </div>
+
+          <div className="flex" style={{ height: SOUND }}>
+            <div className={`${label} text-cyan-300`} style={{ width: head }}>
+              <span className="flex-1 truncate">{phone ? '' : 'Audio'}</span>
+              <button type="button" aria-pressed={silent} aria-label={silent ? 'Turn the sound of the video on' : 'Mute the whole video'} title={silent ? 'Turn the sound of the video on' : 'Mute the whole video, also in the export'} disabled={!canCut}
+                onClick={() => onVideo({ sound: silent ? [] : paint([], 0, project.total_frames || pieces.at(-1).b, 0) })}
+                className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer ${silent ? 'bg-hotpink text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}`}><Icon d={PATHS[silent ? 'mute' : 'sound']} size={14} /></button>
+            </div>
+            <div className="relative flex-1 bg-slate-950">
+              <div className="absolute inset-y-1 left-0 rounded-md bg-cyan-400/10 overflow-hidden" style={{ width: film * scale }}><Wave peaks={project.peaks} levels={levels} duration={film} width={film * scale} height={SOUND - 8} /></div>
+              {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="sound" heard={heard[i]} scale={scale} fps={fps} on={clip?.track === 'sound' && i === at} canCut={canCut} onGrab={stable.grabClip} />)}
+            </div>
+          </div>
+
+          {drag?.snap != null && <div className="absolute top-0 bottom-0 w-px bg-hotpink z-30 pointer-events-none" style={{ left: head + drag.snap * scale }} />}
+          <div ref={playhead} data-playhead className="absolute top-0 bottom-0 left-0 w-0 z-[25] pointer-events-none">
+            <div className="absolute inset-y-0 -left-px w-0.5 bg-marigold shadow-[0_0_10px_#ff7a1a]" />
+          </div>
+          <PlayheadGrip follow={playhead} onGrab={scrub} />
         </div>
       </div>
-      </div>
+
+      {drag?.note && <div className="fixed z-[70] px-2 py-1 rounded-md bg-slate-950 border border-slate-600 text-xs font-bold text-white tabular-nums whitespace-pre pointer-events-none" style={{ left: clamp(drag.note.x + 12, 4, window.innerWidth - 170), top: drag.note.y - 34 }}>{drag.note.text}</div>}
+    </section>
+  );
+}
+
+/** The handle of the playhead on the ruler. It copies the place of the line, so playing never draws the whole timeline again. */
+function PlayheadGrip({ follow, onGrab }) {
+  const me = useRef(null);
+  useEffect(() => {
+    const copy = () => { if (me.current && follow.current) me.current.style.transform = follow.current.style.transform; };
+    copy();
+    const watch = new MutationObserver(copy);
+    watch.observe(follow.current, { attributes: true, attributeFilter: ['style'] });
+    return () => watch.disconnect();
+  }, [follow]);
+  return (
+    <div className="absolute inset-y-0 left-0 w-0 z-[41] pointer-events-none">
+      <div className="sticky top-0"><div ref={me}>
+        <button type="button" tabIndex={-1} aria-label="Playhead" title="Drag to move through the video" onPointerDown={onGrab} className="absolute -left-2.5 top-0.5 w-5 h-5 flex justify-center pointer-events-auto cursor-ew-resize touch-none">
+          <span className="w-3 h-4 bg-marigold shadow-md" style={{ clipPath: 'polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%)' }} />
+        </button>
+      </div></div>
     </div>
   );
 }
 
-function formatTime(sec) {
-  if (sec == null || isNaN(sec)) return '00:00.0';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const ms = Math.floor((sec - Math.floor(sec)) * 10);
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms}`;
-}
+const edge = 'absolute inset-y-0 z-10 flex items-center justify-center cursor-ew-resize touch-none';
+
+const Block = memo(function Block({ block, scale, on, held, onGrab, onEdge, onType }) {
+  const wide = Math.max((block.end - block.start) * scale, 6);
+  const grip = wide < 26 ? Math.max(3, wide / 5) : on ? 11 : 8;
+  return (
+    <div data-block={block.id} role="button" tabIndex={0} aria-pressed={on} aria-label={`${block.text || 'Empty text'}, ${clock(block.start)} to ${clock(block.end)}`} title={`${block.text}\n${clock(block.start)} to ${clock(block.end)}. Double-click to type.`}
+      onPointerDown={(e) => onGrab(e, block)} onDoubleClick={() => onType(block.id)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onType(block.id); } }}
+      className={`absolute top-[3px] bottom-[3px] rounded-md border text-xs font-bold flex items-center overflow-hidden cursor-grab active:cursor-grabbing touch-none ${TONES[block.tone || 'text'][on ? 1 : 0]} ${on ? 'z-10 shadow-[0_0_0_2px_rgb(255_255_255/0.85)]' : ''} ${held ? 'opacity-90 shadow-xl z-20' : ''}`}
+      style={{ left: block.start * scale, width: Math.max(wide - 1, 5) }}>
+      <span className={edge} style={{ left: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'start')} data-edge="start">{on && wide > 26 && <i className="w-[3px] h-3.5 rounded bg-slate-950/70" />}</span>
+      <span className="truncate pointer-events-none" style={{ paddingLeft: wide < 26 ? 2 : grip + 3, paddingRight: 4 }}>{block.text}</span>
+      <span className={edge} style={{ right: 0, width: grip }} onPointerDown={(e) => onEdge(e, block, 'end')} data-edge="end">{on && wide > 26 && <i className="w-[3px] h-3.5 rounded bg-slate-950/70" />}</span>
+    </div>
+  );
+});
+
+const HATCH = 'repeating-linear-gradient(135deg, rgb(255 61 127 / 0.55) 0 5px, rgb(14 8 12 / 0.82) 5px 11px)';
+
+/** One clip of the video, or its sound. What will be taken out is hatched until the cuts are applied. */
+const Clip = memo(function Clip({ piece: p, index, track, heard, scale, fps, on, canCut, onGrab }) {
+  const wide = (p.end - p.start) * scale;
+  const x = (frame) => ((frame - p.a) / fps) * scale;
+  const [from, to] = !canCut || p.gone ? [0, wide] : track === 'sound' ? [x(heard.from), x(heard.to)] : [x(p.from), x(p.to)];
+  const colour = track === 'sound' ? 'border-cyan-300/70' : 'border-[#cdb8ff]/80';
+  const grip = Math.min(on ? 11 : 8, Math.max(3, (to - from) / 5));
+  const name = `${track === 'sound' ? 'Sound of clip' : 'Clip'} ${index + 1}`;
+  return (
+    <div data-clip={`${track}-${index}`} role="button" tabIndex={0} aria-pressed={on} aria-label={p.gone ? `${name}, will be removed` : name} title={p.gone ? `${name} will be removed when you press Apply cuts` : `${name}. Pull an edge to trim${track === 'sound' ? ' the sound' : ''}.`}
+      onPointerDown={(e) => onGrab(e, track, index, null)} className="absolute inset-y-1 cursor-pointer touch-manipulation" style={{ left: p.start * scale, width: Math.max(2, wide - 1) }}>
+      {p.gone && <span className="absolute inset-0 rounded-md" style={{ background: HATCH }} />}
+      {!p.gone && track === 'video' && from > 0.5 && <span className="absolute inset-y-0 left-0" style={{ width: from, background: HATCH }} />}
+      {!p.gone && track === 'video' && wide - to > 0.5 && <span className="absolute inset-y-0" style={{ left: to, right: 0, background: HATCH }} />}
+      <span className={`absolute inset-y-0 rounded-md border-2 ${on ? 'border-white shadow-[0_0_0_2px_rgb(255_197_61/0.8)] z-10' : colour}`} style={{ left: from, width: Math.max(2, to - from - 1) }}>
+        {canCut && !p.gone && !heard?.silent && (
+          <>
+            <span className={edge} style={{ left: -2, width: grip }} data-edge="start" onPointerDown={(e) => onGrab(e, track, index, 'start')}>{on && <i className="w-[3px] h-4 rounded bg-white" />}</span>
+            <span className={edge} style={{ right: -2, width: grip }} data-edge="end" onPointerDown={(e) => onGrab(e, track, index, 'end')}>{on && <i className="w-[3px] h-4 rounded bg-white" />}</span>
+          </>
+        )}
+        {track === 'sound' && heard && heard.level < 1 && to - from > 34 && <b className="absolute left-2 top-1/2 -translate-y-1/2 px-1 rounded bg-slate-950/85 text-[10px] text-cyan-100 tabular-nums pointer-events-none">{heard.silent ? 'Muted' : `${Math.round(heard.level * 100)}%`}</b>}
+        {track === 'video' && p.gone && wide > 62 && <b className="absolute left-1.5 top-1/2 -translate-y-1/2 px-1 rounded bg-slate-950/90 text-[10px] text-white pointer-events-none">Removed</b>}
+      </span>
+      {track === 'video' && p.before > 0 && <b className="absolute z-20 left-0.5 -top-0.5 px-1 rounded bg-emerald-400 text-[10px] text-slate-950 tabular-nums pointer-events-none">+{(p.before / fps).toFixed(1)}s</b>}
+      {track === 'video' && p.after > 0 && <b className="absolute z-20 right-0.5 -top-0.5 px-1 rounded bg-emerald-400 text-[10px] text-slate-950 tabular-nums pointer-events-none">+{(p.after / fps).toFixed(1)}s</b>}
+    </div>
+  );
+});
+
+/** The loudness of the video, as loud as it will be heard. */
+const Wave = memo(function Wave({ peaks = [], levels, duration, width, height }) {
+  const canvas = useRef(null);
+  useEffect(() => {
+    const el = canvas.current;
+    const w = Math.max(1, Math.min(8000, Math.round(width)));
+    el.width = w;
+    el.height = height * 2;
+    const ctx = el.getContext('2d');
+    ctx.fillStyle = '#67e8f9';
+    let r = 0;
+    for (let x = 0; x < w; x += 3) {
+      const t = (x / w) * duration;
+      while (levels && r < levels.length && levels[r][1] <= t) r += 1;
+      const level = levels?.[r] && levels[r][0] <= t ? levels[r][2] : 1;
+      const [a, b] = [Math.floor((x / w) * peaks.length), Math.max(Math.floor((x / w) * peaks.length) + 1, Math.ceil(((x + 3) / w) * peaks.length))];
+      let top = 0;
+      for (let i = a; i < b && i < peaks.length; i += 1) top = Math.max(top, peaks[i]);
+      const h = Math.max(2, top * level * height * 1.8);
+      ctx.fillRect(x, height - h / 2, 2, h);
+    }
+  }, [peaks, levels, duration, width, height]);
+  return <canvas ref={canvas} aria-hidden="true" className="absolute inset-0 w-full h-full" />;
+});

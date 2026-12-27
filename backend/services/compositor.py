@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
-from services import camera, clients, roto, stop, studio, title_looks
+from services import camera, clients, lanes, roto, stop, studio, title_looks
 from services.audio import get_ffmpeg_bin, get_video_info
 
 WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24), (252, 240, 0), (0, 0, 0)
@@ -1420,7 +1420,7 @@ def _chip_encoder():
         return False
 
 
-def render(p, video, out_path, tmap, quality="full", report=lambda s, f: None, source=None):
+def render(p, video, out_path, tmap, quality="full", report=lambda s, f: None, source=None, sound=None):
     """
     Renders project `p` (with its plan). quality: "draft" (540 wide), "full" (1080 wide) or "4k" (as large as it was filmed, read
     from the original recording). The finished video moves at 60 frames a second, so lettering and camera glide even over 30 fps footage.
@@ -1465,7 +1465,7 @@ def render(p, video, out_path, tmap, quality="full", report=lambda s, f: None, s
     read = subprocess.Popen([get_ffmpeg_bin(), "-v", "error", *reading, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
     log, chip = open(out_path + ".log", "wb"), quality != "draft" and _chip_encoder()
     write = subprocess.Popen([get_ffmpeg_bin(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", f"{fps * twice:.6f}", "-i", "-",
-                              "-i", video, "-map", "0:v", "-map", "1:a?", "-af", "apad", "-shortest", "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format={'nv12' if chip else 'yuv420p'}",
+                              "-i", video, "-map", "0:v", "-map", "1:a?", "-af", ",".join(x for x in (lanes.sound_filter(sound, tmap.duration), "apad") if x), "-shortest", "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format={'nv12' if chip else 'yuv420p'}",
                               *(["-c:v", "h264_qsv", "-preset", "medium" if big else "slow", "-global_quality", "20" if big else "19", "-g", "60"] if chip else
                                 ["-c:v", "libx264", "-preset", "veryfast" if quality == "draft" or big else "fast",
                                  "-crf", "24" if quality == "draft" else "17" if big else "16", "-g", "15" if quality == "draft" else "60"]),

@@ -15,6 +15,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NegativeCaptionPainter, negativeFontString } from '../lib/negativeMask';
+import { lifted } from '../lib/timeline';
 
 const MAX_LONG_SIDE = 1440; // hard cap on the compositing resolution
 
@@ -71,7 +72,7 @@ export default function NegativeTextCanvas({
       for (const c of captions) {
         if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') continue;
         try {
-          const p = new NegativeCaptionPainter(c, styleConfig, dims.w, dims.h, fps);
+          const p = new NegativeCaptionPainter(c, lifted(styleConfig, c.line), dims.w, dims.h, fps);
           if (p.words.length && p.clip) painters.push(p);
         } catch (err) {
           console.warn('negative text: caption skipped', err);

@@ -27,7 +27,7 @@ export const LIVE_KEYS = ['dx', 'dy', 'rot', 'px', 'py', 'pz', 'h', 'cx', 'cy', 
 const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot', 'zoom', 'zooms', 'zoom_amount', 'keep_people', 'frame'];
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
 const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null]]).filter(([, [size, font]]) => size !== 1 || font));
-export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, LIVE_KEYS), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
+export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
 
 // ───────────── where things are ─────────────
 // A pose is a box in pixels of the stage: centre, size and angle. Every handle works on poses only.
