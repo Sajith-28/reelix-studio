@@ -1,7 +1,7 @@
 /** REELIX — small pictures of the video along its track. Read once per video by a player of its own, after the editor has settled. */
 import { memo, useEffect, useRef, useState } from 'react';
 
-const COUNT = 40;
+const COUNT = 80;
 const TALL = 76;
 
 export default memo(function FilmStrip({ url, duration, width, height }) {

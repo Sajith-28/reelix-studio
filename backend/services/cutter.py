@@ -78,7 +78,7 @@ def tone_map(transfer) -> str:
             "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
 
 
-def picture_filter(segments, fps, transfer="", long_side=MAX_LONG_SIDE) -> str:
+def picture_filter(segments, fps, transfer="", long_side=MAX_LONG_SIDE, pad="[0:v:0]") -> str:
     """Filter that keeps exactly the frames of `segments`, at most `long_side` large, in ordinary (BT.709) colours."""
     fps = Fraction(fps)
 
@@ -88,7 +88,7 @@ def picture_filter(segments, fps, transfer="", long_side=MAX_LONG_SIDE) -> str:
             return f"between(n,{items[0][0]},{items[0][1] - 1})"
         m = len(items) // 2
         return f"({ors(items[:m])}+{ors(items[m:])})"
-    return (f"[0:v:0]fps={fps.numerator}/{fps.denominator}:start_time=0,select='{ors(segments)}',setpts=N*{fps.denominator}/{fps.numerator}/TB,"
+    return (f"{pad}fps={fps.numerator}/{fps.denominator}:start_time=0,select='{ors(segments)}',setpts=N*{fps.denominator}/{fps.numerator}/TB,"
             f"scale=w='min(iw,iw*{long_side}/max(iw,ih))':h='min(ih,ih*{long_side}/max(iw,ih))'"
             f":force_divisible_by=2:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1{tone_map(transfer)}")
 
@@ -137,32 +137,40 @@ def render_cut(video_path, segments, fps: Fraction, out_path, has_audio=True, pr
     return peaks(pcm)
 
 
-def premiere_xml(name, media_path, media_name, segments, fps: Fraction, width, height, total_frames, has_audio=True):
+def premiere_xml(name, media, segments, fps: Fraction, width, height, has_audio=True):
     """
     Final Cut Pro 7 XML (File > Import in Premiere Pro, also DaVinci Resolve). Every clip points at the
     ORIGINAL footage at full quality, with handles, so each cut can still be slipped or extended.
+    `media`: [{"path", "name", "first", "frames", "sound"}], the recordings on one row of frames; `segments` lie inside one of them each.
     """
     timebase = round(float(fps))
     rate = f"<rate><timebase>{timebase}</timebase><ntsc>{'TRUE' if fps.denominator != 1 else 'FALSE'}</ntsc></rate>"
-    url = "file://localhost/" + quote(os.path.abspath(media_path).replace("\\", "/").lstrip("/"))
-    file_full = (f'<file id="file-1"><name>{escape(media_name)}</name><pathurl>{escape(url)}</pathurl>{rate}'
-                 f"<duration>{total_frames}</duration><media><video><samplecharacteristics>{rate}<width>{width}</width>"
-                 f"<height>{height}</height></samplecharacteristics></video>"
-                 + ("<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>"
-                    "<channelcount>2</channelcount></audio>" if has_audio else "") + "</media></file>")
-    video, audio, pos = [], ([], []), 0
+
+    def whole(n):
+        m = media[n - 1]
+        url = "file://localhost/" + quote(os.path.abspath(m["path"]).replace("\\", "/").lstrip("/"))
+        return (f'<file id="file-{n}"><name>{escape(m["name"])}</name><pathurl>{escape(url)}</pathurl>{rate}'
+                f"<duration>{m['frames']}</duration><media><video><samplecharacteristics>{rate}<width>{width}</width>"
+                f"<height>{height}</height></samplecharacteristics></video>"
+                + ("<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>"
+                   "<channelcount>2</channelcount></audio>" if has_audio and m.get("sound", True) else "") + "</media></file>")
+    video, audio, pos, known = [], ([], []), 0, set()
     for k, (a, b) in enumerate(segments, 1):
-        end = pos + b - a
+        n = next(i for i, m in enumerate(media, 1) if m["first"] <= a < m["first"] + m["frames"])
+        m = media[n - 1]
+        a, b = a - m["first"], b - m["first"]
+        end, heard = pos + b - a, has_audio and m.get("sound", True)
         links = "".join(
             f"<link><linkclipref>{ref}</linkclipref><mediatype>{kind}</mediatype><trackindex>{t}</trackindex><clipindex>{k}</clipindex></link>"
-            for ref, kind, t in ([(f"v{k}", "video", 1)] + ([(f"a{k}", "audio", 1), (f"b{k}", "audio", 2)] if has_audio else [])))
+            for ref, kind, t in ([(f"v{k}", "video", 1)] + ([(f"a{k}", "audio", 1), (f"b{k}", "audio", 2)] if heard else [])))
 
         def clip(cid, file_tag, extra=""):
-            return (f'<clipitem id="{cid}"><name>{escape(media_name)}</name><enabled>TRUE</enabled><duration>{total_frames}</duration>'
+            return (f'<clipitem id="{cid}"><name>{escape(m["name"])}</name><enabled>TRUE</enabled><duration>{m["frames"]}</duration>'
                     f"{rate}<start>{pos}</start><end>{end}</end><in>{a}</in><out>{b}</out>{file_tag}{extra}{links}</clipitem>")
-        video.append(clip(f"v{k}", file_full if k == 1 else '<file id="file-1"/>'))
-        for ch, tag in ((0, "a"), (1, "b")):
-            audio[ch].append(clip(f"{tag}{k}", '<file id="file-1"/>',
+        video.append(clip(f"v{k}", f'<file id="file-{n}"/>' if n in known else whole(n)))
+        known.add(n)
+        for ch, tag in ((0, "a"), (1, "b")) if heard else ():
+            audio[ch].append(clip(f"{tag}{k}", f'<file id="file-{n}"/>',
                                   f"<sourcetrack><mediatype>audio</mediatype><trackindex>{ch + 1}</trackindex></sourcetrack>"))
         pos = end
     tracks = ""

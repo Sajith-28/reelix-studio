@@ -137,7 +137,7 @@ def test_captions_are_written_for_an_added_clip(desk, monkeypatch):
     folder, _, clip, pack = desk
     got = inserts.with_sound(A, pack, inserts.store(pack, "talk.mp4", open(clip, "rb").read()))
     monkeypatch.setattr(pipeline, "TEMP", str(folder))
-    monkeypatch.setattr(pipeline, "load", lambda job: {"language": "en", "target": "English"})
+    monkeypatch.setattr(pipeline, "load", lambda job: {"job_id": A, "language": "en", "target": "English"})
     monkeypatch.setattr(pipeline.asr, "transcribe", lambda wav, spoken: {"language": "en", "words": [{"text": "Hello", "start": 0.1, "end": 0.4}, {"text": "friends", "start": 0.45, "end": 0.9}], "notes": [], "engine": "x"})
     monkeypatch.setattr(pipeline, "ask_json", lambda *a, **k: (None, "off"))
     monkeypatch.setattr(pipeline.cap, "ask_json", lambda *a, **k: (None, "off"), raising=False)

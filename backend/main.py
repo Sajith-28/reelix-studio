@@ -249,11 +249,20 @@ def drop_parts(upload_id: str):
     return {"ok": True}
 
 
+def arrived(upload_id: str, size: int) -> str:
+    """The file that was sent in pieces, once all of it is there."""
+    path = part_file(upload_id)
+    if not os.path.isfile(path) or (size and os.path.getsize(path) != size):
+        raise HTTPException(status_code=400, detail="The upload did not arrive completely. Please try again.")
+    forget_old_parts()
+    return path
+
+
 def forget_old_parts():
     for name in os.listdir(UPLOADS_DIR):
         path = os.path.join(UPLOADS_DIR, name)
         try:
-            if re.fullmatch(r"part_[0-9a-f]{32}", name) and time.time() - os.path.getmtime(path) > 86400:
+            if re.fullmatch(r"part_[0-9a-f]{32}(\.\w{2,5})?", name) and time.time() - os.path.getmtime(path) > 86400:
                 os.remove(path)
         except OSError:
             pass
@@ -291,11 +300,7 @@ def process_video(
         with open(os.path.join(UPLOADS_DIR, source), "wb") as out:
             shutil.copyfileobj(file.file, out, 1024 * 1024)
     else:
-        path = part_file(uploaded)
-        if not os.path.isfile(path) or os.path.getsize(path) != size:
-            raise HTTPException(status_code=400, detail="The upload did not arrive completely. Please try again.")
-        os.replace(path, os.path.join(UPLOADS_DIR, source))
-        forget_old_parts()
+        os.replace(arrived(uploaded, size), os.path.join(UPLOADS_DIR, source))
     terms = [t.strip()[:64] for t in keyterms.split(",") if t.strip()]
     if client:
         try:
@@ -317,15 +322,63 @@ class RecutRequest(BaseModel):
     overrides: dict = {}
     settings: dict | None = None
     clips: list | None = None
+    order: list | None = None
     plan: list | None = None
     options: dict | None = None
     pictures: list | None = None
     audio: list | None = None
+    exact: bool = False  # the captions and times belong to the wanted cut already: a step back
+
+    def edits(self):
+        return self.model_dump(exclude={"job_id", "captions", "files", "at"})
 
 
 @app.post("/api/recut")
 def recut(req: RecutRequest):
-    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings, req.clips, req.plan, req.options, req.pictures, req.audio)}
+    return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.edits())}
+
+
+class LineRequest(RecutRequest):
+    files: list[dict]  # {"uploaded", "size", "name"} from this device, or {"file", "client", "name"} that was used before
+    at: float | None = None
+
+
+@app.post("/api/line/add")
+def add_to_line(req: LineRequest):
+    """Puts videos and photos on the main line: the video gets longer. Returns {"job"}; its result is the project."""
+    files = []
+    for f in req.files[:20]:
+        name = os.path.basename(str(f.get("name") or "video"))
+        if f.get("uploaded"):
+            path = arrived(str(f["uploaded"]), int(f.get("size") or 0))
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in VIDEO_EXTENSIONS | {".jpg", ".jpeg", ".png", ".webp"}:
+                os.remove(path)
+                raise HTTPException(status_code=400, detail=f"{ext or 'This kind of'} file cannot go on the main line. Use a video or a photo.")
+            named = f"{path}{ext}"
+            os.replace(path, named)
+            files.append({"path": named, "name": os.path.splitext(name)[0]})
+        else:
+            path = clients.media_path(picture_pack(req.job_id, str(f.get("client") or "")), str(f.get("file") or ""))
+            if not path:
+                raise HTTPException(status_code=404, detail="That file is not there any more.")
+            files.append({"path": path, "name": os.path.splitext(name)[0], "copy": True})
+    if not files:
+        raise HTTPException(status_code=400, detail="Choose a video or a photo first.")
+    return {"job": jobs.start(pipeline.add_to_line, req.job_id, files, req.at, req.captions, req.edits())}
+
+
+class ClipCaptionsRequest(BaseModel):
+    job_id: str
+    first: int
+    last: int
+    captions: list = []
+
+
+@app.post("/api/line/captions")
+def clip_captions(req: ClipCaptionsRequest):
+    """Captions for one clip of the main line. Returns {"job"}; its result is {"captions", "new", "transcript", "recordings"}."""
+    return {"job": jobs.start(pipeline.clip_captions, req.job_id, req.first, req.last, req.captions)}
 
 
 class RegroupRequest(BaseModel):
@@ -624,16 +677,16 @@ def take_picture(req: TakeRequest):
 
 
 @app.post("/api/pictures/upload")
-def upload_picture(file: UploadFile = File(...), job_id: str = Form(...), client: str = Form("")):
-    """A photo or clip from the editor's own device."""
-    data = file.file.read(120_000_001)
-    if len(data) > 120_000_000:
-        raise HTTPException(status_code=400, detail="That file is over 120 MB. Trim it to a few seconds first.")
+def upload_picture(job_id: str = Form(...), client: str = Form(""), uploaded: str = Form(...), filename: str = Form(...), size: int = Form(0)):
+    """A photo or clip from the editor's own device, as large as it likes: it was sent in pieces (/api/upload-part)."""
+    path, pack = arrived(uploaded, size), picture_pack(job_id, client)
     try:
-        pack = picture_pack(job_id, client)
-        return inserts.with_sound(job_id, pack, inserts.store(pack, file.filename, data))
+        return inserts.with_sound(job_id, pack, inserts.store_file(pack, os.path.basename(filename), path))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
 
 
 @app.get("/api/pictures/{job_id}/list")
@@ -655,23 +708,19 @@ def picture_facts(job_id: str, name: str, client: str = ""):
 def picture_file(job_id: str, name: str):
     """A picture of an ordinary project in a form every browser can show."""
     from services import compositor
-    path = compositor.proxy(picture_pack(job_id, ""), name, UPLOADS_DIR)
+    pack = picture_pack(job_id, "")
+    path = inserts.playable(pack, name) or compositor.proxy(pack, name, UPLOADS_DIR, 3600)
     if not path:
         raise HTTPException(status_code=404, detail="File not found.")
     return FileResponse(path)
 
 
 @app.post("/api/audio/upload")
-def upload_audio(file: UploadFile = File(...), job_id: str = Form(...)):
-    """Music, a voice note or the sound of a video, for the timeline of any project."""
-    data = file.file.read(120_000_001)
-    if len(data) > 120_000_000:
-        raise HTTPException(status_code=400, detail="That file is over 120 MB. Trim it first.")
-    path = os.path.join(UPLOADS_DIR, f"part_{uuid.uuid4().hex}")
+def upload_audio(job_id: str = Form(...), uploaded: str = Form(...), filename: str = Form(...), size: int = Form(0)):
+    """Music, a voice note or the sound of a video, for the timeline of any project. It was sent in pieces (/api/upload-part)."""
+    path = arrived(uploaded, size)
     try:
-        with open(path, "wb") as out:
-            out.write(data)
-        got = inserts.add_sound(job_id, file.filename, path)
+        got = inserts.add_sound(job_id, os.path.basename(filename), path)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:

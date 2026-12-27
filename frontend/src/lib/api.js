@@ -186,9 +186,12 @@ const unless = (signal, promise) => {
 /** Removes a project that was cancelled while it was being made. */
 export const discardProject = (id) => apiFetch(`/api/projects/${id}/discard`, { method: 'POST' }).catch(() => {});
 
-/** Sends a video in pieces, three at a time. A piece that fails is sent again, so a weak connection does not start over. */
-async function sendInParts(form, onProgress, signal) {
-  const file = form.get('file');
+/**
+ * Sends a file in pieces, three at a time, so it can be as large as it likes. A piece that fails is sent again, so a weak connection
+ * does not start over. Returns { uploaded, name, size } for the request that uses the file.
+ */
+export async function sendFile(file, onProgress, signal) {
+  if (hosted && !await unless(signal, studio ? connect({ fresh: true }) : connect())) throw new Error(studioNote || 'The server does not answer. Check the internet connection and try again.');
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   let next = 0;
   let sent = 0;
@@ -217,10 +220,15 @@ async function sendInParts(form, onProgress, signal) {
     apiFetch(`/api/upload-part/${id}/drop`, { method: 'POST' }).catch(() => {});
     throw cancelled();
   }
+  return { uploaded: id, name: file.name, size: file.size };
+}
+
+async function sendInParts(form, onProgress, signal) {
+  const got = await sendFile(form.get('file'), onProgress, signal);
   form.delete('file');
-  form.append('uploaded', id);
-  form.append('filename', file.name);
-  form.append('size', file.size);
+  form.append('uploaded', got.uploaded);
+  form.append('filename', got.name);
+  form.append('size', got.size);
 }
 
 /**

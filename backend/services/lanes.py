@@ -128,7 +128,7 @@ def set_sound(path, ranges, duration):
 # ───────────────────────────── titles with times of their own ─────────────────────────────
 
 def carry_times(plan, options, old, new):
-    """Titles and zooms with a time of their own, moved from the old edited timeline to the new one."""
+    """Titles with a time of their own, moved from the old edited timeline to the new one. Zooms are kept by their place in the recording and stay."""
     def there(t):
         return round(new.to_edit(old.to_source(float(t))), 3)
 
@@ -144,7 +144,4 @@ def carry_times(plan, options, old, new):
             for k in ("t0", "t1", "moved"):
                 e.pop(k, None)
         moved.append(e)
-    options = dict(options or {})
-    if options.get("zooms"):
-        options["zooms"] = [{**z, "at": there(z["at"])} if isinstance(z, dict) and isinstance(z.get("at"), (int, float)) else z for z in options["zooms"]]
-    return moved, options
+    return moved, dict(options or {})

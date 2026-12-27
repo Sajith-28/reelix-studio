@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from services import cutter, pipeline
+from services import pipeline, reel
 
 A, B, C = "aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"
 
@@ -66,14 +66,14 @@ def test_a_project_opens_as_it_was_left_even_without_its_cut(shelf):
 def test_a_title_moved_while_clips_are_removed_is_not_lost(shelf, monkeypatch):
     folder, add = shelf
     add(A)
-    real = cutter.render_cut
+    real = reel.render
 
     def slow(*a, **k):
         pipeline.save_edits(A, {"plan": [{"id": "e1", "dy": -0.7}]}, f"/uploads/cut_{A}_1.mp4")  # the editor goes on working
         return real(*a, **k)
-    monkeypatch.setattr(pipeline.cutter, "render_cut", slow)
+    monkeypatch.setattr(pipeline.reel, "render", slow)
     before = pipeline.load(A)["segments"]
-    got = pipeline.recut(lambda s, f: None, A, [{"id": 1}], {}, {"2": "cut", "3": "cut"}, None)
+    got = pipeline.recut(lambda s, f: None, A, [{"id": 1}], {"overrides": {"2": "cut", "3": "cut"}})
     p = json.loads((folder / "PROJECTS" / f"{A}.json").read_text(encoding="utf-8"))
     assert p["plan"][0]["dy"] == -0.7 and p["segments"] != before and got["plan"][0]["dy"] == -0.7
 
@@ -83,6 +83,6 @@ def test_missing_original_is_said_plainly(shelf):
     add(C)
     (folder / "UPLOADS" / f"cut_{C}_1.mp4").write_bytes(b"x")
     with pytest.raises(ValueError, match="original video"):
-        pipeline.recut(lambda s, f: None, C, [], {}, {"2": "cut"}, None)
+        pipeline.recut(lambda s, f: None, C, [], {"overrides": {"2": "cut"}})
     with pytest.raises(ValueError, match="Full HD"):
         pipeline.client_render(lambda s, f: None, C, [], {}, True, str(folder), "4k")

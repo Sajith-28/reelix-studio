@@ -214,8 +214,8 @@ def test_sideways_phone_video_reports_upright_size(tmp_path):
 
 
 def test_premiere_xml_is_consistent():
-    root = ET.fromstring(cutter.premiere_xml("My <Edit> & co", "C:/clips/my video.mp4", "my video.mp4", [(10, 40), (60, 100)],
-                                             Fraction(30000, 1001), 1080, 1920, 200).split("<!DOCTYPE xmeml>")[1])
+    root = ET.fromstring(cutter.premiere_xml("My <Edit> & co", [{"path": "C:/clips/my video.mp4", "name": "my video.mp4", "first": 0, "frames": 200}], [(10, 40), (60, 100)],
+                                             Fraction(30000, 1001), 1080, 1920).split("<!DOCTYPE xmeml>")[1])
     clips = root.findall(".//video/track/clipitem")
     assert [[int(c.find(k).text) for k in ("start", "end", "in", "out")] for c in clips] == [[0, 30, 10, 40], [30, 70, 60, 100]]
     assert len(root.findall(".//audio/track")) == 2 and root.find(".//ntsc").text == "TRUE"
@@ -367,11 +367,11 @@ def test_whole_pipeline_then_recut(keys, tmp_path, monkeypatch):
     assert get_video_info(out)["duration"] == pytest.approx(v["duration"], abs=0.05)
 
     v["captions"][0]["translated_text"] = "ROMBA mukkiyam"
-    struck = pipeline.recut(quiet, "ab12cd34", v["captions"], {}, {"4": "cut"}, None)
+    struck = pipeline.recut(quiet, "ab12cd34", v["captions"], {"overrides": {"4": "cut"}})
     assert [c["translated_text"] for c in struck["captions"]] == ["ROMBA mukkiyam"]
-    back = pipeline.recut(quiet, "ab12cd34", struck["captions"], {}, {}, None)
+    back = pipeline.recut(quiet, "ab12cd34", struck["captions"], {})
     assert [c["translated_text"] for c in back["captions"]] == ["ROMBA mukkiyam", "nanba"]
-    loose = pipeline.recut(quiet, "ab12cd34", back["captions"], {}, {}, {"silence": False})
+    loose = pipeline.recut(quiet, "ab12cd34", back["captions"], {"settings": {"silence": False}})
     assert loose["duration"] > back["duration"] + 1
 
 

@@ -51,24 +51,46 @@ assert.deepEqual(gone.map((x) => x.gone), [false, true, false]);
 assert.deepEqual(t.pendingOf({ ...cut, clips }).skips, [[100 / 30, 5]]);
 assert.deepEqual(t.toggleClip({ ...cut, clips }, gone[1]), [], 'brought back leaves no trace');
 assert.equal(t.toggleClip({ ...p, segments: [[0, 100]], auto: [[0, 100]] }, { a: 0, b: 100, gone: false }), null, 'something is always left');
-clips = t.trimClip(cut, pieces, 0, 'end', 80);
+clips = t.trimClip(cut, pieces, 0, 'end', 80).clips;
 assert.deepEqual(clips, [[80, 100, 0]]);
-assert.deepEqual(t.trimClip({ ...cut, clips }, t.piecesOf({ ...cut, clips }), 0, 'end', 100), []);
-clips = t.trimClip(cut, pieces, 0, 'end', 130); // longer than the automatic cut: 30 frames come back
+assert.deepEqual(t.trimClip({ ...cut, clips }, t.piecesOf({ ...cut, clips }), 0, 'end', 100).clips, []);
+clips = t.trimClip(cut, pieces, 0, 'end', 130).clips; // longer than the automatic cut: 30 frames come back
 assert.deepEqual(clips, [[100, 130, 1]]);
 const longer = { ...cut, clips };
 assert.deepEqual([t.piecesOf(longer)[0].after, t.pendingOf(longer).added, t.pendingOf(longer).removed], [30, 1, 0]);
-assert.deepEqual(t.trimClip(longer, t.piecesOf(longer), 0, 'end', 90), [[90, 100, 0]], 'and can be taken away again');
-assert.deepEqual(t.trimClip(cut, pieces, 0, 'end', 999), [[100, 150, 1]], 'never into the next clip');
-assert.deepEqual(t.trimClip(cut, pieces, 1, 'start', 140), [[140, 150, 1]]);
-assert.deepEqual(t.trimClip(cut, pieces, 2, 'start', 0), [], 'a clip split by hand cannot grow into its other half');
-assert.deepEqual(t.trimClip(cut, pieces, 0, 'start', 97), [[0, 97, 0]]);
+assert.deepEqual(t.trimClip(longer, t.piecesOf(longer), 0, 'end', 90).clips, [[90, 100, 0]], 'and can be taken away again');
+assert.deepEqual(t.trimClip(cut, pieces, 0, 'end', 999).clips, [[100, 150, 1]], 'never into the next clip');
+assert.deepEqual(t.trimClip(cut, pieces, 1, 'start', 140).clips, [[140, 150, 1]]);
+assert.deepEqual(t.trimClip(cut, pieces, 2, 'start', 0).clips, [], 'a clip split by hand cannot grow into its other half');
+assert.deepEqual(t.trimClip(cut, pieces, 0, 'start', 97).clips, [[0, 97, 0]]);
 assert.deepEqual(t.wanted(cut.auto, [[100, 150, 1], [160, 170, 0]]), [[0, 160], [170, 300]]);
 const past = { ...p, segments: [[0, 80], [150, 300]], clips: [] }; // an applied cut that was undone
 assert.deepEqual([t.pendingOf(past).dirty, t.pendingOf(past).added], [true, 20 / 30]);
 
 assert.deepEqual(t.discarded(longer), []);
 assert.equal(t.pendingOf({ ...past, clips: t.discarded(past) }).dirty, false);
+
+// clips in another order: the reel has a second recording from frame 300 on, played after the first clip
+const two = { fps: 30, total_frames: 400, auto: [[0, 100], [150, 400]], clips: [], order: [[0, 120], [300, 400], [120, 300]], segments: [[0, 100], [300, 400], [150, 300]],
+  recordings: [{ id: 'main', first: 0, frames: 300 }, { id: 'b', first: 300, frames: 100 }] };
+let line = t.piecesOf(two);
+assert.deepEqual(line.map((x) => [x.a, x.b, Math.round(x.start * 30), Math.round(x.end * 30)]), [[0, 100, 0, 100], [300, 400, 100, 200], [150, 300, 200, 350]]);
+assert.equal(t.pendingOf(two).dirty, false);
+assert.deepEqual(t.piecesOf({ ...two, order: null, segments: [[0, 100], [150, 400]] }).map((x) => [x.a, x.b]), [[0, 100], [150, 300], [300, 400]], 'every recording is a clip of its own');
+assert.deepEqual(t.arranged({ ...two, order: t.moveClip(two, line, 2, 1) }), [[0, 100], [150, 400]]);
+assert.deepEqual(t.arranged({ ...two, order: t.moveClip(two, line, 2, 0) }), [[150, 300], [0, 100], [300, 400]]);
+assert.deepEqual(t.arranged({ ...two, order: t.moveClip(two, line, 0, 3) }), [[300, 400], [150, 300], [0, 100]]);
+assert.equal(t.moveClip(two, line, 1, 2), null, 'it is there already');
+assert.equal(t.pendingOf({ ...two, order: t.moveClip(two, line, 0, 3) }).dirty, true);
+let pulled = t.trimClip(two, line, 0, 'end', 130); // 30 frames come back; they stay with their clip and not where they were left
+assert.deepEqual([pulled.clips, t.arranged({ ...two, ...pulled })], [[[100, 130, 1]], [[0, 130], [300, 400], [150, 300]]]);
+pulled = t.trimClip(two, line, 2, 'start', 110);
+assert.deepEqual(t.arranged({ ...two, ...pulled }), [[0, 100], [300, 400], [110, 300]]);
+assert.deepEqual(t.trimClip(two, line, 1, 'start', 0).clips, [], 'never into another recording');
+assert.deepEqual(t.trimClip(two, line, 2, 'end', 999).clips, []);
+assert.deepEqual(t.blocksOf([[50, 70], [60, 80], [90, 500]], 100), [[50, 80], [90, 100], [0, 50], [80, 90]]);
+assert.deepEqual(t.place(null, 100, 60, 80, { before: 20 }), [[0, 20], [60, 80], [20, 60], [80, 100]]);
+assert.deepEqual(t.place(null, 100, 0, 20), [[20, 100], [0, 20]]);
 
 // sound
 const one = { a: 0, b: 100 };

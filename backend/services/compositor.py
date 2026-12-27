@@ -20,7 +20,6 @@ import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from fractions import Fraction
 from functools import lru_cache
 
 import cv2
@@ -1481,10 +1480,11 @@ def render(p, video, out_path, tmap, quality="full", report=lambda s, f: None, s
     card_frames = int(round(float(pack.get("endcard_seconds", 3.6)) * fps * twice)) if st.card is not None else 0
     script = out_path + ".filter.txt"
     if big:
-        from services import cutter
+        from services import reel
         with open(script, "w", encoding="ascii") as f:
-            f.write(cutter.picture_filter(p["segments"], Fraction(*p["fps"]), p.get("transfer") or "", max(W, H)) + f",scale={W}:{H}:flags=lanczos,format=gbrp{grade}[v]")
-        reading = ["-hwaccel", "auto", "-i", source, "-/filter_complex", script, "-map", "[v]"]
+            inputs, graph = reel.whole_picture(p, os.path.dirname(source), max(W, H), (W, H))
+            f.write(f"{graph};[cut]format=gbrp{grade}[v]")
+        reading = [*inputs, "-/filter_complex", script, "-map", "[v]"]
     else:
         reading = ["-i", video, "-vf", f"scale={W}:{H}:flags=lanczos,format=gbrp{grade}"]
     read = subprocess.Popen([get_ffmpeg_bin(), "-v", "error", *reading, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)

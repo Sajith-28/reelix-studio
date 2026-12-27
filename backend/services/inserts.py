@@ -73,6 +73,24 @@ def store(pack, name, data, topic="", credit=None):
     return facts(pack, clients.add_media(pack, name, data, [topic] if topic else [], "card", credit))
 
 
+def store_file(pack, name, path):
+    """Like store(), for a file that is on the disk already: a video is moved, never read into memory."""
+    if os.path.splitext(name)[1].lower() in MOVING:
+        return facts(pack, clients.add_media(pack, name, None, [], "card", path=path))
+    with open(path, "rb") as f:
+        return store(pack, name, f.read())
+
+
+def playable(pack, name):
+    """The file itself when every browser can play it as it is: nothing has to be converted, however long it is."""
+    path = clients.media_path(pack, name)
+    if not path or os.path.splitext(path)[1].lower() not in (".mp4", ".m4v") or os.path.getsize(path) < 30_000_000:
+        return None
+    probe = get_ffmpeg_bin().replace("ffmpeg", "ffprobe") if os.path.sep in get_ffmpeg_bin() else "ffprobe"
+    said = subprocess.run([probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt,width,height", "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip().split(",")
+    return path if said[:1] == ["h264"] and "yuv420p" in said and all(int(x) <= 1920 for x in said if x.isdigit()) else None
+
+
 def search(words, kind):
     """Free pictures or clips to choose from: [{"thumb", "link", "credit", "kind"}]."""
     words = " ".join(re.findall(r"[^\W_]+", words or ""))[:80]
@@ -255,7 +273,8 @@ def carry(items, old, new):
     """The pictures of an ordinary project moved to a new cut; those whose place was cut away disappear."""
     out = []
     for e in items or []:
-        a, b = (round(new.to_edit(old.to_source(t)), 3) for t in (float(e["start"]), max(float(e["start"]), float(e["end"]) - 1e-3)))
+        s, last = old.to_source(float(e["start"])), old.to_source(max(float(e["start"]), float(e["end"]) - 1e-3))
+        a, b = round(new.to_edit(s), 3), round(new.until(s, last), 3)
         if b - a >= 0.2:
             out.append({**e, "start": a, "end": b})
     return out

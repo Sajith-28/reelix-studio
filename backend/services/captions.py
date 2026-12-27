@@ -47,7 +47,7 @@ def timed_words(words, tmap, target):
             continue  # an umm the editor chose to keep is heard, not captioned
         if tmap.kept(w["start"], w["end"]) < 0.5:
             continue
-        s, e = tmap.to_edit(w["start"]), tmap.to_edit(w["end"])
+        s, e = tmap.to_edit(w["start"]), tmap.until(w["start"], w["end"])
         shown = display_word(w, target)
         pieces = [p for p in (_tidy(p) for p in shown.split()) if p]
         if len(pieces) == 1 and pieces[0].lower().strip("-") in LOOSE_ENDINGS and out and out[-1]["wid"] == i - 1 and not out[-1]["stop"]:
@@ -70,12 +70,15 @@ def phrases(timed, words, pause=0.55):
     Pauses are read from the source take: the rough cut has already removed them from the edit.
     """
     def paused(a, b):
+        if words[b]["start"] < words[a]["start"]:
+            return True  # another recording
         spoken = sum(w["end"] - w["start"] for w in words[a + 1:b])
         return words[b]["start"] - words[a]["end"] - spoken > pause
     group, out = [], []
     for i, w in enumerate(timed):
         group.append(w)
-        if i + 1 == len(timed) or w["stop"] or paused(w["wid"], timed[i + 1]["wid"]):
+        # in the edit its neighbour can be somewhere else altogether, when clips have changed places
+        if i + 1 == len(timed) or w["stop"] or not -0.2 <= timed[i + 1]["start"] - w["end"] <= 1.5 or paused(w["wid"], timed[i + 1]["wid"]):
             out.append(group)
             group = []
     return out
@@ -286,17 +289,21 @@ def finish(cards, duration, hold=0.25):
     return cards
 
 
-def build(words, tmap, target, language, only=None, asked=True):
-    """Cards for all kept words, or just the word indices in `only`. `asked`: let the AI find the thoughts. Returns (cards, warning)."""
+def build(words, tmap, target, language, only=None, asked=True, thoughts=False):
+    """
+    Cards for all kept words, or just the word indices in `only`. `asked`: let the AI find the thoughts; for a few words that came
+    back it is not worth it, `thoughts` asks nevertheless. Returns (cards, warning).
+    """
+    asked = asked and (only is None or thoughts)
     timed = timed_words(words, tmap, target if is_direct(target, language) else "Tamil")
     if only is not None:
         timed = [w for w in timed if w["wid"] in only]
     if is_direct(target, language):
         return [_card(c, " ".join(words[i]["text"] for i in dict.fromkeys(w["wid"] for w in c)))
-                for c in by_meaning(timed, words, asked and only is None)], None
+                for c in by_meaning(timed, words, asked)], None
 
     # Translation: keep phrases short enough that the subtitle stays in step with the voice.
-    units = by_meaning(timed, words, asked and only is None)
+    units = by_meaning(timed, words, asked)
     lines = {str(i): " ".join(w["word"] for w in u) for i, u in enumerate(units)}
     result, failed = {}, None
     keys = list(lines)
@@ -349,7 +356,7 @@ def carry_over(cards, old, new):
             for w, t in zip(timed, toks):
                 s, e = old.to_source(w["start"]), old.to_source(max(w["start"], w["end"] - 1e-3))
                 if new.kept(s, e) >= 0.5:
-                    kept.append((t, {**w, "start": new.to_edit(s), "end": new.to_edit(e)}))
+                    kept.append((t, {**w, "start": new.to_edit(s), "end": new.until(s, e)}))
             if not kept:
                 continue
             moved.update(translated_text=" ".join(t for t, _ in kept), words=[w for _, w in kept])
@@ -357,7 +364,14 @@ def carry_over(cards, old, new):
             if new.kept(a, b) < 0.3:
                 continue
             moved["words"] = []
-        moved["start"], moved["end"] = new.to_edit(a), new.to_edit(b)
+        moved["start"], moved["end"] = new.to_edit(a), new.until(a, b)
+        apart = [i for i in range(1, len(moved["words"])) if not -0.05 <= moved["words"][i]["start"] - moved["words"][i - 1]["end"] <= 1.5 + max(0.0, timed[i]["start"] - timed[i - 1]["end"])]
+        if apart:  # its words are in different places now: each place gets its own card
+            said = moved["translated_text"].split()
+            for i, j in zip([0, *apart], [*apart, len(said)]):
+                part = moved["words"][i:j]
+                out.append({**moved, "translated_text": " ".join(said[i:j]), "words": part, "start": part[0]["start"], "end": max(part[-1]["end"], part[0]["start"] + 0.05)})
+            continue
         if moved["words"]:
             moved["start"] = min(moved["start"], moved["words"][0]["start"]) if len(moved["words"]) == len(timed) else moved["words"][0]["start"]
             moved["end"] = max(moved["words"][-1]["end"], moved["end"] if len(moved["words"]) == len(timed) else 0)

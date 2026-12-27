@@ -1,13 +1,13 @@
 /** REELIX — the window that adds a photo or a video at the playhead: from this device, from the free library, made by AI, or used before. */
 import { useEffect, useRef, useState } from 'react';
-import { apiFetch, runJob } from '../lib/api';
+import { apiFetch, runJob, sendFile } from '../lib/api';
 import { isMoving, pictureUrl, PLACES, sendPicture } from '../lib/inserts';
 import { clock } from '../lib/timeline';
 
 const TABS = [['device', 'From this device'], ['search', 'Free photos and videos'], ['ai', 'Create with AI'], ['before', 'Used before']];
 const field = 'w-full h-11 px-4 rounded-xl bg-slate-950 border border-slate-600 text-sm text-slate-50 focus:outline-none focus:border-emerald-400';
 
-export default function AddMedia({ project, time, spoken = '', replacing = false, place: firstPlace, onAdd, onClose }) {
+export default function AddMedia({ project, time, spoken = '', replacing = false, line = false, place: firstPlace, onAdd, onClose }) {
   const [tab, setTab] = useState('device');
   const [place, setPlace] = useState(firstPlace);
   const [busy, setBusy] = useState(null); // what is being done
@@ -21,9 +21,11 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
   const [over, setOver] = useState(false);
   const box = useRef(null);
   const alive = useRef(true);
-  const places = PLACES.filter(([id]) => project.client || id !== 'band');
+  // On the main line a clip has a moment, over the video it has a place
+  const places = line ? [['here', `At the playhead, ${clock(time)}`], ['start', 'At the start'], ['end', 'At the end']] : PLACES.filter(([id]) => project.client || id !== 'band');
+  const stopping = useRef(null);
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; stopping.current?.abort(); }; }, []);
   useEffect(() => { apiFetch('/api/pictures/sources').then((r) => (r.ok ? r.json() : {})).then(setReady).catch(() => {}); }, []);
   useEffect(() => {
     if (tab !== 'before' || before) return;
@@ -45,12 +47,20 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
       const got = await how();
       if (got && alive.current) onAdd(got, place);
     } catch (err) {
-      if (alive.current) setError(err.message);
+      if (alive.current && err.name !== 'AbortError') setError(err.message);
     } finally {
       if (alive.current) setBusy(null);
     }
   };
-  const upload = (file) => file && work(`Adding ${file.name}`, () => sendPicture(project, file));
+  const upload = (files) => files.length > 0 && work('Uploading', async () => {
+    const { signal } = stopping.current = new AbortController();
+    const list = line ? [...files] : [files[0]];
+    const told = (file, i) => (j) => alive.current && setBusy(`Uploading ${file.name}${list.length > 1 ? `, ${i + 1} of ${list.length}` : ''}: ${Math.round(j.progress * 100)}%`);
+    if (!line) return sendPicture(project, list[0], told(list[0], 0), signal);
+    const sent = [];
+    for (const [i, file] of list.entries()) sent.push(await sendFile(file, told(file, i), signal));
+    return sent;
+  });
   const search = (q = words, k = kind) => {
     if (!q.trim()) return;
     work('Searching', async () => {
@@ -79,11 +89,11 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
 
   return (
     <div className="fixed inset-0 z-[80] bg-slate-950/75 flex items-end sm:items-center justify-center sm:p-4" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={replacing ? 'Change this picture' : 'Add a photo or video'} className="panel-3d w-full max-w-3xl max-h-[88dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden outline-none">
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={replacing ? 'Change this picture' : line ? 'Add media to the main video' : 'Add an overlay'} className="panel-3d w-full max-w-3xl max-h-[88dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden outline-none">
         <div className="px-5 pt-4 pb-3 flex items-start gap-3">
           <div className="flex-1 min-w-0">
-            <h2 className="font-display text-xl font-black text-slate-50">{replacing ? 'Change this picture' : 'Add a photo or video'}</h2>
-            <p className="text-sm text-slate-300">{replacing ? 'It keeps its place and its time.' : `It starts at the playhead, ${clock(time)}. You can move it afterwards.`}</p>
+            <h2 className="font-display text-xl font-black text-slate-50">{replacing ? 'Change this picture' : line ? 'Add media to the main video' : 'Add an overlay'}</h2>
+            <p className="text-sm text-slate-300">{replacing ? 'It keeps its place and its time.' : line ? 'Your video gets longer. You can drag the clip to another place afterwards.' : `It lies over the main video from ${clock(time)} on. You can move it afterwards.`}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer">✕</button>
         </div>
@@ -100,11 +110,11 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
         <div className="p-5 overflow-y-auto min-h-64 flex-1">
           {error && <p role="alert" className="mb-3 px-3 py-2 rounded-xl bg-amber-500/15 border border-marigold/50 text-sm text-amber-100">{error}</p>}
           {tab === 'device' && (
-            <label onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files[0]); }}
+            <label onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
               className={`h-56 rounded-3xl border-2 border-dashed flex flex-col items-center justify-center gap-3 text-center px-4 cursor-pointer ${over ? 'border-marigold bg-marigold/10' : 'border-slate-600 hover:border-slate-400'}`}>
-              <span className="btn-film px-6 py-3 rounded-2xl font-black text-base">Choose a photo or video</span>
-              <span className="text-sm text-slate-300">or drop it here. JPG, PNG, WEBP, MP4 or MOV, up to 120 MB.</span>
-              <input type="file" accept="image/*,video/*" className="sr-only" disabled={Boolean(busy)} onChange={(e) => { upload(e.target.files[0]); e.target.value = ''; }} />
+              <span className="btn-film px-6 py-3 rounded-2xl font-black text-base">{line ? 'Choose videos or photos' : 'Choose a photo or video'}</span>
+              <span className="text-sm text-slate-300">or drop {line ? 'them' : 'it'} here. MP4, MOV, JPG, PNG or WEBP, as large as you like.</span>
+              <input type="file" accept="image/*,video/*" multiple={line} className="sr-only" disabled={Boolean(busy)} onChange={(e) => { upload([...e.target.files]); e.target.value = ''; }} />
             </label>
           )}
           {tab === 'search' && (
@@ -151,7 +161,7 @@ export default function AddMedia({ project, time, spoken = '', replacing = false
             </div>
           ))}
         </div>
-        {busy && <p role="status" className="px-5 py-3 border-t border-slate-700 text-sm font-bold text-marigold flex items-center gap-2"><span className="w-4 h-4 rounded-full border-2 border-marigold border-t-transparent animate-spin" />{busy}…</p>}
+        {busy && <p role="status" className="px-5 py-3 border-t border-slate-700 text-sm font-bold text-marigold flex items-center gap-2"><span className="w-4 h-4 rounded-full border-2 border-marigold border-t-transparent animate-spin" /><span className="flex-1 truncate">{busy}…</span>{busy.startsWith('Uploading') && <button type="button" onClick={() => stopping.current?.abort()} className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-100 cursor-pointer">Cancel</button>}</p>}
       </div>
     </div>
   );

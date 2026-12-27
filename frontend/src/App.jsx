@@ -18,7 +18,7 @@ import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
 import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
-import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
+import { apiFetch, discardProject, resolveMediaUrl, runJob, sendFile, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
@@ -26,7 +26,7 @@ import FilmScene from './components/FilmScene';
 import { cleanWord, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
-import { discarded, frameAt, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, toEdit, toggleClip, trimClip, trimSound } from './lib/timeline';
+import { discarded, frameAt, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
 import './App.css';
 
 const DEFAULT_TEMPLATE = TEMPLATE_PRESETS.find((t) => t.id === 'trend_editorial_mix') || TEMPLATE_PRESETS[0];
@@ -237,17 +237,23 @@ export default function App() {
   // A step is stored once the hand has rested for a moment, so a whole drag is one step.
   const steps = useRef({ of: null, list: [], at: -1 });
   const [, showSteps] = useState(0);
-  // Caption times belong to one cut, so their steps start fresh with a new one; titles hang on words and go through
-  const [cutNo, setCutNo] = useState(0); // counts new cuts that moved titles with times of their own
-  const stepsOf = project ? `${project.job_id}|${isClient ? cutNo : project.server_video_url || project.video_url}` : null;
-  const onTimeline = { clips: project?.clips || [], splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, pictures: project?.pictures || [], audio: project?.audio || [] };
-  const editState = !project ? '' : JSON.stringify(isClient ? { plan: project.plan, options: project.options, ...onTimeline } : { captions: project.captions, style: styleConfig, ...onTimeline });
+  // Times belong to one cut. A step remembers which one, and what it was made of (`done`), so going back also brings back an earlier cut.
+  const pending = useMemo(() => (project?.segments ? pendingOf(project) : NOT_PENDING), [project]);
+  const stepsOf = project?.job_id ?? null;
+  const onTimeline = { clips: project?.clips || [], order: project?.order || null, splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, pictures: project?.pictures || [], audio: project?.audio || [] };
+  const cutNow = project?.server_video_url || project?.video_url;
+  const editState = !project ? '' : JSON.stringify({ ...(isClient ? { plan: project.plan, options: project.options } : { captions: project.captions, style: styleConfig }), ...onTimeline });
+  const adopt = useRef(false); // the project was just brought to the step it stands on: that step takes its present form
   const keepStep = () => {
     const s = steps.current;
     if (!editState) return;
-    if (s.of !== stepsOf) steps.current = { of: stepsOf, list: [editState], at: 0 };
-    else if (s.list[s.at] !== editState) {
-      s.list = [...s.list.slice(Math.max(0, s.at - 98), s.at + 1), editState];
+    const now = { text: editState, cut: cutNow, done: project.done, dirty: pending.dirty };
+    if (s.of !== stepsOf) steps.current = { of: stepsOf, list: [now], at: 0 };
+    else if (adopt.current) { s.list[s.at] = now; adopt.current = false; }
+    else if (s.list[s.at].text !== editState || s.list[s.at].cut !== cutNow) {
+      // Clips that waited for this very cut are no step of their own any more
+      if (s.list[s.at].cut !== cutNow) while (s.at > 0 && s.list[s.at].dirty) s.at -= 1;
+      s.list = [...s.list.slice(Math.max(0, s.at - 98), s.at + 1), now];
       s.at = s.list.length - 1;
     } else return;
     showSteps((n) => n + 1);
@@ -268,13 +274,41 @@ export default function App() {
     keepStep(); // a change made just now counts as well
     const s = steps.current;
     const state = s.list[s.at + by];
+    if (state && state.cut !== cutNow && state.done) { stepToCut(by); return; }
     setSaid({ text: state ? (by < 0 ? 'Undone' : 'Redone') : by < 0 ? 'Nothing more to undo' : 'Nothing more to redo' });
     if (!state) return;
     s.at += by;
-    const { style, ...rest } = JSON.parse(state);
+    const { style, ...rest } = JSON.parse(state.text);
     setProject((p) => ({ ...p, ...rest }));
     if (style) setStyleConfig(style);
     showSteps((n) => n + 1);
+  };
+
+  /** One step back or forward to another cut: it is put together again, with everything standing where it stood. */
+  const stepToCut = async (by) => {
+    const s = steps.current;
+    const target = s.list[s.at + by];
+    const { style, ...rest } = JSON.parse(target.text);
+    const was = target.cut;
+    setIsPlaying(false);
+    setCutError(null);
+    setCutJob({ stage: by < 0 ? 'Going back' : 'Going forward', progress: 0, light: true });
+    try {
+      const { clips, order, rough } = target.done;
+      const data = await runJob('/api/recut', { job_id: project.job_id, captions: rest.captions || project.captions, ...rough, clips, order, exact: true,
+        pictures: rest.pictures, audio: rest.audio, ...(isClient ? { plan: rest.plan, options: rest.options } : {}) }, (j) => setCutJob({ ...j, light: true }));
+      s.at += by;
+      s.list.forEach((x) => { if (x.cut === was) x.cut = data.video_url; });
+      adopt.current = true;
+      openProject({ ...data, ...rest, clientName: project.clientName }, target.done);
+      if (style) setStyleConfig(style);
+      setClip(null);
+      setSaid({ text: by < 0 ? 'Undone' : 'Redone' });
+    } catch (err) {
+      setCutError(err.message);
+    } finally {
+      setCutJob(null);
+    }
   };
 
   // Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, wherever the pointer or the focus is
@@ -373,7 +407,16 @@ export default function App() {
       }
 
       if (isInput) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+C or Ctrl+S must not cut a caption in two
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ['KeyC', 'KeyV', 'KeyD'].includes(e.code) && project) {
+        const id = insertId ?? (isClient ? selectedElement?.split('/')[0] : selectedCaptionId);
+        if (e.code === 'KeyV' ? !copied.current : !id || id === 'logo' || window.getSelection()?.toString()) return;
+        e.preventDefault();
+        if (e.code === 'KeyC') { copied.current = { id, job: project.job_id, kind: kindOf(id), e: takeBlock(id) }; setSaid({ text: 'Copied' }); }
+        else if (e.code === 'KeyV') pasteBlock();
+        else handleDuplicateBlock(id);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+S must not cut a caption in two
 
       if (e.code === 'KeyK') {
         e.preventDefault();
@@ -389,6 +432,18 @@ export default function App() {
       } else if (e.code === 'KeyC' || e.code === 'KeyS') {
         e.preventDefault();
         handleSplitCaption();
+      } else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+        e.preventDefault(); // the cut before or after the playhead
+        const at = [0, ...(canCut ? piecesOf(project).slice(1).map((p) => p.start) : project?.joints || []), Math.max(0, duration - 0.05)];
+        const t = nowAt();
+        setCurrentTime(e.code === 'ArrowUp' ? at.findLast((x) => x < t - 0.03) ?? 0 : at.find((x) => x > t + 0.03) ?? at.at(-1));
+      } else if (e.key === ',' || e.key === '.') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setCurrentTime(Math.max(0, Math.min(duration, nowAt() + (e.key === ',' ? -1 : 1) / (project?.fps || 30))));
+      } else if (e.code === 'KeyQ' || e.code === 'KeyW') {
+        e.preventDefault();
+        handleTrimHere(e.code === 'KeyQ' ? 'start' : 'end');
       } else if (e.key === '[') {
         e.preventDefault();
         handleTrimStart();
@@ -421,8 +476,9 @@ export default function App() {
   });
 
   // Takes the backend's view of a project (after upload or re-cut) into the editor
-  const openProject = (data) => {
-    setProject({ ...data, ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
+  const openProject = (data, done = null) => {
+    const rough = { enabled: Object.fromEntries((data.cuts || []).map((c) => [c.id, c.enabled])), overrides: data.overrides || {}, settings: data.settings || null };
+    setProject({ ...data, done: done || (data.segments ? { clips: discarded(data), order: data.order, rough } : null), ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
     setDuration(data.duration || 0);
     setCutDraft({ ...NO_DRAFT, overrides: data.overrides || {} });
     setSelectedWord(null);
@@ -535,33 +591,88 @@ export default function App() {
     }
   };
 
-  const pending = useMemo(() => (project?.segments ? pendingOf(project) : NOT_PENDING), [project]);
   const cutDirty = Boolean(project?.cuts) && (
     pending.dirty ||
     project.cuts.some((c) => cutDraft.enabled[c.id] !== undefined && cutDraft.enabled[c.id] !== c.enabled)
     || Object.entries(cutDraft.settings).some(([k, v]) => project.settings?.[k] !== v)
     || JSON.stringify(Object.entries(cutDraft.overrides).sort()) !== JSON.stringify(Object.entries(project.overrides || {}).sort()));
 
-  const handleApplyCuts = async () => {
+  /** Makes the cut anew with everything that is waiting, and with `more`: another order, or files for the main line. */
+  const applyCuts = async ({ more = {}, path = '/api/recut', title = 'Updating the video', light = false, shown = null } = {}) => {
+    if (cutJob) return null;
     setCutError(null);
     setIsPlaying(false);
-    setCutJob({ stage: 'Starting', progress: 0 });
+    setCutJob({ stage: 'Starting', progress: 0, title, light });
+    const fps = project.fps || 30;
+    const here = project.segments ? frameAt(project.segments, nowAt(), fps) : null;
     try {
-      const data = await runJob('/api/recut', {
+      const data = await runJob(path, {
         job_id: project.job_id, captions: project.captions, enabled: cutDraft.enabled,
         overrides: cutDraft.overrides, settings: Object.keys(cutDraft.settings).length ? cutDraft.settings : null,
-        clips: project.segments ? project.clips || [] : null, ...(isClient ? { plan: project.plan, options: project.options } : {}),
-        pictures: project.pictures || [], audio: project.audio || [],
-      }, setCutJob);
-      const next = { ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, ...(isClient ? { clientName: project.clientName } : {}) };
-      if (isClient && JSON.stringify(data.plan) !== JSON.stringify(project.plan)) setCutNo((n) => n + 1);
-      openProject(next);
+        ...(project.segments ? { clips: project.clips || [], order: project.order || null } : {}), ...(isClient ? { plan: project.plan, options: project.options } : {}),
+        pictures: project.pictures || [], audio: project.audio || [], ...more,
+      }, (j) => setCutJob({ ...j, title, light }));
+      openProject({ ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, ...(isClient ? { clientName: project.clientName } : {}) });
       setClip(null);
-      setCurrentTime((t) => Math.min(t, Math.max(0, data.duration - 0.05)));
+      const at = shown ? shown(data) : here === null ? nowAt() : timeOf(data.segments, here, fps);
+      setCurrentTime(Math.max(0, Math.min(at, data.duration - 0.05)));
+      return data;
+    } catch (err) {
+      setCutError(err.message);
+      return null;
+    } finally {
+      setCutJob(null);
+    }
+  };
+  const handleApplyCuts = () => applyCuts();
+
+  // Once a video is made of pieces, changing its clips takes a moment only: then nobody has to press "Apply cuts".
+  // A client's edit needs its person cut out again for every new cut, so there several changes are collected first.
+  const quick = !isClient && Boolean(project?.quick);
+  useEffect(() => {
+    if (!quick || !pending.dirty || cutJob || cutError) return undefined;
+    const timer = setTimeout(() => applyCuts({ light: true }), 700);
+    return () => clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quick, pending.dirty, project?.clips, project?.order, cutJob, cutError]);
+
+  /** Clip `from` in front of clip `to`. */
+  const handleMoveClip = (from, to) => {
+    const pieces = piecesOf(project);
+    const order = moveClip(project, pieces, from, to);
+    if (!order) return;
+    const a = pieces[from].a;
+    applyCuts({ more: { order }, title: 'Moving the clip', light: quick, shown: (d) => timeOf(d.segments, a, d.fps || 30) + 0.05 }).then((d) => { if (d) setClip({ track: 'video', a }); });
+  };
+
+  /** Videos and photos for the main line. `list`: [{ uploaded, size, name }] or [{ file, client, name }]; `at`: seconds, null for the end. */
+  const handleAddToLine = async (list, at) => {
+    const known = (project.recordings || []).length;
+    const data = await applyCuts({ path: '/api/line/add', more: { files: list, at }, title: list.length > 1 ? 'Adding your clips to the video' : 'Adding your clip to the video', shown: (d) => timeOf(d.segments, d.recordings[known]?.first ?? 0, d.fps || 30) + 0.05 });
+    if (!data) return;
+    setSelectedCaptionId(null);
+    setSelectedElement(null);
+    setInsertId(null);
+    setClip({ track: 'video', a: data.recordings[known]?.first ?? 0 });
+    setSaid({ text: 'Added to the main video' });
+  };
+
+  /** Writes what is said in a clip of the main line: captions in the chosen template, or titles in a client's edit. */
+  const handleClipCaptions = async (piece) => {
+    if (busyWith) return;
+    setIsPlaying(false);
+    setBusyWith({ text: 'Listening to the clip', progress: 0 });
+    try {
+      const got = await runJob('/api/line/captions', { job_id: project.job_id, first: piece.from, last: piece.to, captions: project.captions }, (j) => setBusyWith({ text: j.stage || 'Listening', progress: j.progress || 0 }));
+      if (isClient) setProject((p) => ({ ...p, transcript: got.transcript, recordings: got.recordings, plan: [...p.plan, ...titlesFrom(got.new)] }));
+      else setProject((p) => ({ ...p, transcript: got.transcript, recordings: got.recordings, captions: got.captions }));
+      setCurrentTime(got.new[0].start + 0.3);
+      const made = isClient ? titlesFrom(got.new).length : got.new.length;
+      setSaid({ text: `${made} ${isClient ? 'title' : 'caption'}${made > 1 ? 's' : ''} made` });
     } catch (err) {
       setCutError(err.message);
     } finally {
-      setCutJob(null);
+      setBusyWith(null);
     }
   };
 
@@ -770,8 +881,9 @@ export default function App() {
   };
   const nameOf = (file) => file.name.replace(/\.[^.]+$/, '').slice(0, 40);
   const handleAdded = (got, place) => {
-    const { time, replace } = adding;
+    const { time, replace, line } = adding;
     setAdding(null);
+    if (line) { handleAddToLine(Array.isArray(got) ? got : [{ file: got.file, client: project.client || '', name: got.topic || got.file.replace(/\.[^.]+$/, '') }], place === 'start' ? 0 : place === 'end' ? null : time); return; }
     if (!replace) { putPicture(got, time, place, got.topic || got.file.replace(/\.[^.]+$/, '')); return; }
     const old = project[listOf(kindOf(replace))].find((e) => e.id === replace);
     if (!old) return;
@@ -782,7 +894,7 @@ export default function App() {
     const at = project.job_id;
     setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
     try {
-      const got = await sendAudio(project, file);
+      const got = await sendAudio(project, file, (j) => setBusyWith({ text: `Uploading ${file.name}`, progress: j.progress }));
       const id = `a${Date.now()}${Math.floor(Math.random() * 90 + 10)}`;
       const film = duration || project.duration;
       const start = roundThree(Math.min(time, Math.max(0, film - 0.5)));
@@ -800,13 +912,36 @@ export default function App() {
   };
   const handleAddAudio = (file) => putAudio(file, nowAt());
   // Files dropped on the timeline land where they were let go
-  const handleFiles = async (files, time) => {
+  const handleFiles = async (files, time, lane) => {
+    if (lane === 'video') { // on the main line
+      const film = files.filter((f) => !isSoundFile(f));
+      const sent = [];
+      try {
+        for (const file of film) sent.push(await sendFile(file, (j) => setBusyWith({ text: `Uploading ${file.name}`, progress: j.progress }))); // one after the other, so the progress can be read
+      } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
+      if (sent.length) await handleAddToLine(sent, time);
+      files = files.filter(isSoundFile);
+    }
     for (const file of files.slice(0, 6)) {
       if (isSoundFile(file)) { await putAudio(file, time); continue; }
       setBusyWith({ text: `Adding ${file.name}`, progress: 0 });
-      try { putPicture(await sendPicture(project, file), time, 'front', nameOf(file)); } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
+      try { putPicture(await sendPicture(project, file, (j) => setBusyWith({ text: `Uploading ${file.name}`, progress: j.progress })), time, 'front', nameOf(file)); } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
     }
   };
+
+  /** What was said as titles of a client's edit, each at its own time. */
+  const titlesFrom = (cards) => cards.flatMap((c) => {
+    const said = wordsOf(c); // large letters have room for four words: a longer sentence becomes several titles, each while it is said
+    const n = Math.ceil(said.length / 4);
+    const each = Math.ceil(said.length / n);
+    return Array.from({ length: n }, (_, k) => said.slice(k * each, (k + 1) * each)).filter((part) => part.length).map((part, k, all) => ({
+      part, start: k ? part[0].start : c.start, end: k + 1 < all.length ? all[k + 1][0].start : c.end }));
+  }).map(({ part, start, end }, i) => {
+    const words = part.map((w) => w.word);
+    const half = Math.ceil(words.length / 2);
+    const w = project.transcript?.filter((x) => !x.cut)[wordAt(start)]?.i ?? 0;
+    return { id: `n${Date.now()}${i}`, enabled: true, w0: w, w1: w, t0: roundThree(start), t1: roundThree(Math.max(end, start + 0.4)), ...(words.length > 1 ? { type: 'pair', top: words.slice(0, half).join(' '), bottom: words.slice(half).join(' ') } : { type: 'accent', bottom: words[0] }) };
+  });
 
   /** Listens to an added clip or sound and writes what is said: captions, or titles in a client's edit. */
   const handleCaptionsFrom = async () => {
@@ -821,13 +956,7 @@ export default function App() {
       const cards = captions.map((c) => shifted(c, item.start)).filter((c) => c.start < item.end - 0.1).map((c) => ({ ...c, end: Math.min(c.end, item.end) }));
       if (!cards.length) throw new Error('No clear speech was heard in this clip, so there is nothing to caption.');
       if (isClient) {
-        const titles = cards.map((c, i) => {
-          const words = splitWords(c.translated_text);
-          const half = Math.ceil(words.length / 2);
-          const w = project.transcript?.filter((x) => !x.cut)[wordAt(c.start)]?.i ?? 0;
-          return { id: `n${Date.now()}${i}`, enabled: true, w0: w, w1: w, t0: roundThree(c.start), t1: roundThree(Math.max(c.end, c.start + 0.5)), ...(words.length > 1 ? { type: 'pair', top: words.slice(0, half).join(' '), bottom: words.slice(half).join(' ') } : { type: 'accent', bottom: words[0] }) };
-        });
-        setProject((p) => ({ ...p, plan: [...p.plan, ...titles] }));
+        setProject((p) => ({ ...p, plan: [...p.plan, ...titlesFrom(cards)] }));
       } else {
         const free = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
         const own = cards.map((c, i) => ({ ...c, id: free + i, words: (c.words || []).map(({ wid: _, ...w }) => w) })); // these words are not part of the main talk
@@ -891,6 +1020,31 @@ export default function App() {
     putCaptions([...project.captions, { ...c, id: copy }], [copy], copy);
   };
 
+  // ── copy and paste ──
+  const copied = useRef(null);
+  const takeBlock = (id) => { const kind = kindOf(id); const item = timelineItems.find((x) => x.id === id); return { ...(kind === 'text' ? (isClient ? project.plan.find((e) => e.id === id) : project.captions.find((c) => c.id === id)) : project[listOf(kind)].find((e) => e.id === id)), at: item.start, long: item.end - item.start }; };
+  const pasteBlock = () => {
+    const { kind, job, e: { at, long, ...e } } = copied.current;
+    if (job !== project.job_id) { setSaid({ text: 'Copied in another project' }); return; }
+    const start = roundThree(Math.min(nowAt(), Math.max(0, duration - 0.3)));
+    const end = roundThree(Math.min(duration, start + long));
+    const id = `${kind === 'sound' ? 'a' : kind === 'media' ? 'm' : 'n'}${Date.now()}`;
+    if (kind === 'sound' || kind === 'media') {
+      const key = listOf(kind);
+      setProject((p) => ({ ...p, [key]: [...(p[key] || []), { ...e, id, start, end }] }));
+      setSelectedCaptionId(null);
+      setSelectedElement(null);
+      setInsertId(id);
+    } else if (isClient) {
+      setProject((p) => ({ ...p, plan: [...p.plan, { ...e, id, t0: start, t1: end, moved: roundThree((e.moved || 0) + start - at) }] }));
+      setSelectedElement(id);
+    } else {
+      const n = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
+      putCaptions([...project.captions, { ...shifted(e, start - at), id: n, end }], [n], n);
+    }
+    setSaid({ text: 'Pasted' });
+  };
+
   const handleDeleteBlocks = (ids) => {
     const rest = { pictures: (project.pictures || []).filter((e) => !ids.includes(e.id)), audio: (project.audio || []).filter((e) => !ids.includes(e.id)) };
     setInsertId(null);
@@ -941,12 +1095,17 @@ export default function App() {
       const p = pieces[at];
       if (time <= p.start || time >= p.end) { setSaid({ text: 'Move the playhead into the clip first' }); return; }
       const frame = p.a + Math.round((time - p.start) * (project.fps || 30));
-      setVideo(clip.track === 'sound' ? { sound: trimSound(project.sound, p, side, frame) } : { clips: trimClip(project, pieces, at, side, frame) });
+      setVideo(clip.track === 'sound' ? { sound: trimSound(project.sound, p, side, frame) } : trimClip(project, pieces, at, side, frame));
       return;
     }
     const id = insertId ?? (isClient ? selectedElement?.split('/')[0] : selectedCaptionId || currentCaption?.id);
     const item = timelineItems.find((x) => x.id === id);
-    if (!item) return;
+    if (!item) { // nothing is chosen: the clip under the playhead
+      const all = canCut ? piecesOf(project) : [];
+      const under = all.findIndex((p) => time > p.start && time < p.end);
+      if (under >= 0) setVideo(trimClip(project, all, under, side, all[under].a + Math.round((time - all[under].start) * (project.fps || 30))));
+      return;
+    }
     if (side === 'start' ? time > item.end - 0.1 : time < item.start + 0.1) { setSaid({ text: `The ${side} has to be ${side === 'start' ? 'before the end' : 'after the start'}` }); return; }
     handleMoveBlocks([{ id, by: side === 'start' ? time - item.start : 0, line: item.line, start: side === 'start' ? time : item.start, end: side === 'end' ? time : item.end }], side);
   };
@@ -1229,8 +1388,8 @@ export default function App() {
       <EditorHeader
         projectName={projectName}
         onProjectNameChange={setProjectName}
-        canUndo={steps.current.of === stepsOf && (steps.current.at > 0 || steps.current.list[steps.current.at] !== editState)}
-        canRedo={steps.current.of === stepsOf && steps.current.at < steps.current.list.length - 1 && steps.current.list[steps.current.at] === editState}
+        canUndo={steps.current.of === stepsOf && (steps.current.at > 0 || steps.current.list[steps.current.at]?.text !== editState)}
+        canRedo={steps.current.of === stepsOf && steps.current.at < steps.current.list.length - 1 && steps.current.list[steps.current.at]?.text === editState}
         onUndo={() => step(-1)}
         onRedo={() => step(1)}
         onExportSrt={handleExportSrt}
@@ -1467,6 +1626,10 @@ export default function App() {
         insert={insert}
         busy={Boolean(busyWith)}
         onAddMedia={() => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null }); }}
+        onAddToLine={(at) => { setIsPlaying(false); setAdding({ time: at ?? nowAt(), replace: null, line: true, end: at === null }); }}
+        onMoveClip={handleMoveClip}
+        onClipCaptions={handleClipCaptions}
+        waits={!quick}
         onAddAudio={handleAddAudio}
         onFiles={handleFiles}
         onInsert={(values) => changeInsert(chosenInsert, values)}
@@ -1492,7 +1655,7 @@ export default function App() {
       </div>
 
       {adding && (
-        <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} place={insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />
+        <AddMedia project={project} time={adding.time} spoken={spokenAt(adding.time)} replacing={Boolean(adding.replace)} line={Boolean(adding.line)} place={adding.line ? (adding.end ? 'end' : 'here') : insert && adding.replace ? placeOf(insert.e) : isClient ? 'band' : 'front'} onAdd={handleAdded} onClose={() => setAdding(null)} />
       )}
 
       {clientJob && !cutJob && (clientJob.stage === 'Repairing the preview' || plate?.key.split('|')[1] !== plateKey.split('|')[1]) && (
@@ -1503,10 +1666,15 @@ export default function App() {
         </div>
       )}
 
-      {cutJob && (
+      {cutJob?.light && (
+        <div className="fixed inset-0 z-50 cursor-progress flex items-end justify-center pb-40" role="status">
+          <p className="flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-slate-950/95 border border-marigold/70 text-sm font-bold text-slate-50 shadow-2xl"><span className="w-4 h-4 rounded-full border-2 border-marigold border-t-transparent animate-spin" />Updating the video</p>
+        </div>
+      )}
+      {cutJob && !cutJob.light && (
         <div className="fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4">
           <div className="panel-3d rounded-[28px] p-4 w-full max-w-lg">
-            <ProgressCard title="Updating the rough cut" stage={cutJob.stage} progress={cutJob.progress} compact />
+            <ProgressCard title={cutJob.title || 'Updating the video'} stage={cutJob.stage} progress={cutJob.progress} compact />
           </div>
         </div>
       )}

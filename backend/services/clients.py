@@ -103,8 +103,8 @@ def media_path(pack, name):
     return path if name and os.path.isfile(path) else None
 
 
-def add_media(pack, name, data: bytes, tags, layout="behind", credit=None):
-    """Stores a file in the client's library so the same topic finds it by itself next time."""
+def add_media(pack, name, data: bytes | None, tags, layout="behind", credit=None, path=None):
+    """Stores a file in the client's library so the same topic finds it by itself next time. `path`: a file to move there instead of `data`."""
     stem, ext = os.path.splitext(os.path.basename(name or "media"))
     ext = ext.lower()
     if ext not in MEDIA:
@@ -114,8 +114,11 @@ def add_media(pack, name, data: bytes, tags, layout="behind", credit=None):
     os.makedirs(base, exist_ok=True)
     while os.path.exists(os.path.join(base, final)):
         final, n = f"{stem}-{n}{ext}", n + 1
-    with open(os.path.join(base, final), "wb") as f:
-        f.write(data)
+    if path:
+        os.replace(path, os.path.join(base, final))
+    else:
+        with open(os.path.join(base, final), "wb") as f:
+            f.write(data)
     index = library(pack)
     index[final] = {"tags": sorted({t.strip().lower() for t in tags if t.strip()}), "layout": layout, **({"credit": credit} if credit else {})}
     with open(os.path.join(base, "library.json"), "w", encoding="utf-8") as f:

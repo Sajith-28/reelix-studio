@@ -513,14 +513,14 @@ def timed(plan, words, tmap):
         if e.get("t0") is None and tmap.kept(words[w0]["start"], words[w1]["end"]) < 0.3:
             continue  # its words were cut away
         a = float(e["t0"]) if e.get("t0") is not None else max(0.0, tmap.to_edit(words[w0]["start"]) - 0.06)
-        b = float(e["t1"]) if e.get("t1") is not None else tmap.to_edit(words[w1]["end"]) + (HOLD if e["type"] != "media" else 0.15)
+        b = float(e["t1"]) if e.get("t1") is not None else tmap.until(words[w0]["start"], words[w1]["end"]) + (HOLD if e["type"] != "media" else 0.15)
         least = 1.6 if e["type"] == "media" else 0.55
         part = chosen(e) if e["type"] == "media" else None
         if part and e.get("t1") is None:  # the picture, and the red line with it, lasts exactly as long as the chosen part
             b, least = a + part[1] - part[0], 0.4
         x = {**e, "start": a, "end": min(max(b, a + least), tmap.duration)}
         if e["type"] == "media":  # how long the words alone would show it
-            x["spoken"] = round(max(1.6, tmap.to_edit(words[w1]["end"]) + 0.15 - a), 2)
+            x["spoken"] = round(max(1.6, tmap.until(words[w0]["start"], words[w1]["end"]) + 0.15 - a), 2)
         if e.get("lines"):
             by = float(e.get("moved") or 0)  # the whole title was moved on the timeline: its lines go along
             x["lines"] = [{**ln, "at": max(a, tmap.to_edit(words[min(int(ln["w"]), len(words) - 1)]["start"]) - 0.06 + by)} for ln in e["lines"]]

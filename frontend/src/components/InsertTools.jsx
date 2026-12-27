@@ -1,4 +1,5 @@
 /** REELIX — the row under the timeline's buttons while an added picture, clip or sound is chosen: where it stands, how large, how loud. */
+import { useState } from 'react';
 import { placeOf, placeValues, PLACES, SPOTS } from '../lib/inserts';
 
 const chip = (on) => `h-7 px-2.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${on ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`;
@@ -7,6 +8,28 @@ const Slide = ({ name, value, min = 0, max = 100, onChange }) => (
     <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-24" /><span className="w-9 tabular-nums text-slate-100">{value}%</span>
   </label>
 );
+
+/** The same row for a clip of the main video. */
+export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit }) {
+  const added = recording && recording.id !== 'main';
+  const talks = !recording?.silent && !recording?.photo;
+  return (
+    <div data-clip-tools className="px-2 sm:px-3 py-1.5 border-b border-slate-800 bg-slate-900 flex items-center gap-1.5 overflow-x-auto">
+      <span className="text-xs font-bold text-slate-100 whitespace-nowrap pr-1">{added && recording.name ? recording.name.slice(0, 22) : 'Clip'}<span className="font-medium text-slate-400"> {index + 1} of {count}, {seconds.toFixed(1)}s</span></span>
+      {talks && (added || !client) && <button type="button" onClick={onCaptions} disabled={busy} title="Listens to this clip and writes what is said, in your template" className="btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50">{client ? 'Generate titles' : added && !recording.heard ? 'Generate captions' : 'Make its captions again'}</button>}
+      <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />
+      <button type="button" onClick={() => onMove(-1)} disabled={index === 0} className={`${chip(false)} disabled:opacity-35`}>← Move earlier</button>
+      <button type="button" onClick={() => onMove(1)} disabled={index === count - 1} className={`${chip(false)} disabled:opacity-35`}>Move later →</button>
+      <button type="button" onClick={onSplit} className={chip(false)}>Split</button>
+      {talks && <Level value={silent ? 0 : level} onChange={onLevel} />}
+      <button type="button" onClick={onDelete} className={chip(false)}>{piece.gone ? 'Bring back' : 'Delete clip'}</button>
+    </div>
+  );
+}
+function Level({ value, onChange }) {
+  const [live, setLive] = useState(null); // while it is being pulled
+  return <span onPointerUp={() => setLive(null)}><Slide name="Sound" value={Math.round((live ?? value) * 100)} onChange={(v) => { setLive(v / 100); onChange(v / 100); }} /></span>;
+}
 
 export default function InsertTools({ kind, e, client, busy, onChange, onReplace, onCaptions }) {
   const place = kind === 'media' ? placeOf(e) : null;

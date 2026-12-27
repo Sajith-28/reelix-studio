@@ -103,7 +103,7 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
                 <div key={line[0].i} className="flex gap-2 group rounded-md hover:bg-slate-800/50 -mx-1 px-1">
                   <button onClick={() => onAudition(line[0].at + 1)} title="Play from here"
                     className="shrink-0 w-9 text-left text-xs tabular-nums text-slate-500 hover:text-emerald-300 cursor-pointer">
-                    {line[0].src != null ? clock(line[0].src).split('.')[0] : ''}
+                    {line[0].src != null ? clock(line[0].added ? line[0].at : line[0].src).split('.')[0] : ''}
                   </button>
                   <p className="flex-1 min-w-0">
               {line.map((w) => {

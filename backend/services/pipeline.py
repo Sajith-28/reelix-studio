@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from services import asr, captions as cap, cutter, inserts, lanes, roughcut, stop
+from services import asr, captions as cap, cutter, inserts, lanes, reel, roughcut, stop
 from services.audio import extract_audio, get_ffmpeg_bin, get_video_info
 from services.llm import ask_json
 from services.tanglish import alike, dictionary, has_tamil, in_step
@@ -159,17 +159,11 @@ def reopen(report, job_id):
         if put_in_step(p):
             save(p)
     if not _here(p.get("cut")):
-        if not _here(p.get("source")):
+        if not _here(p.get("source")) and not p.get("pieces"):
             raise ValueError("The video files of this project were deleted from the uploads folder.")
         _render(p, lambda s, f: report("Making the cut again", f), 0.0, 1.0)
         _keep_edits(p)
     return {**view(p), "style": p.get("style"), "name": p.get("name") or os.path.splitext(p["filename"])[0]}
-
-
-def _need_source(p):
-    if not _here(p.get("source")):
-        raise ValueError("The original video of this project was deleted from the uploads folder, so clips can no longer be added or removed. "
-                         "Titles, pictures and the Full HD export still work. Upload the video again to change the cut.")
 
 
 # ───────────────────────────── AI pass ─────────────────────────────
@@ -274,19 +268,12 @@ def _spell(words, said, chunk, spelled):
             words[said[place.get(int(k), int(k))]]["key"] = True
 
 
-def captions_for(report, job_id, sound, start, length):
-    """
-    Captions for something that was added on the timeline: what is said in `sound` from `start` on, for `length` seconds.
-    Their times begin at 0. Nothing is saved: the editor puts them where the clip stands.
-    """
-    p = load(job_id)
-    path = inserts.sound_path(job_id, sound)
-    if not path:
-        raise ValueError("This clip has no sound to write captions for.")
-    wav = os.path.join(TEMP, f"added_{job_id}_{uuid.uuid4().hex[:8]}.wav")
+def _listen(report, p, path, start, length):
+    """The words that are said in a file from `start` on, for `length` seconds, spelled the way the project spells. Their times begin at 0."""
+    wav = os.path.join(TEMP, f"added_{p['job_id']}_{uuid.uuid4().hex[:8]}.wav")
     try:
         report("Listening to the added clip", 0.15)
-        subprocess.run([get_ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{min(600.0, max(0.3, length)):.3f}", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
+        subprocess.run([get_ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.3, length):.3f}", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
                         "-acodec", "pcm_s16le", wav], check=True, capture_output=True)
         try:
             heard = asr.transcribe(wav, next((n for n, code in asr.LANG_CODES.items() if code == p.get("language")), "Auto Detect"))
@@ -294,16 +281,30 @@ def captions_for(report, job_id, sound, start, length):
             raise ValueError("No clear speech was heard in this clip, so there is nothing to caption." if "speech" in str(e).lower() and "HTTP" not in str(e) else str(e)) from e
         samples, rate = asr.read_wav(wav)
         words = roughcut.fit_words_to_sound(heard["words"], roughcut.loudness(samples, rate))
-        report("Writing the captions", 0.6)
+        report("Checking the spelling", 0.6)
         for at in range(0, len(words), BATCH):
             chunk = words[at:at + BATCH]
             _spell(words, [at + i for i, w in enumerate(chunk) if not w.get("sound")], chunk, ask_json(_spelling_prompt(chunk, at, p["target"]), None, 20.0, True)[0] or {})
-        tmap = roughcut.TimeMap([(0, max(1, int(length * 100)))], 100.0)
-        cards, _ = cap.build(words, tmap, p["target"], heard["language"])
-        return {"captions": cap.finish(cards, tmap.duration)}
+        return words
     finally:
         if os.path.exists(wav):
             os.remove(wav)
+
+
+def captions_for(report, job_id, sound, start, length):
+    """
+    Captions for something that lies over the video: what is said in `sound` from `start` on, for `length` seconds.
+    Their times begin at 0. Nothing is saved: the editor puts them where the clip stands.
+    """
+    p = load(job_id)
+    path = inserts.sound_path(job_id, sound)
+    if not path:
+        raise ValueError("This clip has no sound to write captions for.")
+    words = _listen(report, p, path, start, length)
+    report("Writing the captions", 0.8)
+    tmap = roughcut.TimeMap([(0, max(1, int(length * 100)))], 100.0)
+    cards, _ = cap.build(words, tmap, p["target"], p["language"])
+    return {"captions": cap.finish(cards, tmap.duration)}
 
 
 def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
@@ -411,16 +412,30 @@ def _fps(p):
 
 
 def _segments(p, by_hand=True):
-    """The frames that stay. `by_hand`: with the clips cut or brought back on the timeline."""
-    return roughcut.keep_segments(p["cuts"], p["words"], float(_fps(p)), p["total_frames"], p["overrides"], p.get("clips") if by_hand else None)
+    """The frames of the reel that stay, as they are played. `by_hand`: with the clips cut or brought back on the timeline."""
+    import numpy as np
+    fps, words, first = float(_fps(p)), reel.own_words(p), p["total_frames"]
+    whole, own = reel.length(p), {k: v for k, v in p["overrides"].items() if int(k) < len(words)}
+    keep = np.ones(whole, dtype=bool)
+    keep[:first] = False
+    for a, b in roughcut.keep_segments(p["cuts"], words, fps, first, own):
+        keep[a:b] = True
+    for k, choice in p["overrides"].items():  # words struck out in something that was added
+        if int(k) >= len(words) and int(k) < len(p["words"]) and choice == "cut":
+            w = p["words"][int(k)]
+            keep[max(first, int((w["start"] - 0.04) * fps)):int((w["end"] + 0.04) * fps) + 1] = False
+    for a, b, stays in (p.get("clips") or []) if by_hand else []:
+        keep[max(0, int(a)):min(whole, int(b))] = bool(stays)
+    if by_hand and keep.sum() < 0.3 * fps:
+        raise ValueError("Nothing would be left of the video. Bring back at least one clip.")
+    return reel.in_order(keep, p.get("order") if by_hand else None)
 
 
 def _render(p, report, lo, hi):
     """Writes the cut master for p['segments'] and drops this project's superseded renders."""
     p["revision"] = p.get("revision", 0) + 1
     name = f"cut_{p['job_id']}_{p['revision']}.mp4"
-    p["peaks"] = cutter.render_cut(os.path.join(UPLOADS, p["source"]), p["segments"], _fps(p), os.path.join(UPLOADS, name),
-                                   p["has_audio"], lambda f: report("Cutting the video", lo + (hi - lo) * f), p.get("transfer", ""))
+    p["peaks"] = reel.render(p, UPLOADS, os.path.join(UPLOADS, name), lambda f: report("Cutting the video", lo + (hi - lo) * f))
     p["cut"] = name
     for old in glob.glob(os.path.join(UPLOADS, f"cut_{p['job_id']}_*")):
         rev = re.match(rf"cut_{p['job_id']}_(\d+)", os.path.basename(old))
@@ -444,16 +459,17 @@ def view(p, cards=None, warnings=()):
     tmap = roughcut.TimeMap(p["segments"], fps)
     return {
         "job_id": p["job_id"], "video_url": f"/uploads/{p['cut']}", "filename": p["filename"], "fps": fps,
-        "duration": round(tmap.duration, 3), "source_duration": round(p["total_frames"] / fps, 3),
+        "duration": round(tmap.duration, 3), "source_duration": round(reel.length(p) / fps, 3),
         "resolution": f"{p['width']}x{p['height']}", "source_language": p["language"], "target_language": p["target"],
         "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
-        "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": p["total_frames"],
+        "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.blocks(p.get("order"), reel.length(p)),
+        "recordings": [{k: m.get(k) for k in ("id", "name", "first", "frames", "heard", "photo", "silent")} for m in reel.recordings(p)],
         "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
         "transcript": [{"i": i, "text": cap.display_word(w, p["target"]), "at": round(tmap.to_edit(w["start"]), 3),
                         "src": round(w["start"], 2), "line": _new_line(p["words"], i),
-                        "cut": tmap.kept(w["start"], w["end"]) < 0.5} for i, w in enumerate(p["words"])],
+                        "cut": tmap.kept(w["start"], w["end"]) < 0.5, "added": w["start"] >= p["total_frames"] / fps - 1e-6} for i, w in enumerate(p["words"])],
     }
 
 
@@ -552,10 +568,10 @@ def _process(report, job_id, source, filename, spoken, target, settings, keyterm
 def _detect(p):
     import numpy as np
     fps, db = float(_fps(p)), np.array(p["db"])
-    duration = p["total_frames"] / fps
+    duration, words = p["total_frames"] / fps, reel.own_words(p)
     p["cuts"] = roughcut.finalize_cuts(
-        roughcut.silence_cuts(db, p["words"], fps, duration, p["settings"])
-        + roughcut.mistake_cuts(p["mistakes"], p["words"], db, duration, p["settings"]), p["cuts"])
+        roughcut.silence_cuts(db, words, fps, duration, p["settings"])
+        + roughcut.mistake_cuts(p["mistakes"], words, db, duration, p["settings"]), p["cuts"])
 
 
 def regroup(report, job_id, cards):
@@ -565,59 +581,149 @@ def regroup(report, job_id, cards):
     return {"captions": cap.regroup(cards, p["words"])}
 
 
-def recut(report, job_id, cards, enabled, overrides, settings, clips=None, plan=None, options=None, placed=None, audio=None):
-    """Applies toggles / struck words / new silence settings / clips changed on the timeline, keeping every caption edit already made."""
-    p = load(job_id)
+def _take(p, edits):
+    """Puts what the editor holds right now into the project: every change that has not been made into a cut yet."""
     fps = float(_fps(p))
-    old_segments = p["segments"]
-    old = roughcut.TimeMap(old_segments, fps)
-    if clips is not None:
-        p["clips"] = lanes.tidy(clips, p["total_frames"])
+    if edits.get("clips") is not None:
+        p["clips"] = lanes.tidy(edits["clips"], reel.length(p))
+    if edits.get("order") is not None:
+        p["order"] = reel.blocks(edits["order"], reel.length(p))
+    enabled, overrides = edits.get("enabled") or {}, edits.get("overrides") or {}
 
     def newest_wins(start, end):  # a click in the rough cut comes after what was done on the timeline
-        p["clips"] = lanes.paint(p.get("clips") or [], int(start * fps), int(end * fps) + 1)
+        if not edits.get("exact"):
+            p["clips"] = lanes.paint(p.get("clips") or [], int(start * fps), int(end * fps) + 1)
     for c in p["cuts"]:
         if c["id"] in enabled:
             if c["enabled"] != bool(enabled[c["id"]]):
                 newest_wins(c["start"], c["end"])
             c["enabled"] = bool(enabled[c["id"]])
-    for k in {**p["overrides"], **(overrides or {})}:
-        if str(k).isdigit() and int(k) < len(p["words"]) and p["overrides"].get(str(k)) != (overrides or {}).get(k):
+    for k in {**p["overrides"], **overrides}:
+        if str(k).isdigit() and int(k) < len(p["words"]) and p["overrides"].get(str(k)) != overrides.get(k):
             newest_wins(p["words"][int(k)]["start"] - 0.08, p["words"][int(k)]["end"] + 0.08)
-    if settings:
-        p["settings"] = roughcut.settings_with_defaults({**p["settings"], **settings})
+    if edits.get("settings"):
+        p["settings"] = roughcut.settings_with_defaults({**p["settings"], **edits["settings"]})
         _detect(p)
-    p["overrides"] = {str(int(k)): v for k, v in (overrides or {}).items() if v in ("keep", "cut")}
-    p["segments"] = _segments(p)
+    p["overrides"] = {str(int(k)): v for k, v in overrides.items() if v in ("keep", "cut")}
     own = {"clips"}
-    if placed is not None:
-        p["pictures"] = placed
-    if audio is not None:
-        p["audio"] = audio
-    if plan is not None and p.get("client"):
-        p["plan"], p["options"] = plan, {**(p.get("options") or {}), **(options or {})}
+    for k in ("pictures", "audio"):
+        if edits.get(k) is not None:
+            p[k] = edits[k]
+    if edits.get("plan") is not None and p.get("client"):
+        p["plan"], p["options"] = edits["plan"], {**(p.get("options") or {}), **(edits.get("options") or {})}
         own |= {"plan", "options"}
+    return own
+
+
+def recut(report, job_id, cards, edits, change=None):
+    """
+    Makes the cut anew for the editor's changes, keeping every caption edit already made. `edits`: enabled, overrides, settings, clips,
+    order, plan, options, pictures, audio. With "exact" the captions and times belong to the wanted cut already (undo). `change(p)` adds
+    something to the main line first.
+    """
+    p = load(job_id)
+    fps = float(_fps(p))
+    old_segments = p["segments"]
+    old = roughcut.TimeMap(old_segments, fps)
+    own = _take(p, edits)
+    if change:
+        change(p)
+        own |= {"splits", "sound"} & set(p)
+    p["segments"] = _segments(p)
     if [tuple(s) for s in p["segments"]] == [tuple(s) for s in old_segments]:
         p["captions"] = cards
         _keep_edits(p, own)
         return view(p, cards)
     new = roughcut.TimeMap(p["segments"], fps)
-    _need_source(p)
-    report("Moving your titles to the new cut" if p.get("client") else "Moving your captions to the new cut", 0.05)
-    if "plan" in own:
-        p["plan"], p["options"] = lanes.carry_times(p["plan"], p["options"], old, new)
-    p["pictures"], p["audio"] = inserts.carry(p.get("pictures"), old, new), inserts.carry_sound(p.get("audio"), old, new)
-    moved = cap.carry_over(cards, old, new)
-    back = {i for i, w in enumerate(p["words"])
-            if old.kept(w["start"], w["end"]) < 0.5 <= new.kept(w["start"], w["end"])}
     warn = None
-    if back:
-        extra, warn = cap.build(p["words"], new, p["target"], p["language"], only=back)
-        moved += extra
-    p["captions"] = cap.finish(moved, new.duration)
+    if edits.get("exact"):
+        p["captions"] = cards
+    else:
+        report("Moving your titles to the new cut" if p.get("client") else "Moving your captions to the new cut", 0.05)
+        if "plan" in own:
+            p["plan"], p["options"] = lanes.carry_times(p["plan"], p["options"], old, new)
+        p["pictures"], p["audio"] = inserts.carry(p.get("pictures"), old, new), inserts.carry_sound(p.get("audio"), old, new)
+        moved = cap.carry_over(cards, old, new)
+        back = {i for i, w in enumerate(p["words"])
+                if old.kept(w["start"], w["end"]) < 0.5 <= new.kept(w["start"], w["end"])}
+        if back:
+            extra, warn = cap.build(p["words"], new, p["target"], p["language"], only=back)
+            moved += extra
+        p["captions"] = cap.finish(moved, new.duration)
     _render(p, report, 0.1, 1.0)
     _keep_edits(p, own)
     return view(p, warnings=(warn,))
+
+
+def add_to_line(report, job_id, files, at, cards, edits):
+    """
+    Puts videos and photos on the main line, so the video gets longer. `files`: [{"path", "name"}], already in the uploads folder or a
+    library; `at`: seconds of the edit, None for the end. Returns the project like recut().
+    """
+    def change(p):
+        fps, base = float(_fps(p)), reel.length(p)
+        now, frame, where = _segments(p), 0, {}
+        for a, b in now:  # the frame of the reel that is played at that moment
+            if at is not None and round(at * fps) < frame + b - a:
+                where = {"before": a + max(0, round(at * fps) - frame)}
+                break
+            frame += b - a
+        if not where and now:  # right behind the last clip, not behind what was cut away after it
+            where = {"after": now[-1][1] - 1}
+        p["order"], first = reel.blocks(p.get("order"), base), base
+        for f in files:
+            report("Reading your new video", 0.02)
+            ext = os.path.splitext(f["path"])[1].lower()
+            name = f"added_{p['job_id']}_{uuid.uuid4().hex[:8]}{ext}"
+            (shutil.copyfile if f.get("copy") else os.replace)(f["path"], os.path.join(UPLOADS, name))
+            try:
+                m = {"id": uuid.uuid4().hex[:8], **reel.recording(p, UPLOADS, name, f.get("name") or ""), "first": first}
+            except ValueError:
+                if os.path.exists(os.path.join(UPLOADS, name)):
+                    os.remove(os.path.join(UPLOADS, name))
+                raise
+            p.setdefault("added", []).append(m)
+            total = reel.length(p)
+            p["order"] = reel.place([*p["order"], [first, total]], total, first, total, **where)
+            where = {"after": total - 1}  # the next file follows this one
+            if m["photo"]:  # three seconds to begin with; it can be pulled out to ten
+                p["clips"] = lanes.paint(p.get("clips") or [], first + round(3 * fps), total, 0)
+            first = total
+    return recut(report, job_id, cards, edits, change)
+
+
+def clip_captions(report, job_id, first, last, cards):
+    """
+    Captions for one clip of the main line, frames [first, last) of the reel. A recording that was added is listened to the first time.
+    Returns {"captions": all captions with the clip's own renewed, "new": only those, "transcript", "recordings"}.
+    """
+    p = load(job_id)
+    fps = float(_fps(p))
+    m = next((x for x in reel.recordings(p) if x["first"] <= first < x["first"] + x["frames"]), None)
+    if not m:
+        raise ValueError("This clip is not on the main line any more.")
+    if m.get("silent"):
+        raise ValueError("This clip has no sound, so there is nothing to write down.")
+    if not m.get("heard"):
+        words = _listen(report, p, os.path.join(UPLOADS, m["file"]), 0.0, m["frames"] / fps)
+        with _saving:
+            p = load(job_id)
+            mine = next(x for x in p["added"] if x["id"] == m["id"])
+            if not mine.get("heard"):
+                p["words"] += [{**w, "start": round(w["start"] + m["first"] / fps, 3), "end": round(min(w["end"], m["frames"] / fps) + m["first"] / fps, 3)} for w in words if w["start"] < m["frames"] / fps]
+                mine["heard"] = True
+                save(p)
+    report("Writing the captions", 0.8)
+    tmap = roughcut.TimeMap(p["segments"], fps)
+    ids = {i for i, w in enumerate(p["words"]) if first / fps - 0.05 <= w["start"] and (w["start"] + w["end"]) / 2 < last / fps}
+    made, warn = cap.build(p["words"], tmap, p["target"], p["language"], only=ids, thoughts=True) if ids else ([], None)
+    if not made:
+        raise ValueError("No clear speech was heard in this clip, so there is nothing to caption.")
+    here = [(tmap.to_edit(a / fps), tmap.until(a / fps, b / fps)) for a, b in ((max(a, first), min(b, last)) for a, b in p["segments"]) if b > a]
+    rest = [c for c in cards if c.get("behind") or c.get("line") or not any(a - 0.05 <= (c["start"] + c["end"]) / 2 <= b + 0.05 for a, b in here)]
+    made = cap.finish(made, tmap.duration)
+    shown = view(p, cards, (warn,))
+    return {"captions": cap.finish([*rest, *made], tmap.duration), "new": made, **{k: shown[k] for k in ("transcript", "recordings", "warnings")}}
 
 
 def client_still(job_id, plan, options, t):
@@ -714,6 +820,6 @@ def client_render(report, job_id, plan, options, full, out_dir, quality="full", 
 
 def premiere(job_id, name):
     p = load(job_id)
-    return cutter.premiere_xml(name or p["filename"], os.path.join(UPLOADS, p["source"]), p["filename"], p["segments"],
-                               _fps(p), p["width"], p["height"], p["total_frames"], p["has_audio"])
+    return cutter.premiere_xml(name or p["filename"], [{"path": os.path.join(UPLOADS, m["file"]), "name": m["name"] or m["file"], "first": m["first"], "frames": m["frames"], "sound": not m.get("silent")}
+                                                       for m in reel.recordings(p)], [(a, b) for m, spans in reel.runs(p, p["segments"]) for a, b in spans], _fps(p), p["width"], p["height"], p["has_audio"])
 

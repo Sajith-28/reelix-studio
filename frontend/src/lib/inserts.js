@@ -1,5 +1,5 @@
 /** REELIX — pictures, clips and sounds that were added on the timeline. backend/services/inserts.py draws and mixes the same things. */
-import { apiFetch, resolveMediaUrl } from './api';
+import { apiFetch, resolveMediaUrl, sendFile } from './api';
 
 export const isMoving = (file) => /\.(mp4|mov|webm|m4v)$/i.test(file || '');
 const FADE = 0.18;
@@ -41,14 +41,16 @@ export function soundsOf(project, clips = []) {
     .filter((s) => s.end > s.start).map((s) => ({ id: s.id, sound: s.sound, url: url(s.sound), start: s.start, end: s.end, from: s.from, vol: s.vol ?? 1, main: s.main ?? 1 }));
 }
 
-async function send(path, fields) {
+async function send(path, file, fields, onProgress, signal) {
+  const sent = await sendFile(file, onProgress, signal);
   const form = new FormData();
+  Object.entries({ uploaded: sent.uploaded, filename: sent.name, size: sent.size }).forEach(([k, v]) => form.append(k, v));
   Object.entries(fields).forEach(([k, v]) => form.append(k, v));
   const res = await apiFetch(path, { method: 'POST', body: form });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'The file could not be added.');
   return data;
 }
-export const sendPicture = (project, file) => send('/api/pictures/upload', { file, job_id: project.job_id, client: project.client || '' });
-export const sendAudio = (project, file) => send('/api/audio/upload', { file, job_id: project.job_id });
+export const sendPicture = (project, file, onProgress, signal) => send('/api/pictures/upload', file, { job_id: project.job_id, client: project.client || '' }, onProgress, signal);
+export const sendAudio = (project, file, onProgress, signal) => send('/api/audio/upload', file, { job_id: project.job_id }, onProgress, signal);
 export const isSoundFile = (file) => file.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|ogg|opus|flac|amr)$/i.test(file.name);

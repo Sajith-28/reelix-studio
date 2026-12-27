@@ -58,24 +58,24 @@ def cards():
 
 def test_a_clip_deleted_on_the_timeline_moves_everything_after_it(shelf):
     shelf()
-    got = pipeline.recut(quiet, A, cards(), {}, {}, None, [[30, 60, 0]])
+    got = pipeline.recut(quiet, A, cards(), {"clips": [[30, 60, 0]]})
     assert got["segments"] == [(0, 30), (60, 120)] and got["auto"] == [(0, 120)] and got["clips"] == [[30, 60, 0]] and got["duration"] == 3
     assert [(c["start"], c["translated_text"], c.get("line", 0)) for c in got["captions"]] == [(0.0, "one two", 0), (1.0, "five six", 1)]
     assert pipeline.load(A)["clips"] == [[30, 60, 0]]
-    again = pipeline.recut(quiet, A, got["captions"], {}, {}, None, [])  # and brought back
+    again = pipeline.recut(quiet, A, got["captions"], {"clips": []})  # and brought back
     assert again["duration"] == 4 and again["captions"][-1]["start"] == 2.0
 
 
 def test_the_newest_click_wins(shelf):
     shelf(clips=[[30, 60, 0]], segments=[[0, 30], [60, 120]])
-    got = pipeline.recut(quiet, A, [], {}, {"2": "keep"}, None, [[30, 60, 0]])  # "three" is spoken from frame 30 to 42
+    got = pipeline.recut(quiet, A, [], {"overrides": {"2": "keep"}, "clips": [[30, 60, 0]]})  # "three" is spoken from frame 30 to 42
     assert any(a <= 30 and b >= 42 for a, b in got["segments"]), got["segments"]
 
 
 def test_nothing_is_written_when_everything_was_deleted(shelf):
     shelf()
     with pytest.raises(ValueError, match="Nothing would be left"):
-        pipeline.recut(quiet, A, [], {}, {}, None, [[0, 120, 0]])
+        pipeline.recut(quiet, A, [], {"clips": [[0, 120, 0]]})
     assert "clips" not in pipeline.load(A) and pipeline.load(A)["segments"] == [[0, 120]]
 
 
@@ -94,7 +94,7 @@ def test_titles_with_their_own_times_follow_a_new_cut():
     plan, options = lanes.carry_times([{"id": "a", "t0": 5.0, "t1": 6.0}, {"id": "b", "t0": 2.5, "t1": 3.5, "moved": 1}, {"id": "c"}, {"id": "d", "t1": 8.0}],
                                       {"zooms": [{"at": 7.0, "size": 1.1}], "logo": True}, old, new)
     assert plan[0] == {"id": "a", "t0": 3.0, "t1": 3.999} and plan[1] == {"id": "b"} and plan[2] == {"id": "c"} and plan[3]["t1"] == 5.999
-    assert options == {"zooms": [{"at": 5.0, "size": 1.1}], "logo": True}
+    assert options == {"zooms": [{"at": 7.0, "size": 1.1}], "logo": True}  # those are kept by their place in the recording
 
 
 def test_the_lines_of_a_moved_title_go_along():

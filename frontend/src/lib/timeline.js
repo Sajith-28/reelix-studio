@@ -2,8 +2,9 @@
  * REELIX — the arithmetic of the timeline: text lines, moving and trimming, and the clips of the video.
  * Nothing here draws or stores anything, so it can be tested on its own (backend/tests/timeline_node.mjs).
  *
- * `clips` and `sound` are lists of [first frame, last frame (exclusive), value] in frames of the ORIGINAL recording.
- * backend/services/lanes.py works with the same lists: change both together.
+ * All recordings of a project stand one behind the other on one row of frames, the reel. `segments` are the parts of it in the video that
+ * is playing now, as they are played; `order` says in which order its frames are played. `clips` and `sound` are lists of [first frame,
+ * last frame (exclusive), value]. backend/services/reel.py and lanes.py work with the same lists: change them together.
  */
 import { splitWords } from './captionText';
 
@@ -183,7 +184,8 @@ export function piecesOf(project) {
   const now = project.segments || [];
   const want = wanted(project.auto || now, project.clips);
   const added = minus(want, now);
-  const cuts = [...(project.splits || [])].sort((x, y) => x - y);
+  // Two files that were added together stand next to each other on the reel, but each is a clip of its own
+  const cuts = [...new Set([...(project.splits || []), ...(project.recordings || []).map((m) => m.first)])].sort((x, y) => x - y);
   const out = [];
   let frame = 0;
   now.forEach(([a, b]) => {
@@ -202,13 +204,63 @@ export function piecesOf(project) {
   return out;
 }
 
+/** The order as blocks [first, last) that hold every frame once. */
+export function blocksOf(order, total) {
+  const out = [];
+  let free = [[0, total]];
+  for (const [a, b] of order || []) {
+    for (const r of within(free, a, b)) out.push(r);
+    free = minus(free, [[a, b]]);
+  }
+  return joinedUp([...out, ...free]);
+}
+const joinedUp = (list) => list.reduce((out, [a, b]) => {
+  if (out.length && out.at(-1)[1] === a) out.at(-1)[1] = b;
+  else if (b > a) out.push([a, b]);
+  return out;
+}, []);
+
+/** The order with frames [first, last) moved right before frame `before`, or right after frame `after`; to the end without either. */
+export function place(order, total, first, last, { before = null, after = null } = {}) {
+  const at = before ?? (after === null ? null : after + 1);
+  const rest = blocksOf(order, total).flatMap(([a, b]) => [[a, Math.min(b, first)], [Math.max(a, last), b]].filter(([x, y]) => y > x));
+  const out = [];
+  let done = false;
+  for (const [a, b] of rest) {
+    if (!done && at !== null && (before !== null ? a <= at && at < b : a < at && at <= b)) {
+      out.push(...[[a, at], [first, last], [at, b]].filter(([x, y]) => y > x));
+      done = true;
+    } else out.push([a, b]);
+  }
+  return blocksOf(done ? out : [...out, [first, last]], total);
+}
+
+/** The frames that will be played, in their order. */
+export function arranged(project) {
+  const want = wanted(project.auto || project.segments, project.clips);
+  const total = project.total_frames || Math.max(0, ...want.map((r) => r[1]));
+  return joinedUp(blocksOf(project.order, total).flatMap(([a, b]) => within(want, a, b)));
+}
+
+/** The order with clip `from` moved in front of clip `to` (as many as there are clips: to the end). */
+export function moveClip(project, pieces, from, to) {
+  if (to === from || to === from + 1) return null;
+  const p = pieces[from];
+  const total = project.total_frames;
+  return to >= pieces.length ? place(project.order, total, p.a, p.b, { after: pieces.at(-1).b - 1 }) : place(project.order, total, p.a, p.b, { before: pieces[to].a });
+}
+
+/** The recording a frame belongs to. */
+export const recordingOf = (project, frame) => (project.recordings || []).find((m) => frame >= m.first && frame < m.first + m.frames) || null;
+
 /** How the video would change with the next "Apply": seconds taken out and brought back, and the parts to skip while playing. */
 export function pendingOf(project) {
   const fps = project.fps || 30;
   const now = project.segments || [];
   const want = wanted(project.auto || now, project.clips);
   const [removed, added] = [minus(now, want), minus(want, now)];
-  return { dirty: removed.length + added.length > 0, removed: length(removed) / fps, added: length(added) / fps, skips: toEdit(now, removed, fps).map(([s, e]) => [s, e]) };
+  const same = JSON.stringify(arranged(project)) === JSON.stringify(joinedUp(now.map(([a, b]) => [a, b])));
+  return { dirty: !same, removed: length(removed) / fps, added: length(added) / fps, skips: toEdit(now, removed, fps).map(([s, e]) => [s, e]) };
 }
 
 /** The changes to the clips that are not in the video yet, forgotten again. */
@@ -245,25 +297,41 @@ export function frameAt(segments, time, fps) {
   return segments?.length ? segments.at(-1)[1] : 0;
 }
 
-/** The change that puts one edge of a clip on `frame`. Outward it brings footage back, as far as the clip next to it. */
+/** When a frame of the reel is played: seconds of the edit, or of the clip after it when it was cut away. */
+export function timeOf(segments, frame, fps) {
+  let at = 0;
+  let after = null;
+  for (const [a, b] of segments || []) {
+    if (frame >= a && frame < b) return (at + frame - a) / fps;
+    if (a >= frame && (!after || a < after[0])) after = [a, at];
+    at += b - a;
+  }
+  return (after ? after[1] : at) / fps;
+}
+
+/** The change that puts one edge of a clip on `frame`: { clips, order }. Outward it brings footage back, as far as the clip next to it in the recording. */
 export function trimClip(project, pieces, index, side, frame) {
   const p = pieces[index];
   const auto = project.auto || project.segments;
+  const m = recordingOf(project, p.a);
   let clips = project.clips || [];
+  let { order } = project;
   if (side === 'start') {
-    const lo = index ? pieces[index - 1].b : 0;
+    const lo = Math.max(m?.first ?? 0, ...pieces.filter((x) => x.b <= p.a).map((x) => x.b));
     const f = clamp(Math.round(frame), lo, p.to - CLIP_MIN);
     const now = p.before ? p.a - p.before : p.from;
     if (f < now) clips = choose(clips, auto, f, now, true);
+    if (f < p.a && order) order = place(order, project.total_frames, f, p.a, { before: p.a }); // what comes back stays with its clip
     clips = choose(clips, auto, lo, f, false);
   } else {
-    const hi = index + 1 < pieces.length ? pieces[index + 1].a : project.total_frames ?? p.b;
+    const hi = Math.min(m ? m.first + m.frames : project.total_frames ?? p.b, ...pieces.filter((x) => x.a >= p.b).map((x) => x.a));
     const f = clamp(Math.round(frame), p.from + CLIP_MIN, hi);
     const now = p.after ? p.b + p.after : p.to;
     if (f > now) clips = choose(clips, auto, now, f, true);
+    if (f > p.b && order) order = place(order, project.total_frames, p.b, f, { after: p.b - 1 });
     clips = choose(clips, auto, f, hi, false);
   }
-  return clips;
+  return order ? { clips, order } : { clips };
 }
 
 /** Takes a clip out, or brings it back. Null when nothing would be left of the video. */

@@ -841,7 +841,7 @@ def keep_segments(cuts, words, fps, total_frames, overrides=None, clips=None):
 
 
 class TimeMap:
-    """Source seconds ↔ edited seconds for one keep-list."""
+    """Source seconds ↔ edited seconds for one keep-list. Its clips can be in any order (services/reel.py)."""
 
     def __init__(self, segments, fps):
         self.fps, self.items, out = fps, [], 0
@@ -851,14 +851,37 @@ class TimeMap:
         self.frames = out
         self.duration = out / fps
 
+    def _at(self, t):
+        """Number of the clip a source moment is in, else of the clip that follows it in the recording; None after the last one."""
+        f, after = t * self.fps, None
+        for i, (a, b, _) in enumerate(self.items):
+            if a <= f < b:
+                return i
+            if f <= a and (after is None or a < self.items[after][0]):
+                after = i
+        for i, (a, b, _) in enumerate(self.items):
+            if f == b:
+                return i
+        return after
+
     def to_edit(self, t):
-        f = t * self.fps
-        for a, b, o in self.items:
-            if f < a:
-                return o / self.fps
-            if f <= b:
-                return (o + f - a) / self.fps
-        return self.duration
+        i = self._at(t)
+        if i is None:  # after everything that was kept: where its last clip ends
+            a, b, o = max(self.items)
+            return (o + b - a) / self.fps
+        a, b, o = self.items[i]
+        return (o + min(b, max(a, t * self.fps)) - a) / self.fps
+
+    def until(self, start, end):
+        """Edited end of the source range that begins at `start`. It never runs on into a clip that was put in between."""
+        i = self._at(start)
+        if i is None:
+            return self.to_edit(start)
+        e = end * self.fps
+        while i + 1 < len(self.items) and self.items[i][1] <= self.items[i + 1][0] < e:
+            i += 1
+        a, b, o = self.items[i]
+        return (o + min(b, max(a, e)) - a) / self.fps
 
     def to_source(self, t):
         f = t * self.fps
