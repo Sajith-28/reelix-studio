@@ -113,3 +113,60 @@ def romanize(text: str) -> str:
     """Any mix of Tamil and Latin text → Latin only; punctuation and English are untouched."""
     d = dictionary()
     return TAMIL.sub(lambda m: d.get(m.group(0)) or romanize_run(m.group(0)), text or "")
+
+
+# ───────────── are these the right spellings? ─────────────
+
+def skeleton(text) -> str:
+    """The consonants one hears, so that ஸ்டோருக்கு and "store-ku", or பிரைஸ் and "price", can be compared."""
+    t = re.sub(r"[^a-z]", "", (romanize(text) if has_tamil(text) else text or "").lower())
+    t = re.sub(r"c(?=[eiy])", "s", t)
+    for a, b in (("tion", "shn"), ("ph", "f"), ("gh", "g"), ("th", "t"), ("dh", "t"), ("sh", "s"), ("ch", "s"), ("zh", "l"), ("ck", "k"), ("wh", "v"), ("qu", "kv"), ("x", "ks"), ("kn", "n")):
+        t = t.replace(a, b)
+    t = t.translate(str.maketrans("bdgczqvwjf", "ptkssk" + "vvsp"))
+    return re.sub(r"(.)\1+", r"\1", t[:1] + re.sub(r"[aeiouyh]", "", t[1:]) if t[:1] in "aeiou" else re.sub(r"[aeiouyh]", "", t))
+
+
+def alike(word, spelling) -> float:
+    """0…1: how much a spelling sounds like the word."""
+    from difflib import SequenceMatcher
+    a, b = skeleton(word), skeleton(spelling)
+    a, b = (a.lstrip("aeiou") or a, b.lstrip("aeiou") or b)
+    if not a or not b:
+        return 0.5 if a == b else 0.0
+    return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def in_step(words, say):
+    """
+    ({number: spelling} with every spelling at the word it belongs to, {number the AI used: right number}).
+    `words` = {number: spoken text}, `say` what the AI returned. It is asked for one spelling per number, but when it leaves out a word all the later ones move up by one; read
+    together with the sounds of the words the list finds its place again. A spelling that fits nowhere is dropped.
+    """
+    left = sorted(words)
+    right = [k for k in sorted(say) if say[k]]
+    n, m = len(left), len(right)
+    if not n or not m:
+        return {}, {}
+    skip, best = -0.28, [[0.0] * (m + 1) for _ in range(n + 1)]
+    fit = [[alike(words[left[i]], say[right[j]]) if abs(left[i] - right[j]) <= 12 else -9.0 for j in range(m)] for i in range(n)]
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if i or j:
+                best[i][j] = max(
+                    best[i - 1][j - 1] + fit[i - 1][j - 1] - 0.4 + (0.12 if left[i - 1] == right[j - 1] else 0.0) if i and j else -1e9,
+                    best[i - 1][j] + skip if i else -1e9, best[i][j - 1] + skip if j else -1e9)
+    out, where, i, j = {}, {}, n, m
+    while i and j:
+        pair = best[i - 1][j - 1] + fit[i - 1][j - 1] - 0.4 + (0.12 if left[i - 1] == right[j - 1] else 0.0)
+        if abs(best[i][j] - pair) < 1e-9:
+            if fit[i - 1][j - 1] >= 0.3 or left[i - 1] == right[j - 1]:
+                out[left[i - 1]], where[right[j - 1]] = say[right[j - 1]], left[i - 1]
+            i, j = i - 1, j - 1
+        elif abs(best[i][j] - best[i - 1][j] - skip) < 1e-9:
+            i -= 1
+        else:
+            j -= 1
+    # At its own number a spelling may sound different (LLM, abbreviations), but not when its neighbours had to move.
+    moved = {k for k in out if say.get(k) != out[k]}
+    return {k: v for k, v in out.items() if alike(words[k], v) >= 0.3 or not any(abs(k - x) <= 3 for x in moved)}, where

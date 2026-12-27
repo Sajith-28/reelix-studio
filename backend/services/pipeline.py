@@ -11,7 +11,7 @@ import time
 from services import asr, captions as cap, cutter, roughcut, stop
 from services.audio import extract_audio, get_video_info
 from services.llm import ask_json
-from services.tanglish import dictionary, has_tamil
+from services.tanglish import alike, dictionary, has_tamil, in_step
 
 BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 UPLOADS, PROJECTS, TEMP = (os.path.join(BASE, d) for d in ("uploads", "projects", "temp"))
@@ -114,9 +114,45 @@ def thumbnail(job_id):
     return out if os.path.isfile(out) else None
 
 
+def put_in_step(p):
+    """
+    Projects made before December 28, 2026 can hold spellings that slipped by a word: the captions then showed the neighbour's
+    word, and the shop and the customer's name were not recognised. True when something was put right. Edits are kept.
+    """
+    words = p["words"]
+    now = {i: w["say"] for i, w in enumerate(words) if w.get("say")}
+    right, _ = in_step({i: w["text"] for i, w in enumerate(words) if not w.get("sound")}, now)
+    if sum(1 for i, v in right.items() if now.get(i) != v) < 3:
+        return False
+    before = [cap._tidy(cap.display_word(w, p["target"])) for w in words]
+    house = dictionary()
+    for i, w in enumerate(words):
+        w.pop("say", None)
+        if i in right and has_tamil(w["text"]):
+            w["say"] = house.get(w["text"].strip(".,?!"), right[i])
+    after = [cap._tidy(cap.display_word(w, p["target"])) for w in words]
+    for c in p.get("captions") or []:
+        toks, own = (c.get("translated_text") or "").split(), c.get("words") or []
+        if len(toks) != len(own):
+            continue
+        for k, w in enumerate(own):
+            i = w.get("wid")
+            if isinstance(i, int) and i < len(words) and toks[k].lower() == before[i].lower() and " " not in after[i]:
+                toks[k] = w["word"] = after[i]
+        c["translated_text"] = " ".join(toks)
+        c["keywords"] = [k for k in c.get("keywords") or [] if any(k.lower() == re.sub(r"[^\w\u0B80-\u0BFF]", "", t).lower() for t in toks)]
+    if p.get("client") and p.get("plan") is not None:
+        from services import studio
+        p["plan"] = studio.missing_titles(p, roughcut.TimeMap(p["segments"], float(_fps(p))))
+    return True
+
+
 def reopen(report, job_id):
     """A saved project as the editor left it. When only the original recording is left, the cut is made again from it."""
-    p = load(job_id)
+    with _saving:
+        p = load(job_id)
+        if put_in_step(p):
+            save(p)
     if not _here(p.get("cut")):
         if not _here(p.get("source")):
             raise ValueError("The video files of this project were deleted from the uploads folder.")
@@ -178,7 +214,8 @@ def _review_prompt(words, first, target, audio):
 
 
 def _spelling_prompt(words, first, target):
-    lines = "\n".join(f"{first + i}\t{w['text']}" for i, w in enumerate(words) if not w.get("sound"))
+    # Numbered without gaps, since a jump in the numbers invites the AI to close it. ai_pass() counts back.
+    lines = "\n".join(f"{n}\t{w['text']}" for n, w in enumerate(w for w in words if not w.get("sound")))
     say = ""
     if target.strip().lower() == "tanglish":
         d = dictionary()
@@ -231,17 +268,21 @@ def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
             spelling = pool.submit(ask_json, _spelling_prompt(chunk, at, target), None, 20.0, True)
             reply, who = ask_json(_review_prompt(chunk, at, target, bool(audio)), audio, patience=20 + len(chunk) * 0.08)
             spelled = spelling.result()[0] or {}
-        say = spelled.get("say") if isinstance(spelled.get("say"), dict) else {}
-        for k, v in say.items():
-            if str(k).isdigit() and at <= int(k) < at + len(chunk) and isinstance(v, str) and v.strip() and not has_tamil(v) \
-                    and has_tamil(words[int(k)]["text"]):
-                words[int(k)]["say"] = v.strip()
+        said = [at + i for i, w in enumerate(chunk) if not w.get("sound")]
+        say = {int(k): v.strip() for k, v in (spelled.get("say") if isinstance(spelled.get("say"), dict) else {}).items()
+               if str(k).isdigit() and int(k) < len(said) and isinstance(v, str) and v.strip() and not has_tamil(v)}
+        say, place = in_step({n: words[i]["text"] for n, i in enumerate(said)}, say)
+        house = dictionary()
+        for n, v in say.items():
+            w = words[said[n]]
+            if has_tamil(w["text"]):
+                w["say"] = house.get(w["text"].strip(".,?!"), v)
         for a, b in zip(chunk, chunk[1:]):  # "guidance-oda" + "oda": the ending was written twice
             if a.get("say") and b.get("say") and a["say"].lower().endswith("-" + b["say"].lower()):
                 a["say"] = a["say"][: -len(b["say"]) - 1]
         for k in spelled.get("keywords") or []:
-            if str(k).isdigit() and at <= int(k) < at + len(chunk):
-                words[int(k)]["key"] = True
+            if str(k).isdigit() and int(k) < len(said):
+                words[said[place.get(int(k), int(k))]]["key"] = True
         if reply is None:
             warning = f"AI review was skipped, so mistakes were found with the built-in rules only ({who[:240]})."
             continue
@@ -274,7 +315,7 @@ def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
                 w = words[int(k)]
                 if target.strip().lower() == "tamil":
                     w["text"] = v.strip()
-                elif not w.get("sound") and not has_tamil(v):
+                elif not w.get("sound") and not has_tamil(v) and alike(w["text"], v) >= 0.3:  # else the AI counted wrong
                     w["say"] = v.strip()
         for k, v in (reply.get("sounds") if isinstance(reply.get("sounds"), dict) else {}).items():
             w = words[int(k)] if str(k).isdigit() and at <= int(k) < at + len(chunk) else {}

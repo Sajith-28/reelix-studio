@@ -80,7 +80,7 @@ def _tokens(words, target):
 
 
 # ── "Ippo namma store-ku paatheenganna Kaushik bro vandhirukkaaru": shown as it is said, up to the customer's arrival ──
-_STORE = re.compile(r"(?:i?s?h?u?[td][oau]+r|sooru|shop|shaap)[a-z]*?(k+u|l[ae])?$")
+_STORE = re.compile(r"(?:i?s?h?u?[td][oau]+r|sooru|shop|shaap|kada[iy]|sho+w?r+oo?m)[a-z]*?(k+u|l[ae])?$")
 _LOOK = re.compile(r"pa+r?[th]+[ie]+n*(?:n|ng|k)")
 _LEAD = re.compile(r"ip+[ao]|in+[ai]+k+[iu]|indru|today")
 _CAME = re.compile(r"van+[dt]h?[aiu]*r+u+k+(\w*)|van+[dt]h?a+([rn]\w*)")
@@ -117,14 +117,14 @@ def opener(words, first):
         return j < n and words[j]["start"] - words[j - 1]["end"] < 1.2 and not re.search(r"\d", words[j]["text"]) and said[j] != "hi"
     shop = next((j for j in range(first + 1, min(n, first + 3)) if _STORE.match(said[j])), None)
     if shop is None:
-        return []
+        return visitor(words, first)
     lines = []  # (text, first word, last word)
     lead = first
     while lead and first - lead < 2 and _LEAD.match(said[lead - 1]) and words[lead]["start"] - words[lead - 1]["end"] < 0.8:
         lead -= 1
     raw = re.sub(r"[.,?!]", "", words[shop]["text"]).strip()
     tail = "ku" if raw.endswith("கு") else "la" if raw.endswith(("ல", "லே", "லை")) else _STORE.match(said[shop]).group(1) or ""
-    store = ("Shop" if "sho" in said[shop] or "sha" in said[shop] else "Store") + (" Ku" if "k" in tail else " La" if tail else "")
+    store = ("Showroom" if "room" in said[shop] or "rum" in said[shop] else "Kadai" if said[shop].startswith("kada") else "Shop" if "sho" in said[shop] or "sha" in said[shop] else "Store") + (" Ku" if "k" in tail else " La" if tail else "")
     if lead < first:
         lines += [(" ".join([*("Ippo" if said[j].startswith("ip") else "Innaiku" if said[j].startswith("in") and "k" in said[j] else said[j].title() for j in range(lead, first)), "Namma"]), lead, first),
                   (store, first + 1, shop)]
@@ -165,6 +165,44 @@ def opener(words, first):
             for a, b in ((lines[k], lines[k + 1] if k + 1 < len(lines) else None) for k in range(0, len(lines), 2))]
 
 
+def visitor(words, first):
+    """[title] for a customer who is introduced without naming the shop: "Gautham bro vandhirukkaaru", said within a few words of `first`."""
+    said, n = [_heard(w) for w in words], len(words)
+    for j in range(first, min(n, first + 9)):
+        came, text = _came(said[j], said[j + 1] if j + 1 < n else "")
+        polite = j if _POLITE.match(said[j]) and j > first else None
+        if not came and polite is None:
+            if re.search(r"[.?!]$", words[j]["text"]) and j > first:
+                break
+            continue
+        last = polite if polite is not None else j - 1
+        name = [k for k in range(first, last + 1) if not words[k].get("sound") and not words[k].get("half") and not said[k].startswith(("nam", "ip", "in", "pat", "paa", "oru", "hi"))]
+        own = [k for k in name if k != polite]
+        if not own or len(own) > 2 or any(re.match(r"iru|laptop|mac|model|super|nal+a|romba", said[k]) for k in own):
+            return []  # a sentence that only ends with "bro" introduces nobody
+        shown = " ".join("Bro" if re.fullmatch(r"[bp]u?ro+", said[k]) else re.sub(r"[.,?!]", "", display_word(words[k], "Tanglish")).strip().title() for k in name)
+        if polite is not None:
+            came, text = _came(said[j + 1], said[j + 2] if j + 2 < n else "") if j + 1 < n else (0, "")
+            return [{"type": "pair", "w0": name[0], "w1": j + came, "top": shown if came else "", "bottom": text or shown}]
+        return [{"type": "pair", "w0": name[0], "w1": j + came - 1, "top": shown, "bottom": text}]
+    return []
+
+
+def missing_titles(p, tmap):
+    """The plan with the fixed titles (opening, name, model, specs) it lacks; what is there already stays untouched."""
+    words, plan = p["words"], list(p["plan"])
+    order = [i for i, w in enumerate(words) if tmap.kept(w["start"], w["end"]) >= 0.5]
+    gold = (p.get("options") or {}).get("spec_style") != "lime"
+    for e in rule_elements([words[i] for i in order]):
+        e = {**e, "w0": order[e["w0"]], "w1": order[e["w1"]], **({"lines": [{**x, "w": order[x["w"]]} for x in e["lines"]]} if "lines" in e else {})}
+        if e["type"] not in ("pair", "model", "specs") or any(_overlaps(e, o) for o in plan if o["type"] in FRONT):
+            continue
+        if e["type"] == "model":
+            e["behind"] = gold
+        plan.append({**e, "id": f"m{len(plan) + 1}", "enabled": True})
+    return sorted(plan, key=lambda e: e["w0"])
+
+
 def rule_elements(words, target="Tanglish"):
     """Everything in this client's style that follows a fixed pattern."""
     toks = _tokens(words, target)
@@ -185,6 +223,12 @@ def rule_elements(words, target="Tanglish"):
         if not greeted and t == "hi" and at(i + 1, "friends"):
             add("pair", i, i + 1, top="Hello" if re.match(r"h[ae]l", romanize(display_word(words[toks[i][1]], target)).lower()) else "Hi", bottom="Friends", thin=True)
             greeted = True
+        elif greeted and not opened and not t.startswith("namm") and toks[i][1] > found[-1]["w1"] and toks[i][1] - found[-1]["w1"] <= 1 and not any(
+                x.startswith("namm") for x, _ in toks[i:i + 4]) and visitor(words, toks[i][1]):
+            found += visitor(words, toks[i][1])
+            opened = True
+            while i + 1 < n and toks[i + 1][1] <= found[-1]["w1"]:
+                i += 1
         elif not opened and t.startswith("namm") and opener(words, toks[i][1]):
             found += opener(words, toks[i][1])
             opened = True
