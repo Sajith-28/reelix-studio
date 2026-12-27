@@ -22,6 +22,8 @@ import RotoCanvas from './RotoCanvas';
 import { heroStyle, toRotoUpdates } from '../lib/roto';
 import { cleanWord as toCleanWord } from '../lib/captionText';
 import { refScale } from '../lib/negativeText';
+import { isKinetic } from '../lib/kinetic';
+import KineticCaption from './KineticCaption';
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
 const TRANSITIONS = {
@@ -263,7 +265,7 @@ export default function VideoPreview({
   const spanOf = (i) => captionRef.current?.querySelector(`[data-word="${i}"]`);
   /** The word under the pointer, else the closest one: letters are thin, and rows overlap. */
   const wordAt = (x, y) => {
-    const list = [...(captionRef.current?.querySelectorAll('[data-word]') || [])].map((el) => {
+    const list = [...(captionRef.current?.querySelectorAll('[data-word]:not([data-off])') || [])].map((el) => {
       const b = el.getBoundingClientRect();
       const out = Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom));
       return { i: Number(el.dataset.word), d: out * 10 + Math.hypot((x - b.left - b.width / 2) / Math.max(1, b.width), (y - b.top - b.height / 2) / Math.max(1, b.height)) };
@@ -583,7 +585,8 @@ export default function VideoPreview({
             const k = previewScale;
             // Fit the widest line to the 85% caption box (measured in unscaled
             // CSS px, since the box is scaled by k afterwards).
-            const fittedSize = displaySize.width
+            const kinetic = isKinetic(styleConfig) && !effectiveNegative;
+            const fittedSize = displaySize.width && !kinetic
               ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, currentCaption.keywords)
               : styleConfig.fontSize || 28;
             // A fitted caption scales as a whole — letter spacing shrinks with the size.
@@ -626,7 +629,13 @@ export default function VideoPreview({
                 }}
               >
               {/* Subtitle Words Content */}
-              {(() => {
+              {kinetic ? (
+                <div className="pointer-events-none">
+                  <KineticCaption words={wordsList} style={styleConfig} keywords={currentCaption.keywords} start={currentCaption.start} end={currentCaption.end} time={currentTime}
+                    limit={displaySize.width ? ((styleConfig.maxWidth || 0.85) * displaySize.width) / k / (styleConfig.fontSize || 28) : undefined}
+                    lookAt={(i) => lookOf(live?.[i] ? { look: live[i] } : wordsList[i])} width={displaySize.width / k} height={displaySize.height / k} ghost={isSelected && !isPlaying} />
+                </div>
+              ) : (() => {
                 const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
 
                 return (
@@ -718,7 +727,7 @@ export default function VideoPreview({
           <CaptionTools area={areaRef} frame={containerRef} target={() => (word === null ? captionRef.current?.getBoundingClientRect() : boxOf(words))}
             each={() => (words.length > 1 ? words.map((i) => spanOf(i)?.getBoundingClientRect()).filter(Boolean) : [])} style={styleConfig} x={xPercent} y={yPercent} sizeRange={[FONT_MIN, FONT_MAX]}
             level={word === null ? 'text' : 'word'} canWords={canWords}
-            onLevel={(to) => { setLevel(to); if (to === 'word' && picked?.id !== currentCaption.id) setPicked({ id: currentCaption.id, list: [0] }); }}
+            onLevel={(to) => { setLevel(to); if (to === 'word' && picked?.id !== currentCaption.id) setPicked({ id: currentCaption.id, list: [Number(captionRef.current?.querySelector('[data-word]:not([data-off])')?.dataset.word) || 0] }); }}
             word={word === null ? null : { count: words.length, all: wordsList.length, text: (typeof wordsList[word] === 'string' ? wordsList[word] : wordsList[word]?.word) || '', look: live?.[word] || lookFor(word),
               font: new Set(words.map((i) => lookFor(i).font)).size === 1 ? lookFor(word).font || '' : 'mixed', changed: words.some((i) => lookOf(currentCaption.words?.[i])) }}
             adding={adding} onAdding={() => setAdding((v) => !v)}

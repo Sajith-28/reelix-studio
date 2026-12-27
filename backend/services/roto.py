@@ -26,7 +26,7 @@ WARMUP_SECONDS = 0.4  # the network is recurrent: let it settle before the capti
 def hero_style(style: dict) -> dict:
     scale = float(style.get("rotoScale") or 2.4)
     return {**style, "renderer": "dom", "mixBlendMode": "normal", "templateId": None,
-            "fontFamily": style.get("rotoFont") or "Anton", "fontWeight": 900, "accentFontFamily": None, "captionLayout": None,
+            "fontFamily": style.get("rotoFont") or "Anton", "fontWeight": 900, "accentFontFamily": None, "captionLayout": None, "kinetic": False,
             "fontSize": round(30 * scale), "color": style.get("rotoColor") or "#ffffff",
             "xPercent": style.get("rotoX") if style.get("rotoX") is not None else 50,
             "yPercent": style.get("rotoY") if style.get("rotoY") is not None else 30,

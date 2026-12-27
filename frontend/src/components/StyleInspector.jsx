@@ -4,6 +4,8 @@
  */
 
 import { useState } from 'react';
+import KineticThumb from './KineticThumb';
+import { MOTION_LABELS, isKinetic } from '../lib/kinetic';
 import {
   TEMPLATE_PRESETS,
   TEMPLATE_CATEGORIES,
@@ -38,6 +40,59 @@ const QUICK_COLORS = [
   { name: 'Red', hex: '#ef4444' },
   { name: 'Purple', hex: '#a855f7' },
 ];
+
+const CHIP = (on) => `py-2 px-2 text-xs font-bold rounded-lg border cursor-pointer ${on ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500' : 'bg-slate-800 text-slate-300 border-slate-700/60 hover:text-slate-100'}`;
+
+/** How each word of a kinetic caption arrives. */
+function KineticMotion({ styleConfig, updateMany }) {
+  return (
+    <div className="space-y-2 pb-3 mb-1 border-b border-slate-700/60">
+      <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Word animation</div>
+      <div className="grid grid-cols-3 gap-1.5">
+        {Object.entries(MOTION_LABELS).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={styleConfig.motion === id} onClick={() => updateMany({ motion: id })} className={CHIP(styleConfig.motion === id)}>{label}</button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        <button type="button" aria-pressed={styleConfig.reveal === 'word'} onClick={() => updateMany({ reveal: 'word' })} className={CHIP(styleConfig.reveal === 'word')}>As it is spoken</button>
+        <button type="button" aria-pressed={styleConfig.reveal !== 'word'} onClick={() => updateMany({ reveal: 'together' })} className={CHIP(styleConfig.reveal !== 'word')}>All together</button>
+      </div>
+    </div>
+  );
+}
+
+/** The second gradient colour and the glow of a kinetic caption. */
+function KineticColors({ styleConfig, updateMany }) {
+  const second = (label, key, usual) => (
+    <div className="flex items-center justify-between gap-2">
+      <label className="flex items-center gap-2 text-xs text-slate-300 font-medium cursor-pointer">
+        <input type="checkbox" checked={Boolean(styleConfig[key])} onChange={(e) => updateMany({ [key]: e.target.checked ? usual : null })} className="accent-emerald-400" />
+        {label}
+      </label>
+      {styleConfig[key] && <input type="color" aria-label={label} value={styleConfig[key]} onChange={(e) => updateMany({ [key]: e.target.value })} className="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />}
+    </div>
+  );
+  return (
+    <div className="space-y-2">
+      <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Gradient & Glow</div>
+      <div className="bg-slate-800/60 p-2.5 rounded-lg border border-slate-700/50 space-y-2.5">
+        {second('Highlight fades into', 'highlightColor2', '#f04a00')}
+        {second('Text fades into', 'color2', '#8fd6ff')}
+        {(styleConfig.highlightColor2 || styleConfig.color2) && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={() => updateMany({ gradientDir: 'y' })} className={CHIP(styleConfig.gradientDir !== 'x')}>Top to bottom</button>
+            <button type="button" onClick={() => updateMany({ gradientDir: 'x' })} className={CHIP(styleConfig.gradientDir === 'x')}>Left to right</button>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-300 font-medium">
+          <span>Glow</span>
+          <input type="range" min="0" max="24" aria-label="Glow size" value={styleConfig.glowSize || 0} onChange={(e) => updateMany({ glowSize: Number(e.target.value) })} className="flex-1 accent-emerald-400" />
+          <input type="color" aria-label="Glow colour" value={styleConfig.glowColor || styleConfig.highlightColor || '#facc15'} onChange={(e) => updateMany({ glowColor: e.target.value })} className="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function StyleInspector({
   styleConfig,
@@ -321,6 +376,8 @@ export default function StyleInspector({
               </div>
             </div>
 
+            {isKinetic(styleConfig) && <KineticColors styleConfig={styleConfig} updateMany={updateMany} />}
+
             {/* Base Text Color */}
             <div className="space-y-2">
               <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">
@@ -599,12 +656,13 @@ export default function StyleInspector({
                     )}
                   </div>
 
-                  <TemplateThumbnail tpl={tpl} />
+                  {tpl.kinetic ? <KineticThumb tpl={tpl} /> : <TemplateThumbnail tpl={tpl} />}
 
                   <div className="flex items-center justify-between text-[9px] text-slate-500 font-mono mt-1.5 gap-2">
                     <span className="truncate">{tpl.fontFamily}</span>
                     <span className="shrink-0">
-                      {tpl.renderer === 'negative'
+                      {tpl.kinetic ? (tpl.motion !== 'none' ? MOTION_LABELS[tpl.motion] : 'Lights up')
+                        : tpl.renderer === 'negative'
                         ? `negative · ${tpl.variant.replace('negative-', '')}`
                         : `${tpl.karaoke ? 'karaoke' : 'static'} · ${tpl.highlightMode}`}
                     </span>
@@ -619,6 +677,7 @@ export default function StyleInspector({
 
         {activeTab === 'Transitions' && (
           <div className="space-y-2.5">
+            {isKinetic(styleConfig) && <KineticMotion styleConfig={styleConfig} updateMany={updateMany} />}
             <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
               Caption Transitions
             </div>

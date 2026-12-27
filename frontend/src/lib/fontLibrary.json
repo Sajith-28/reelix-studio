@@ -122,6 +122,18 @@
       "defaultWeight": 700
     },
     {
+      "family": "Saira Expanded",
+      "category": "impact",
+      "tagline": "Wide sport",
+      "weights": [
+        800
+      ],
+      "italics": [
+        800
+      ],
+      "defaultWeight": 800
+    },
+    {
       "family": "Unbounded",
       "category": "impact",
       "tagline": "Future wide",
@@ -207,6 +219,7 @@
       "category": "clean",
       "tagline": "Creator classic",
       "weights": [
+        600,
         700,
         800,
         900
@@ -320,6 +333,17 @@
         400
       ],
       "defaultWeight": 400
+    },
+    {
+      "family": "Fraunces",
+      "category": "editorial",
+      "tagline": "Story serif",
+      "weights": [
+        400,
+        600
+      ],
+      "italics": [],
+      "defaultWeight": 600
     },
     {
       "family": "Instrument Serif",

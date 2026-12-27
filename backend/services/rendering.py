@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from services import host
 from services.audio import get_ffmpeg_bin, get_video_info
+from services import kinetic
 from services.fonts import read_face, resolve_face
 
 TRANSITION_SECONDS = 0.18
@@ -797,6 +798,8 @@ def _render_captions(
     v_info = get_video_info(video_path)
     vid_w = int(v_info.get("width", 1080))
     vid_h = int(v_info.get("height", 1920))
+    if kinetic.is_kinetic(style_config):
+        return _burn(video_path, kinetic.ass_script(captions, style_config, vid_w, vid_h), v_info, output_dir, resolution, crf, progress)
     scale = (vid_h / 520.0) if vid_h >= vid_w else (vid_w / 640.0)
 
     face = style_face(style_config)
@@ -1264,11 +1267,16 @@ def _render_captions(
                             event(2, "HiBox", "", highlight_box(line_x, base_y, left, width, shrink, active_pct / 100 if active else 1.0, first))
                 event(3, "Default", f"{{{at()}}}", body)
 
+    return _burn(video_path, "\n".join(ass_lines), v_info, output_dir, resolution, crf, progress)
+
+
+def _burn(video_path, script, v_info, output_dir, resolution, crf, progress) -> str:
+    """Encodes the video with a finished subtitle file drawn into it."""
     job_id = str(uuid.uuid4())[:8]
     res_label = resolution.lower().replace("p", "").strip()
     ass_path = os.path.join(output_dir, f"sub_{job_id}.ass")
     with open(ass_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(ass_lines))
+        f.write(script)
 
     ass_filter_path = ass_path.replace("\\", "/").replace(":", "\\:")
     fonts_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "fonts")).replace("\\", "/").replace(":", "\\:")

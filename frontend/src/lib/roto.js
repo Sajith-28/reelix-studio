@@ -9,7 +9,7 @@ const HERO_BASE = 30;
 export function heroStyle(style) {
   return {
     ...style,
-    renderer: 'dom', mixBlendMode: 'normal', fontFamily: style.rotoFont || 'Anton', fontWeight: 900, accentFontFamily: null, captionLayout: null,
+    renderer: 'dom', mixBlendMode: 'normal', fontFamily: style.rotoFont || 'Anton', fontWeight: 900, accentFontFamily: null, captionLayout: null, kinetic: false,
     fontSize: Math.round(HERO_BASE * (style.rotoScale || 2.4)), color: style.rotoColor || '#ffffff',
     xPercent: style.rotoX ?? 50, yPercent: style.rotoY ?? 30, position: 'custom',
     maxWordsPerLine: style.rotoWords || 2, textTransform: 'uppercase', letterSpacing: 0, lineHeight: 1.05,

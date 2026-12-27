@@ -11,3 +11,4 @@ certifi
 pytest
 onnxruntime
 fonttools
+uharfbuzz

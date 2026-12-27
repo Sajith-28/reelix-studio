@@ -23,6 +23,8 @@
 @font-face { font-family: 'Dela Gothic One'; src: url('/fonts/DelaGothicOne-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
 @font-face { font-family: 'DM Serif Display'; src: url('/fonts/DMSerifDisplay-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
 @font-face { font-family: 'DM Serif Display'; src: url('/fonts/DMSerifDisplay-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: 'Fraunces'; src: url('/fonts/Fraunces-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: 'Fraunces'; src: url('/fonts/Fraunces-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; font-display: block; }
 @font-face { font-family: 'Instrument Serif'; src: url('/fonts/InstrumentSerif-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
 @font-face { font-family: 'Instrument Serif'; src: url('/fonts/InstrumentSerif-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; font-display: block; }
 @font-face { font-family: 'Inter'; src: url('/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
@@ -52,6 +54,7 @@
 @font-face { font-family: 'Playfair Display'; src: url('/fonts/PlayfairDisplay-BlackItalic.ttf') format('truetype'); font-weight: 900; font-style: italic; font-display: block; }
 @font-face { font-family: 'Plus Jakarta Sans'; src: url('/fonts/PlusJakartaSans-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Plus Jakarta Sans'; src: url('/fonts/PlusJakartaSans-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
+@font-face { font-family: 'Poppins'; src: url('/fonts/Poppins-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; font-display: block; }
 @font-face { font-family: 'Poppins'; src: url('/fonts/Poppins-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Poppins'; src: url('/fonts/Poppins-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
 @font-face { font-family: 'Poppins'; src: url('/fonts/Poppins-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
@@ -59,6 +62,8 @@
 @font-face { font-family: 'Rubik'; src: url('/fonts/Rubik-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Rubik'; src: url('/fonts/Rubik-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
 @font-face { font-family: 'Rubik'; src: url('/fonts/Rubik-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
+@font-face { font-family: 'Saira Expanded'; src: url('/fonts/SairaExpanded-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
+@font-face { font-family: 'Saira Expanded'; src: url('/fonts/SairaExpanded-ExtraBoldItalic.ttf') format('truetype'); font-weight: 800; font-style: italic; font-display: block; }
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-BoldItalic.ttf') format('truetype'); font-weight: 700; font-style: italic; font-display: block; }
