@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
-from services import host
+from services import host, stop
 from services.audio import get_ffmpeg_bin
 from services.host import MAX_LONG_SIDE
 
@@ -118,11 +118,12 @@ def render_cut(video_path, segments, fps: Fraction, out_path, has_audio=True, pr
                 "-g", "15", *(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if tone_map(transfer) else []), "-movflags", "+faststart", out_path]
         err_path = base + ".log"
         with open(err_path, "wb") as err:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True)
+            proc = stop.watch(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True))
             for line in proc.stdout:
                 if progress and line.startswith("frame="):
                     progress(min(1.0, int(line.split("=")[1]) / max(1, total)))
             code = proc.wait()
+        stop.check()
         with open(err_path, encoding="utf-8", errors="ignore") as f:
             detail = f.read()[-600:]
         os.remove(err_path)

@@ -16,14 +16,13 @@ import subprocess
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from urllib.parse import urlparse
 
 import httpx
 from PIL import Image
 
-from services import clients
+from services import clients, stop
 from services.audio import get_ffmpeg_bin
 from services.keys import get_key
 from services.llm import ask_json
@@ -117,9 +116,9 @@ def pexels(search: str):
         return []
     params = {"query": search, "orientation": "landscape", "size": "medium", "per_page": 12}
     try:
-        res = httpx.get("https://api.pexels.com/v1/videos/search", params=params, headers={"Authorization": key, **AGENT}, timeout=15)
+        res = stop.call(httpx.get, "https://api.pexels.com/v1/videos/search", params=params, headers={"Authorization": key, **AGENT}, timeout=15)
         if res.status_code == 404:
-            res = httpx.get("https://api.pexels.com/videos/search", params=params, headers={"Authorization": key, **AGENT}, timeout=15)
+            res = stop.call(httpx.get, "https://api.pexels.com/videos/search", params=params, headers={"Authorization": key, **AGENT}, timeout=15)
         res.raise_for_status()
         out = []
         for v in res.json().get("videos", []):
@@ -148,7 +147,7 @@ def _pixabay_hits(kind: str, search: str, key: str):
             kept = {}
         if name not in kept:
             extra = {"video_type": "film"} if kind == "videos" else {"image_type": "photo", "orientation": "horizontal", "min_width": 1000}
-            res = httpx.get("https://pixabay.com/api/" + ("videos/" if kind == "videos" else ""), timeout=15, headers=AGENT,
+            res = stop.call(httpx.get, "https://pixabay.com/api/" + ("videos/" if kind == "videos" else ""), timeout=15, headers=AGENT,
                             params={"key": key, "q": search[:100], "safesearch": "true", "per_page": 20, **extra})
             res.raise_for_status()
             kept[name] = {"at": now, "hits": res.json().get("hits", [])}
@@ -192,7 +191,7 @@ def _photo(option):
     if urlparse(option["link"]).scheme != "https" or not (host == "pixabay.com" or host.endswith(".pixabay.com")):
         return None
     try:
-        data = httpx.get(option["link"], timeout=10, follow_redirects=True, headers=AGENT).content
+        data = stop.call(httpx.get, option["link"], timeout=10, follow_redirects=True, headers=AGENT).content
         Image.open(io.BytesIO(data)).verify()
         return {**option, "bytes": data}
     except (httpx.HTTPError, OSError, ValueError):
@@ -209,7 +208,7 @@ def generate(scene: str, seed: int = 0):
     for model, how in (("flux-2-klein-4b", {"files": {k: (None, str(v)) for k, v in {"prompt": prompt, "width": 1248, "height": 704, **({"seed": seed} if seed else {})}.items()}}),
                        ("flux-1-schnell", {"json": {"prompt": prompt, "steps": 6, **({"seed": seed} if seed else {})}})):
         try:
-            res = httpx.post(base + model, headers=head, timeout=60, **how)
+            res = stop.call(httpx.post, base + model, headers=head, timeout=60, **how)
             body = res.json()
             data = base64.b64decode((body.get("result") or {}).get("image") or "")
             im = Image.open(io.BytesIO(data)).convert("RGB")
@@ -224,7 +223,7 @@ def openverse(search: str):
     """Public-domain photos: [{"bytes", "ext", "credit"}]."""
     out = []
     try:
-        found = httpx.get("https://api.openverse.org/v1/images/", timeout=10, headers=AGENT,
+        found = stop.call(httpx.get, "https://api.openverse.org/v1/images/", timeout=10, headers=AGENT,
                           params={"q": search, "license": "cc0,pdm", "page_size": 10, "mature": "false"}).json().get("results", [])
     except (httpx.HTTPError, ValueError):
         return []
@@ -233,12 +232,12 @@ def openverse(search: str):
         try:
             if min(r.get("width") or 0, r.get("height") or 0) < 500 or not str(r.get("url", "")).startswith("https://"):
                 return None
-            img = httpx.get(r["url"], timeout=8, follow_redirects=True, headers=AGENT)
+            img = stop.call(httpx.get, r["url"], timeout=8, follow_redirects=True, headers=AGENT)
             Image.open(io.BytesIO(img.content)).verify()
             return {"bytes": img.content, "credit": f"{r.get('title')} / {r.get('creator')} / {r.get('foreign_landing_url')}"} if len(img.content) < 12_000_000 else None
         except (httpx.HTTPError, OSError, ValueError):
             return None
-    with ThreadPoolExecutor(5) as pool:
+    with stop.Pool(5) as pool:
         out = [r for r in pool.map(fetch, found[:6]) if r]
     return out[:5]
 
@@ -329,7 +328,7 @@ def find(pack, topic: str, search: str, scene: str, meaning: str, wanted=("video
                          "but the job, the action or the feeling must be plainly right.")
                 both = pexels(look), pixabay(look)
                 options = [o for pair in zip_longest(*both) for o in pair if o][:7]
-                with ThreadPoolExecutor(7) as pool:
+                with stop.Pool(7) as pool:
                     seen = [(o, t) for o, t in zip(options, pool.map(lambda o: _try_thumb(o["image"]), options)) if t]
                 while seen and tries < 4:
                     pick = judge(loose, [t for _, t in seen])
@@ -351,7 +350,7 @@ def find(pack, topic: str, search: str, scene: str, meaning: str, wanted=("video
                     ext = ".png" if data[:4] == b"\x89PNG" else ".jpg"
                     return {"file": clients.add_media(pack, topic + ext, data, tags, layout, "Generated picture"), "source": "generate", "checked": pick >= 0}
         elif source == "photo":
-            with ThreadPoolExecutor(6) as pool:
+            with stop.Pool(6) as pool:
                 options = [o for o in pool.map(_photo, pixabay(search, "photos")) if o] or openverse(search)
             pick = judge(meaning, [_thumb(o["bytes"]) for o in options])
             if pick is not None and pick >= 0:  # free photo archives are hit and miss: only with a yes from the judge
@@ -363,6 +362,6 @@ def find(pack, topic: str, search: str, scene: str, meaning: str, wanted=("video
 
 def _try_thumb(url):
     try:
-        return _thumb(httpx.get(url, timeout=10, follow_redirects=True, headers=AGENT).content)
+        return _thumb(stop.call(httpx.get, url, timeout=10, follow_redirects=True, headers=AGENT).content)
     except (httpx.HTTPError, OSError, ValueError, TypeError):
         return None

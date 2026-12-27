@@ -168,24 +168,41 @@ export const stayAwake = () => {
 
 const PART = 8 * 1024 * 1024;
 
+const cancelled = () => new DOMException('Cancelled.', 'AbortError');
+
+/** Waits for something, but not a moment longer once the user has cancelled. */
+const unless = (signal, promise) => {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(cancelled());
+  return new Promise((resolve, reject) => {
+    const quit = () => reject(cancelled());
+    signal.addEventListener('abort', quit, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', quit));
+  });
+};
+
+/** Removes a project that was cancelled while it was being made. */
+export const discardProject = (id) => apiFetch(`/api/projects/${id}/discard`, { method: 'POST' }).catch(() => {});
+
 /** Sends a video in pieces, three at a time. A piece that fails is sent again, so a weak connection does not start over. */
-async function sendInParts(form, onProgress) {
+async function sendInParts(form, onProgress, signal) {
   const file = form.get('file');
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   let next = 0;
   let sent = 0;
   const worker = async () => {
-    while (next < file.size) {
+    while (next < file.size && !signal?.aborted) {
       const from = next;
       next += PART;
       const piece = file.slice(from, from + PART);
       for (let tries = 1; ; tries += 1) {
         let status = 0;
         try {
-          const res = await apiFetch(`/api/upload-part/${id}?offset=${from}`, { method: 'POST', body: piece, headers: { 'Content-Type': 'application/octet-stream' } });
+          const res = await apiFetch(`/api/upload-part/${id}?offset=${from}`, { method: 'POST', body: piece, headers: { 'Content-Type': 'application/octet-stream' }, signal });
           status = res.status;
           if (res.ok) break;
         } catch { /* sent again below */ }
+        if (signal?.aborted) return;
         if (tries >= 6 || (status >= 400 && status < 500 && status !== 429)) throw new Error('The upload broke off. Check the internet connection and try again.');
         await wait(1500 * tries);
       }
@@ -194,36 +211,54 @@ async function sendInParts(form, onProgress) {
     }
   };
   await Promise.all([worker(), worker(), worker()]);
+  if (signal?.aborted) {
+    apiFetch(`/api/upload-part/${id}/drop`, { method: 'POST' }).catch(() => {});
+    throw cancelled();
+  }
   form.delete('file');
   form.append('uploaded', id);
   form.append('filename', file.name);
   form.append('size', file.size);
 }
 
-/** Starts a backend job and polls it to the end. `onProgress({stage, progress})` gets real progress. */
-export async function runJob(path, body, onProgress) {
+/**
+ * Starts a backend job and polls it to the end. `onProgress({stage, progress})` gets real progress.
+ * `signal` cancels it: the server stops working on it too, and an AbortError is thrown.
+ */
+export async function runJob(path, body, onProgress, signal) {
   const isForm = body instanceof FormData;
   const starting = path === '/api/process-video';
   if (starting) home = null;
   if (hosted) {
     // The studio is renewed before long work; a sleeping server is woken before a big upload.
-    const ready = studio ? await connect({ fresh: true }) : (await checkBackendHealth(null, 10000)).online || (await connect());
+    const ready = await unless(signal, studio ? connect({ fresh: true }) : checkBackendHealth(null, 10000).then((r) => r.online || connect()));
     if (!ready) throw new Error(studioNote || 'The server does not answer. Check the internet connection and try again.');
-    if (starting && body.get('file') instanceof File) await sendInParts(body, onProgress);
+    if (starting && body.get('file') instanceof File) await sendInParts(body, onProgress, signal);
   }
+  if (signal?.aborted) throw cancelled();
   if (starting) home = studio ? 'studio' : 'open';
+  let over = false; // a job that has ended is not cancelled any more
   let res;
+  const stopIt = (job) => apiFetch(`/api/jobs/${job}/cancel`, { method: 'POST' }).catch(() => {});
   try {
-    res = await apiFetch(path, {
+    const asked = apiFetch(path, {
       method: 'POST',
       body: isForm ? body : JSON.stringify(body),
       headers: isForm ? {} : { 'Content-Type': 'application/json' },
     });
-  } catch {
+    // Cancelled in the very moment it starts: the job is stopped as soon as its number is known.
+    if (signal) asked.then((r) => r.clone().json()).then((j) => { if (signal.aborted && j.job) stopIt(j.job); }).catch(() => {});
+    res = await unless(signal, asked);
+  } catch (e) {
+    if (signal?.aborted) throw e;
     throw new Error(hosted ? 'The connection to the server broke off. Check the internet connection and try again.'
       : 'Cannot reach the REELIX backend. Start it with START-LOCAL.bat, or set its address in Backend Settings.');
   }
   const started = await res.json().catch(() => ({}));
+  if (signal && started.job) {
+    if (signal.aborted) throw cancelled();
+    signal.addEventListener('abort', () => { if (!over) stopIt(started.job); }, { once: true });
+  }
   if (!res.ok || !started.job) {
     const detail = typeof started.detail === 'string' ? started.detail : `Backend error (${res.status}).`;
     throw new Error(detail);
@@ -233,7 +268,7 @@ export async function runJob(path, body, onProgress) {
   const began = Date.now();
   for (;;) {
     // Quick answers for quick jobs; on long ones the server needs its strength for the video.
-    await new Promise((r) => setTimeout(r, Date.now() - began > 15000 ? 1500 : 400));
+    await unless(signal, wait(Date.now() - began > 15000 ? 1500 : 400));
     let job;
     if (studio && Date.now() - kept > 4 * 60000) {
       kept = Date.now();
@@ -249,8 +284,10 @@ export async function runJob(path, body, onProgress) {
       if (e.fatal || Date.now() - answered > (hosted ? 120000 : 10000)) throw new Error(e.fatal ? e.message : 'Lost connection to the backend.', { cause: e });
       continue;
     }
-    if (job.status === 'error') throw new Error(job.error);
+    if (signal?.aborted) throw cancelled();
+    if (job.status === 'cancelled') throw cancelled();
+    if (job.status === 'error') { over = true; throw new Error(job.error); }
     onProgress?.({ stage: job.stage, progress: job.progress });
-    if (job.status === 'done') return job.result;
+    if (job.status === 'done') { over = true; return job.result; }
   }
 }

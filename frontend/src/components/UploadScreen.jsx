@@ -28,7 +28,7 @@ const TARGET_LANGUAGES = [
   'Chinese',
 ];
 
-export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProcessing, currentStage, progress, error }) {
+export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, title, isProcessing, currentStage, progress, error }) {
   const [selectedFile, setSelectedFile] = useState(null);
   const [spokenLang, setSpokenLang] = useState('Tamil');
   const [targetLang, setTargetLang] = useState('Tanglish');
@@ -333,7 +333,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
             </button>
           </>
         ) : (
-          <ProgressCard title={title || selectedFile?.name || 'Your video'} stage={currentStage} progress={progress} />
+          <ProgressCard title={title || selectedFile?.name || 'Your video'} stage={currentStage} progress={progress} onCancel={onCancel} />
         )}
       </div>
       {!isProcessing && <SavedProjects online={backendStatus === 'online'} clients={clients} onOpen={onOpenSaved} onCount={(n) => setHasSaved(n > 0)} />}

@@ -16,7 +16,7 @@ import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
 import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
-import { apiFetch, resolveMediaUrl, runJob, stayAwake } from './lib/api';
+import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
 import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
@@ -130,10 +130,10 @@ export default function App() {
   const preparing = useRef('');
 
   const repaired = useRef('');
-  const preparePlate = async (p, report, fresh = false) => {
+  const preparePlate = async (p, report, fresh = false, signal = undefined) => {
     const key = plateKeyOf(p);
     preparing.current = key;
-    const out = await runJob('/api/client-prepare', { job_id: p.job_id, plan: p.plan, options: p.options, fresh }, report);
+    const out = await runJob('/api/client-prepare', { job_id: p.job_id, plan: p.plan, options: p.options, fresh }, report, signal);
     if (preparing.current === key) setPlate({ key, url: resolveMediaUrl(out.url) });
   };
   useEffect(() => {
@@ -421,17 +421,21 @@ export default function App() {
   }, []);
 
   // Opens a project from the list on the upload page
+  const cancelling = useRef(null); // stops the upload or the opening that is running
+  const handleCancelLoading = () => cancelling.current?.abort();
+
   const handleOpenSaved = async (saved) => {
+    const { signal } = cancelling.current = new AbortController();
     setIsProcessingUpload(true);
     setUploadError(null);
     setUploadJob({ stage: 'Opening the project', progress: 0, title: saved.name });
     const report = (j) => setUploadJob({ ...j, title: saved.name });
     try {
-      const { style, name, ...data } = await runJob(`/api/projects/${saved.id}/open`, {}, report);
+      const { style, name, ...data } = await runJob(`/api/projects/${saved.id}/open`, {}, report, signal);
       if (data.client) {
         const list = await apiFetch('/api/clients').then((r) => r.json()).catch(() => []);
         data.clientName = list.find((c) => c.id === data.client)?.name || data.client;
-        await preparePlate({ ...data, plan: [] }, report);
+        await preparePlate({ ...data, plan: [] }, report, false, signal);
       }
       const look = style || DEFAULT_STYLE;
       kept.current = { job: data.job_id, state: editsOf(data, look, name) };
@@ -444,7 +448,7 @@ export default function App() {
       setMatte(null);
       setSelectedCaptionId(data.captions[0]?.id ?? null);
     } catch (err) {
-      setUploadError(err.message || 'This project could not be opened.');
+      if (err.name !== 'AbortError') setUploadError(err.message || 'This project could not be opened.');
     } finally {
       setIsProcessingUpload(false);
     }
@@ -452,6 +456,8 @@ export default function App() {
 
   // Upload → transcript → rough cut → captions
   const handleUploadStart = async (file, spokenLang, targetLang, settings, keyterms, client = '') => {
+    const { signal } = cancelling.current = new AbortController();
+    let made = null;
     setIsProcessingUpload(true);
     setUploadError(null);
     setUploadJob({ stage: 'Uploading', progress: 0 });
@@ -463,19 +469,22 @@ export default function App() {
       form.append('settings', JSON.stringify(settings));
       form.append('keyterms', keyterms || '');
       form.append('client', client);
-      const data = await runJob('/api/process-video', form, setUploadJob);
+      const data = await runJob('/api/process-video', form, setUploadJob, signal);
+      made = data.job_id;
       if (data.client) {
         const list = await apiFetch('/api/clients').then((r) => r.json()).catch(() => []);
         data.clientName = list.find((c) => c.id === data.client)?.name || data.client;
-        await preparePlate(data, setUploadJob);
+        await preparePlate(data, setUploadJob, false, signal);
       }
+      if (signal.aborted) throw new DOMException('Cancelled.', 'AbortError');
       openProject(data);
       setProjectName(file.name.replace(/\.[^/.]+$/, ''));
       setCurrentTime(0);
       setLeftTab('cuts');
       setSelectedCaptionId(data.captions[0]?.id ?? null);
     } catch (err) {
-      setUploadError(err.message || 'Video processing failed.');
+      if (err.name !== 'AbortError') setUploadError(err.message || 'Video processing failed.');
+      else if (made) discardProject(made);
     } finally {
       setIsProcessingUpload(false);
     }
@@ -907,6 +916,7 @@ export default function App() {
       <UploadScreen
         onUploadStart={handleUploadStart}
         onOpenSaved={handleOpenSaved}
+        onCancel={handleCancelLoading}
         title={uploadJob.title}
         isProcessing={isProcessingUpload}
         currentStage={uploadJob.stage}

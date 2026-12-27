@@ -19,11 +19,11 @@ import tempfile
 import threading
 import time
 import wave
-from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import numpy as np
 
+from services import stop
 from services.audio import get_ffmpeg_bin
 from services.keys import gemini_keys, get_key
 from services.spoken_specs import write_specs
@@ -54,11 +54,11 @@ def post_with_retry(url, *, attempts=4, timeout=180.0, **kw) -> dict:
     """POST that waits out rate limits / overloads and turns failures into readable errors."""
     for i in range(attempts):
         try:
-            res = httpx.post(url, timeout=httpx.Timeout(timeout, connect=20.0), **kw)
+            res = stop.call(httpx.post, url, timeout=httpx.Timeout(timeout, connect=20.0), **kw)
         except httpx.TransportError as e:
             if i == attempts - 1 or isinstance(e, httpx.ReadTimeout):  # a stuck model stays stuck: move on
                 raise SpeechError(f"network error: {e}") from e
-            time.sleep(1.5 * (i + 1))
+            stop.sleep(1.5 * (i + 1))
             continue
         if res.status_code == 200:
             return res.json()
@@ -68,7 +68,7 @@ def post_with_retry(url, *, attempts=4, timeout=180.0, **kw) -> dict:
             except ValueError:
                 wait = 2.0 * (2 ** i)
             if wait <= 30:
-                time.sleep(wait)
+                stop.sleep(wait)
                 continue
         try:
             err = res.json().get("error", {})
@@ -201,7 +201,7 @@ def _sarvam(wav_path, code, keyterms):
                   "end": None if w.get("end") is None else w["end"] + off} for w in out.get("words") or []]
         return _fill_missing(words, off, b / rate), out.get("language_code")
 
-    with ThreadPoolExecutor(4) as pool:
+    with stop.Pool(4) as pool:
         parts = list(pool.map(run, zip(points, points[1:])))
     langs = [lang for ws, lang in parts if ws and lang]
     return write_specs([w for ws, _ in parts for w in ws]), (max(set(langs), key=langs.count)[:2] if langs else code)

@@ -187,6 +187,29 @@ def job_status(job_id: str):
     return job
 
 
+_uploads = {}  # upload job → project it makes
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Ends a job: no more AI requests, no more rendering. An upload that was just finished is removed again."""
+    job = jobs.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="This job is not running any more.")
+    if job["status"] == "done" and job_id in _uploads:
+        pipeline.discard(_uploads[job_id])
+    return {"status": job["status"]}
+
+
+@app.post("/api/projects/{job_id}/discard")
+def discard_project(job_id: str):
+    """Removes a project that was cancelled while it was being made. One that was already worked on stays."""
+    try:
+        return {"removed": pipeline.discard(job_id)}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mts", ".3gp"}
 
 
@@ -206,6 +229,16 @@ async def upload_part(upload_id: str, offset: int, request: Request):
         out.seek(offset)
         async for piece in request.stream():
             out.write(piece)
+    return {"ok": True}
+
+
+@app.post("/api/upload-part/{upload_id}/drop")
+def drop_parts(upload_id: str):
+    """The upload was cancelled."""
+    try:
+        os.remove(part_file(upload_id))
+    except OSError:
+        pass  # nothing arrived yet, or a last piece is still being written: forget_old_parts() takes it
     return {"ok": True}
 
 
@@ -264,8 +297,10 @@ def process_video(
             raise HTTPException(status_code=400, detail=str(e))
         terms = [*pack.get("keyterms", []), *terms]
         spoken_language, target_language = pack.get("spoken", spoken_language), pack.get("target", target_language)
-    return {"job": jobs.start(pipeline.process, project_id, source, filename,
-                              spoken_language, target_language, options if isinstance(options, dict) else {}, terms, client or None)}
+    job = jobs.start(pipeline.process, project_id, source, filename,
+                              spoken_language, target_language, options if isinstance(options, dict) else {}, terms, client or None)
+    _uploads[job] = project_id
+    return {"job": job}
 
 
 class RecutRequest(BaseModel):

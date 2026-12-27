@@ -10,9 +10,8 @@ Elements point at words (w0..w1), not at seconds, so they stay in place when the
 """
 
 import re
-from concurrent.futures import ThreadPoolExecutor
 
-from services import clients, pictures
+from services import clients, pictures, stop
 from services.captions import display_word
 from services.llm import ask_json
 from services.tanglish import romanize
@@ -418,7 +417,7 @@ def make_plan(p, tmap):
         got = pictures.find(pack, e["query"], e["search"], e["scene"], e["meaning"])
         if got:
             e.update(file=got["file"], source=got["source"], unsure=not got["checked"])
-    with ThreadPoolExecutor(3) as pool:
+    with stop.Pool(3) as pool:
         list(pool.map(fill, empty[:4]))
     if any(not e.get("file") for e in empty):
         ready = pictures.sources()

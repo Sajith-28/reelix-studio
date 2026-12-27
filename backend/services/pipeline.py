@@ -7,9 +7,8 @@ import re
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
-from services import asr, captions as cap, cutter, roughcut
+from services import asr, captions as cap, cutter, roughcut, stop
 from services.audio import extract_audio, get_video_info
 from services.llm import ask_json
 from services.tanglish import dictionary, has_tamil
@@ -223,12 +222,12 @@ def ai_pass(words, wav_path, target, report, db=None, spoken="Tamil"):
     except asr.SpeechError:
         pass
     mistakes, fixes, engine, warning = [], [], None, None
-    extra = ThreadPoolExecutor(1)
+    extra = stop.Pool(1)
     listening = extra.submit(_second_listen, [dict(w) for w in words], wav_path, spoken, db)
     for at in range(0, len(words), BATCH):
         report("AI is listening for bloopers, this can take a minute or two", 0.45 + 0.2 * at / max(1, len(words)))
         chunk = words[at:at + BATCH]
-        with ThreadPoolExecutor(2) as pool:
+        with stop.Pool(2) as pool:
             spelling = pool.submit(ask_json, _spelling_prompt(chunk, at, target), None, 20.0, True)
             reply, who = ask_json(_review_prompt(chunk, at, target, bool(audio)), audio, patience=20 + len(chunk) * 0.08)
             spelled = spelling.result()[0] or {}
@@ -373,7 +372,36 @@ def view(p, cards=None, warnings=()):
     }
 
 
-def process(report, job_id, source, filename, spoken, target, settings, keyterms, client=None):
+def discard(job_id):
+    """Removes a project nobody wants: one that was cancelled while it was being made. One that was worked on is never touched."""
+    try:
+        if load(job_id).get("saved"):
+            return False
+    except ValueError:
+        pass  # cancelled before the project was written
+    for folder in (UPLOADS, TEMP, PROJECTS):
+        for path in glob.glob(os.path.join(folder, f"*{os.path.basename(_path(job_id))[:-5]}*")):
+            for _ in range(20):
+                try:
+                    os.remove(path)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:  # Windows: a tool that was just ended still holds the file for a moment
+                    time.sleep(0.1)
+    return True
+
+
+def process(report, job_id, *args):
+    """Upload → finished cut with captions. Cancelled on the way, it leaves nothing behind."""
+    try:
+        return _process(report, job_id, *args)
+    except stop.Stopped:
+        discard(job_id)
+        raise
+
+
+def _process(report, job_id, source, filename, spoken, target, settings, keyterms, client=None):
     path = os.path.join(UPLOADS, source)
     report("Reading the video", 0.02)
     info = get_video_info(path)

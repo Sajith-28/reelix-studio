@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from services import clients, roto, studio
+from services import clients, roto, stop, studio
 from services.audio import get_ffmpeg_bin, get_video_info
 
 WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24), (252, 240, 0), (0, 0, 0)
@@ -973,8 +973,8 @@ def _person_mattes(video, ranges, fps, cache, progress):
         net = ort.InferenceSession(roto.MODEL_PATH, opts, providers=["CPUExecutionProvider"])
         ratio, total, done = np.array([min(1.0, 512 / max(w, h))], np.float32), sum(b - a for a, b in todo), 0
         for a, b in todo:
-            p = subprocess.Popen([get_ffmpeg_bin(), "-v", "error", "-ss", f"{a / fps:.4f}", "-i", video, "-frames:v", str(b - a), "-vf",
-                                  f"scale={w}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+            p = stop.watch(subprocess.Popen([get_ffmpeg_bin(), "-v", "error", "-ss", f"{a / fps:.4f}", "-i", video, "-frames:v", str(b - a), "-vf",
+                                             f"scale={w}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE))
             state = [np.zeros([1, 1, 1, 1], np.float32)] * 4
             for n in range(a, b):
                 raw = p.stdout.read(w * h * 3)
@@ -988,6 +988,7 @@ def _person_mattes(video, ranges, fps, cache, progress):
                     progress(done / total)
             p.stdout.close()
             p.wait()
+            stop.check()  # a cancelled one is not complete and must not be kept
         with open(cache + ".tmp", "wb") as f:
             pickle.dump(have, f)
         os.replace(cache + ".tmp", cache)
@@ -1229,12 +1230,20 @@ def plate(p, video, out_path, tmap, options, report=lambda s, f: None):
            f"scale={W}:{H}:flags=area,format=gbrp{grade_filter(pack, options)},tpad=stop_mode=clone:stop_duration={extra},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
            "-map", "0:v:0", "-map", "0:a:0?", "-af", "apad", "-t", f"{total + extra:.4f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-g", "10", "-bf", "0",
            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", part]
-    with open(part + ".log", "wb") as log:
-        run = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
-        for line in run.stdout:
-            if line.startswith(b"out_time_us=") and line.strip()[12:].isdigit():
-                report("Preparing the live preview", min(1.0, int(line.strip()[12:]) / 1e6 / (total + extra)))
-        code = run.wait()
+    try:
+        with open(part + ".log", "wb") as log:
+            run = stop.watch(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log))
+            for line in run.stdout:
+                if line.startswith(b"out_time_us=") and line.strip()[12:].isdigit():
+                    report("Preparing the live preview", min(1.0, int(line.strip()[12:]) / 1e6 / (total + extra)))
+            code = run.wait()
+        stop.check()
+    except stop.Stopped:
+        run.wait()
+        for name in (part, part + ".log"):
+            if os.path.exists(name):
+                os.remove(name)
+        raise
     with open(part + ".log", encoding="utf-8", errors="ignore") as f:
         detail = f.read()[-400:]
     os.remove(part + ".log")

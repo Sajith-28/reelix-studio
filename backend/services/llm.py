@@ -4,8 +4,9 @@ import base64
 import json
 import re
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 
+from services import stop
 from services.asr import GROQ_URL, SpeechError, gemini_post, gemini_ready, post_with_retry
 from services.keys import gemini_keys, get_key
 
@@ -44,7 +45,7 @@ def _first_answer(ask, models, reasons, patience=25.0, together=1):
     after `patience` seconds without an answer; whichever replies first wins. `together` models start at once; the last one, a
     stopgap then, waits twice as long for them. Returns (answer, model).
     """
-    pool, waiting, queue = ThreadPoolExecutor(len(models)), {}, list(models)
+    pool, waiting, queue = stop.Pool(len(models)), {}, list(models)
     try:
         fresh = together
         while queue or waiting:
