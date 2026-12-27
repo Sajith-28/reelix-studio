@@ -49,7 +49,18 @@ for d in (UPLOADS_DIR, TEMP_DIR, EXPORTS_DIR):
     os.makedirs(d, exist_ok=True)
 
 app.mount("/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
-app.mount("/exports", StaticFiles(directory=EXPORTS_DIR), name="exports")
+
+
+class Downloads(StaticFiles):
+    """Finished videos are saved, not played: browsers ignore a link's `download` when the file is on another address than the page."""
+
+    def file_response(self, full_path, *args, **kw):
+        res = super().file_response(full_path, *args, **kw)
+        res.headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(full_path)}"'
+        return res
+
+
+app.mount("/exports", Downloads(directory=EXPORTS_DIR), name="exports")
 
 
 @app.get("/")
