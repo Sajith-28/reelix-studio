@@ -78,3 +78,54 @@ def test_words_drawn_apart_look_like_the_line(tmp_path):
             frames.append(f.astype(int))
         assert np.abs(frames[0] - frames[1]).max() <= 6
         assert t != 0.8 or np.abs(frames[0] - 110).max() > 60  # something was drawn at all
+
+
+def _line(fill, shadow="soft", text="Bro", only=None):
+    from services import clients, compositor
+    return compositor.Line(os.path.join(clients.FONTS, "Anton-Regular.ttf"), text, 120, fill, 1.0, shadow=shadow, only=only)
+
+
+def test_letters_have_light_and_depth():
+    """The client's colour in the middle, lighter at the top and deeper at the foot; a dark edge and shade around the letters."""
+    from services import compositor
+    ln = _line(compositor.LEAF)
+    solid = ln.alpha > 0.995
+    row = lambda y: (ln.ink[y] / np.maximum(ln.alpha[y], 1e-3)[:, None])[solid[y] & (ln.ink[y][:, 1] > 150)].mean(0)  # noqa: E731
+    high, middle, low = (row(int(ln.top + (ln.bottom - ln.top) * k)) for k in (0.12, 0.5, 0.88))
+    assert high[2] > middle[2] > low[2] and np.abs(middle - np.array(compositor.LIME)).max() < 24
+    below = ln.alpha[ln.bottom + 4, ln.left:ln.right].mean()
+    far = ln.alpha[min(ln.h - 1, ln.bottom + 45), ln.left:ln.right].mean()
+    assert below > 0.35 and far < 0.12
+
+
+def test_a_word_wears_the_colours_of_its_whole_line():
+    from services import compositor
+    text = "Gyu ace"  # the second word has neither a capital nor a tail
+    whole, word = _line(compositor.LEAF, text=text), _line(compositor.LEAF, text=text, only=(4, 7))
+    assert np.array_equal(whole.col, word.col)
+
+
+def test_every_shadow_can_be_drawn():
+    from services import compositor
+    for shadow in ("soft", "block", "hard", "none"):
+        ln = _line(compositor.SUN, shadow)
+        assert ln.ink.shape[:2] == ln.alpha.shape and np.isfinite(ln.ink).all() and 0 <= ln.alpha.min() and ln.alpha.max() <= 1.0001
+        assert (ln.ink <= 255.5 * np.maximum(ln.alpha, 1e-3)[..., None] + 1).all()  # premultiplied: never brighter than white
+
+
+def test_splitting_a_line_in_another_font_moves_nothing(tmp_path):
+    from services import clients, compositor
+    d = tmp_path / "demo"
+    d.mkdir()
+    pack = {"id": "demo", "name": "Demo", "path": str(d), "handles": {"follow": "F", "followed": "F"}, "options": {}}
+    st = compositor.Studio(pack, {"spec_style": "gold"}, 540, 960, 30.0, 5.0)
+    look = {"font": "Anton:400"}
+    assert clients.font_file(pack, look["font"])
+    one = {"id": "a", "type": "model", "text": "M1 Pro", "start": 0.0, "end": 2.4, "parts": {"text": look}}
+    two = {**one, "split": ["text"], "parts": {"text": look, "text.0": look, "text.1": look}}
+    frames = []
+    for e in (one, two):
+        f = np.full((960, 540, 3), 110, np.uint8)
+        st.title(f, e, 1.5)
+        frames.append(f.astype(int))
+    assert np.abs(frames[0] - frames[1]).max() <= 12

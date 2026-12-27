@@ -25,13 +25,16 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
 from services import clients, roto, stop, studio
 from services.audio import get_ffmpeg_bin, get_video_info
 
 WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24), (252, 240, 0), (0, 0, 0)
-PALE, GOLD = ((255, 255, 246), (253, 243, 62)), ((255, 255, 250), (253, 214, 118))
+# The client's colours as light falls on them, from the top of the letters to their foot; the colour itself is in the middle.
+SNOW, LEAF = ((255, 255, 255), (255, 255, 255), (222, 227, 235)), ((226, 255, 142), LIME, (126, 222, 26))
+FLAME, SUN = ((255, 92, 62), RED, (190, 8, 12)), ((255, 252, 150), YELLOW, (246, 186, 0))
+PALE, GOLD = ((255, 255, 246), (255, 246, 142), (245, 200, 44)), ((255, 252, 226), (254, 222, 134), (222, 152, 44))
 BASE_ZOOM, TALK_ZOOM, OPEN_ZOOM, CLOSE_ZOOM, CARD_ZOOM = 1.0, 1.135, 1.14, 1.22, 1.45
 
 
@@ -81,8 +84,14 @@ class Line:
         self.w, self.h, self.base, self.shear = w, h, base, shear
         self.letters, m = [], np.zeros((h, w), np.float32)
         room = int(0.4 * s + shear * (asc + desc)) + 2
+        head, foot = h, 0  # of the whole line, also when only a word of it is drawn: the colours run over all of it alike
         for i, (ch, cx) in enumerate(zip(text, starts)):
-            if ch.isspace() or (only and not only[0] <= i < only[1]):
+            if ch.isspace():
+                continue
+            if isinstance(fill[0], tuple):
+                box = font.getbbox(ch)
+                head, foot = min(head, pad + box[1]), max(foot, pad + box[3])
+            if only and not only[0] <= i < only[1]:
                 continue
             left = int(cx) - room
             one = Image.new("L", (int(advance[i]) + 2 * room, h), 0)
@@ -99,8 +108,8 @@ class Line:
         self.top, self.bottom = (int(rows[0]), int(rows[-1])) if len(rows) else (pad, base)
         self.left, self.right = (int(cols[0]), int(cols[-1])) if len(cols) else (0, w)
         if isinstance(fill[0], tuple):  # vertical gradient across the letters
-            t = np.clip((np.arange(h) - self.top) / max(1, self.bottom - self.top), 0, 1)[:, None]
-            self.col = (np.array(fill[0], np.float32) * (1 - t) + np.array(fill[1], np.float32) * t).astype(np.float32)[:, None, :]
+            t, steps = np.clip((np.arange(h) - head) / max(1, foot - head), 0, 1), np.linspace(0, 1, len(fill))
+            self.col = np.stack([np.interp(t, steps, [c[i] for c in fill]) for i in range(3)], axis=1).astype(np.float32)[:, None, :]
         else:
             self.col = np.full((1, 1, 3), fill, np.float32)
         self.ink, self.alpha = self._dress(m)
@@ -112,33 +121,57 @@ class Line:
         if x1 > x0 and y1 > y0:
             np.maximum(sheet[y0:y1, x0:x1], g[y0 - y:y1 - y, x0 - x:x1 - x], out=sheet[y0:y1, x0:x1])
 
+    @staticmethod
+    def _moved(m, dx, dy):
+        """The map moved by a part of a pixel or more, to the right and down."""
+        if float(dx).is_integer() and float(dy).is_integer() and abs(dx) < m.shape[1] and abs(dy) < m.shape[0]:
+            return np.roll(np.roll(m, int(dy), 0), int(dx), 1)
+        return cv2.warpAffine(m, np.float32([[1, 0, dx], [0, 1, dy]]), (m.shape[1], m.shape[0]), flags=cv2.INTER_LINEAR)
+
+    @staticmethod
+    def _haze(m, sigma):
+        """A wide blur, done on a smaller copy: nobody can tell, and it takes a tenth of the time."""
+        f = int(sigma / 2.5)
+        if f < 2:
+            return cv2.GaussianBlur(m, (0, 0), max(0.5, sigma))
+        small = cv2.resize(m, (max(2, m.shape[1] // f), max(2, m.shape[0] // f)), interpolation=cv2.INTER_AREA)
+        return cv2.resize(cv2.GaussianBlur(small, (0, 0), sigma / f), (m.shape[1], m.shape[0]), interpolation=cv2.INTER_LINEAR)
+
     def _dress(self, m):
-        """Colour and shadow for a coverage map, so letters on the move carry a true shadow of their own."""
+        """Colour, edges and shadow for a coverage map, so letters on the move carry a true shadow of their own."""
         s, shadow = self.size, self.shadow
+        if shadow == "none":
+            return self.col * m[..., None], m
+        solid = None
         if shadow == "block":  # solid extrusion: outline plus a stack of offsets to the lower right
             n = max(2, int(round(s * 0.055)))
             edge = max(1, int(round(s * 0.022)))
-            body = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (edge * 2 + 1, edge * 2 + 1)))
-            under = body.copy()
-            for k in range(1, n + 1):
-                np.maximum(under, np.roll(np.roll(body, k, 0), k, 1), out=under)
-            dark = (12, 10, 10)
+            solid = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (edge * 2 + 1, edge * 2 + 1)))
+            dark = (14, 11, 10)
         elif shadow == "hard":
-            n = max(2, int(round(s * 0.045)))
-            under = m.copy()
+            n, solid, dark = max(2, int(round(s * 0.04))), m, (74, 6, 8)
+        if solid is not None:
+            body = solid.copy()
             for k in range(1, n + 1):
-                np.maximum(under, np.roll(np.roll(m, k, 0), k, 1), out=under)
-            under *= 0.86
-            dark = (40, 14, 10)
-        elif shadow == "none":
-            under, dark = np.zeros_like(m), BLACK
+                np.maximum(body, np.roll(np.roll(solid, k, 0), k, 1), out=body)
         else:
-            off = max(1, int(round(s * 0.035)))
-            near = cv2.GaussianBlur(np.roll(np.roll(m, off, 0), off, 1), (0, 0), max(0.6, s * 0.018))
-            far = cv2.GaussianBlur(np.roll(m, off * 2, 0), (0, 0), max(1.0, s * 0.07))
-            under, dark = np.maximum(near * 0.85, far * 0.45), BLACK
-        rest = under * (1 - m)
-        return self.col * m[..., None] + np.array(dark, np.float32) * rest[..., None], m + rest
+            body, dark = m, BLACK
+        # A crisp dark edge, a soft shadow close by and a wide shade: readable on a white shirt and calm on a dark one.
+        near = self._haze(self._moved(body, s * 0.012, s * 0.026), s * 0.02)
+        soft = self._haze(self._moved(body, s * 0.012, s * 0.05), s * 0.055)
+        wide = self._haze(self._moved(body, 0, s * 0.065), s * 0.1)
+        shade = 1 - (1 - near * 0.6) * (1 - soft * 0.42) * (1 - wide * 0.4)
+        # Light from above: a bright upper edge and a darker lower one, inside the letters so that their shape stays the same.
+        e = max(0.5, s * 0.012)
+        up, down = np.clip(m - self._moved(m, 0, e), 0, 1)[..., None], np.clip(m - self._moved(m, 0, -e), 0, 1)[..., None]
+        ink = self.col * m[..., None]
+        ink += (255 * m[..., None] - ink) * up * 0.7
+        ink *= 1 - 0.34 * down
+        alpha = m
+        if solid is not None:
+            under = body * (1 - m)
+            ink, alpha = ink + np.array(dark, np.float32) * under[..., None], m + under
+        return ink.astype(np.float32), (alpha + shade * (1 - alpha)).astype(np.float32)
 
     def moment(self, t, left, pace=1.0):
         """
@@ -154,8 +187,8 @@ class Line:
             u, v = min(1.0, (t - enter * i) / IN), min(1.0, (left - leave * (last - i)) / OUT)
             if u <= 0 or v <= 0:
                 continue
-            away, gone = 1 - glide(u), (1 - v) ** 2
-            top, soft = y + self.size * (0.42 * away - 0.3 * gone), self.size * (0.055 * away + 0.045 * gone)
+            away, gone = 1 - glide(u) - 0.18 * u * math.sin(math.pi * u), (1 - v) ** 2  # a little past its place, then softly back
+            top, soft = y + self.size * (0.42 * away - 0.3 * gone), self.size * (0.055 * max(0.0, away) + 0.045 * gone)
             if soft > 0.35:
                 r = int(soft * 2.6) + 1
                 g = cv2.GaussianBlur(cv2.copyMakeBorder(g, r, r, r, r, cv2.BORDER_CONSTANT), (0, 0), soft)
@@ -453,12 +486,16 @@ class Studio:
         words = [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
         pieces = [(f"{key}.{i}", w) for i, w in enumerate(words)] if len(words) > 1 and key in (e.get("split") or ()) else [(key, None)]
         t, left = self.now - wait, self.life - self.now
+        if len(pieces) > 1:  # the words stand where the line has them in the font chosen for the line, so splitting it moves nothing
+            row = self.lettering(e, key, key, role, text, size, fill, None, **kw)
+            x += (whole.left + whole.right - row.left - row.right) / 2
+            y += (whole.top + whole.bottom - row.top - row.bottom) / 2
         for name, span in pieces:
             if self.only is not None and name != self.only:
                 continue
             q = (e.get("parts") or {}).get(name) or {}
             g = min(4.0, max(0.2, float(q.get("size") or 1)))
-            own = whole if span is None else self.make(role, text, size, fill, only=span, **kw)
+            own = whole if span is None else self.lettering(e, key, key, role, text, size, fill, span, **kw)
             ln = self.lettering(e, key, name, role, text, size, fill, span, g, **kw)
             mx = x + (own.left + own.right) / 2 + float(q.get("dx") or 0) * self.W * self.grow
             my = y + (own.top + own.bottom) / 2 + float(q.get("dy") or 0) * self.H * self.grow
@@ -497,18 +534,18 @@ class Studio:
             size = self.fit(role, bottom, 184 if e.get("thin") else 162, 890)
             lead = 0.55 * size * self.k
             low = 0.755 * H + lead * 0.5 + size * self.k * 0.2
-            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), RED if red else WHITE, low - lead, shadow="hard" if red else "soft", climb=rise)
-            self.put(frame, e, "bottom", role, bottom, size, LIME, low, wait=(0.07 if rise else 0.14) * self.pace, climb=rise)
+            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead, shadow="hard" if red else "soft", climb=rise)
+            self.put(frame, e, "bottom", role, bottom, size, LEAF, low, wait=(0.07 if rise else 0.14) * self.pace, climb=rise)
         elif kind == "accent":
-            self.put(frame, e, "bottom", "Italic", e["bottom"], self.fit("Italic", e["bottom"], 171, 890), LIME, 0.735 * H)
+            self.put(frame, e, "bottom", "Italic", e["bottom"], self.fit("Italic", e["bottom"], 171, 890), LEAF, 0.735 * H)
         elif kind == "price":
             y = 0.182 if e.get("behind") else 0.66
-            self.put(frame, e, "top", "ThinRoman", e["top"], 262, WHITE, y * H)
-            self.put(frame, e, "bottom", "Heavy", e["bottom"], self.fit("Heavy", e["bottom"], 226, 830), RED, (y + 0.105) * H, wait=0.12 * self.pace, shadow="hard")
+            self.put(frame, e, "top", "ThinRoman", e["top"], 262, SNOW, y * H)
+            self.put(frame, e, "bottom", "Heavy", e["bottom"], self.fit("Heavy", e["bottom"], 226, 830), FLAME, (y + 0.105) * H, wait=0.12 * self.pace, shadow="hard")
         elif kind == "model":
             gold = self.o.get("spec_style") != "lime"
             role = "Wide" if gold else "Heavy"
-            self.put(frame, e, "text", role, e["text"], self.fit(role, e["text"], 196 if gold else 225, 760), YELLOW,
+            self.put(frame, e, "text", role, e["text"], self.fit(role, e["text"], 196 if gold else 225, 760), SUN,
                      (0.186 if e.get("behind") else 0.695) * H, shadow="block", shear=0.2 if gold else 0.17, tracking=-0.02 if gold else 0.03)
         elif kind == "specs":
             self.specs(frame, e, t)
@@ -540,16 +577,17 @@ class Studio:
 
     @lru_cache(maxsize=16)
     def hand(self, angle, grow=1.0):
+        wave = "\U0001F44B" + ("\U0001F3FB" if features.check("raqm") else "")  # without it Pillow draws the skin tone as a square of its own
         try:
             f = ImageFont.truetype(os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "Fonts", "seguiemj.ttf"), 218)
             im = Image.new("RGBA", (330, 330), (0, 0, 0, 0))
-            ImageDraw.Draw(im).text((165, 165), "\U0001F44B\U0001F3FB", font=f, embedded_color=True, anchor="mm")
+            ImageDraw.Draw(im).text((165, 165), wave, font=f, embedded_color=True, anchor="mm")
         except OSError:
             im = Image.new("RGBA", (330, 330), (0, 0, 0, 0))
             try:  # Linux: this font has its pictures in one size only
                 f = ImageFont.truetype("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", 109)
                 small = Image.new("RGBA", (165, 165), (0, 0, 0, 0))
-                ImageDraw.Draw(small).text((82, 82), "\U0001F44B\U0001F3FB", font=f, embedded_color=True, anchor="mm")
+                ImageDraw.Draw(small).text((82, 82), wave, font=f, embedded_color=True, anchor="mm")
                 im = small.resize((330, 330), Image.LANCZOS)
             except OSError:
                 pass
@@ -565,7 +603,7 @@ class Studio:
                 size = self.fit("Wide", txt, 122 if "Core" in txt else (134 if i == 0 else 172), 900)
                 rows.append((f"line{i}", ("Wide", txt, size, PALE), {"shear": 0.2, "tracking": -0.02}, ln["at"] - e["start"]))
             else:
-                rows.append((f"line{i}", ("Heavy", txt, self.fit("Heavy", txt, 168 if i == 0 else 195, 830), LIME), {}, ln["at"] - e["start"]))
+                rows.append((f"line{i}", ("Heavy", txt, self.fit("Heavy", txt, 168 if i == 0 else 195, 830), LEAF), {}, ln["at"] - e["start"]))
         rows = [r for r in rows if r[1][1].strip()]
         lines = [self.make(*what, **how) for _, what, how, _ in rows]
         gap = 0.012 * self.H * self.grow
