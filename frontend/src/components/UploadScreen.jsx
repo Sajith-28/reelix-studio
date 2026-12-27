@@ -7,7 +7,7 @@ import { useState, useEffect } from 'react';
 import ProgressCard from './ProgressCard';
 import BackendSettingsModal from './BackendSettingsModal';
 import SavedProjects from './SavedProjects';
-import { apiFetch, checkBackendHealth } from '../lib/api';
+import { apiFetch, connect } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
 const TARGET_LANGUAGES = [
@@ -43,9 +43,9 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
 
   const refreshBackendHealth = async () => {
     setBackendStatus('checking');
-    const res = await checkBackendHealth();
-    setBackendStatus(res.online ? 'online' : 'offline');
-    if (res.online) {
+    const online = await connect();
+    setBackendStatus(online ? 'online' : 'offline');
+    if (online) {
       apiFetch('/api/clients').then((r) => (r.ok ? r.json() : [])).then(setClients).catch(() => setClients([]));
       apiFetch('/api/engines').then((r) => (r.ok ? r.json() : null)).then(setEngines).catch(() => setEngines(null));
     }
@@ -54,6 +54,13 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, title, isProc
   useEffect(() => {
     refreshBackendHealth();
   }, []);
+
+  // Never stay "offline": keep looking until the server is back.
+  useEffect(() => {
+    if (backendStatus !== 'offline') return undefined;
+    const timer = setTimeout(refreshBackendHealth, 5000);
+    return () => clearTimeout(timer);
+  }, [backendStatus]);
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files[0]) {

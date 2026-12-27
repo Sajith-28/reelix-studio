@@ -16,7 +16,7 @@ import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
 import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
-import { apiFetch, resolveMediaUrl, runJob } from './lib/api';
+import { apiFetch, resolveMediaUrl, runJob, stayAwake } from './lib/api';
 import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
@@ -116,6 +116,8 @@ export default function App() {
   // Roto text: the person matte for the lines flagged `behind`
   const [matte, setMatte] = useState(null); // { key, url, notice }
   const [rotoJob, setRotoJob] = useState(null);
+  const editing = Boolean(project);
+  useEffect(() => (editing ? stayAwake() : undefined), [editing]);
 
   // Client edits play one clean video; titles, pictures and logo are drawn over it live, so nothing has to be re-rendered.
   const isClient = Boolean(project?.client);
