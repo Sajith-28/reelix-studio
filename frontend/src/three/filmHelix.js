@@ -26,7 +26,7 @@ const LENGTH = 9.4;
 const ease = (from, to, rate, dt) => from + (to - from) * (1 - Math.exp(-rate * dt));
 
 /** One film frame: perforated edges and a picture window. White where the instance colour should shine. */
-function filmTexture() {
+export function filmTexture() {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 176;
@@ -55,7 +55,7 @@ function filmTexture() {
   return t;
 }
 
-function playGeometry() {
+export function playGeometry() {
   const s = new THREE.Shape();
   const r = 0.16;
   const p = [[-0.5, 0.66], [0.72, 0], [-0.5, -0.66]].map(([a, b]) => new THREE.Vector2(a, b));
@@ -73,7 +73,7 @@ function playGeometry() {
   return g;
 }
 
-function glowTexture() {
+export function glowTexture() {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const x = c.getContext('2d');

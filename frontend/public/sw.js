@@ -7,6 +7,6 @@ self.addEventListener('notificationclick', (event) => {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const page = pages.find((p) => p.url === event.notification.data?.page) || pages[0];
     if (page) await page.focus();
-    else await self.clients.openWindow('/');
+    else await self.clients.openWindow('/studio');
   })());
 });

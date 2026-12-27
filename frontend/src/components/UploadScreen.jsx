@@ -13,6 +13,7 @@ import StyleChoice from './StyleChoice';
 import LookChoice from './LookChoice';
 import StudioCode from './StudioCode';
 import VideosLeft from './VideosLeft';
+import { goHome } from '../lib/route';
 import { apiFetch, connect, serverInfo, signedIn, signOut, whoAmI } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
@@ -106,7 +107,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
       <div className="leaks" aria-hidden="true" />
 
       <header className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 flex items-center justify-between gap-3">
-        <Logo />
+        <button type="button" onClick={() => { if (!isProcessing) goHome(); }} disabled={isProcessing} aria-label="REELIX, to the first page" className="cursor-pointer disabled:cursor-default"><Logo /></button>
         <div className="flex items-center gap-2 min-w-0">
         {signedIn() && !isProcessing && <button type="button" onClick={signOut} title={whoAmI() === 'password' ? 'Signed in with the backup password' : `Signed in as ${whoAmI()}`} className="shrink-0 h-9 px-3.5 rounded-full border border-slate-600 bg-slate-900/70 hover:bg-slate-800 text-sm font-bold text-slate-100 cursor-pointer">Sign out</button>}
         <button
