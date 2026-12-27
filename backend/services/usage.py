@@ -171,8 +171,8 @@ def left(strong, keys):
     best = int(both if both * small <= steady else others / review)
     # Nobody understands a number that grows by making a video: it goes down by one for each, or by more when the AI is nearly used up
     told = d.get("told")
-    if told and best and told[0] - (d["made"] - told[1]) >= 3:
-        best = min(best, told[0] - (d["made"] - told[1]))
+    if told and best:  # as long as one is possible it says so, whatever was said before
+        best = min(best, max(1, told[0] - (d["made"] - told[1])))
     if told != [best, d["made"]]:
         _change(lambda x: x.update(told=[best, x["made"]]))
     out = {"videos": best, "best": best, "made": d["made"], "resets": int(_google_day()[1] * 1000), "bound": "ai", "cloud": None}
@@ -182,8 +182,8 @@ def left(strong, keys):
         each = (3 * FIRST_CLOUD + share) / (3 + c["videos"])
         more = int((1 - share) / each)
         said = c.get("told")  # as above: down with every video, never up
-        if said and more and said[0] - (c["videos"] - said[1]) >= 3:
-            more = min(more, said[0] - (c["videos"] - said[1]))
+        if said and more:
+            more = min(more, max(1, said[0] - (c["videos"] - said[1])))
         if said != [more, c["videos"]]:
             _change(lambda x: x["cloud"].update(told=[more, x["cloud"]["videos"]]))
         out["cloud"] = {"used": round(share, 3), "videos": more}

@@ -98,7 +98,7 @@ def test_the_cloud_number_goes_down_with_every_video_as_well(monkeypatch):
         usage.video(usage.before())
         seen.append(("a", 5000 + 20 * n, 40000 + 60 * n))
         said.append(left()["videos"])
-    assert all(a > b for a, b in zip(said, said[1:])), said
+    assert all(a > b or a == b == 1 for a, b in zip(said, said[1:])) and said[-1] >= 1, said
 
 
 def test_a_full_disk_costs_nobody_a_video(monkeypatch):
