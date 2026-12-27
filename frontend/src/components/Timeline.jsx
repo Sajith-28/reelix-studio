@@ -4,11 +4,12 @@
  * their own. The arithmetic lives in lib/timeline.js; every change goes up through the on… props, so undo and saving see it.
  */
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { clock, moveBy, nearest, pack, paint, pendingOf, piecesOf, recordingOf, ruler, seamsOf, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo, withJoins } from '../lib/timeline';
+import { clock, JOINS, MOVES, moveBy, movesOf, nearest, pack, paint, pendingOf, piecesOf, recordingOf, ruler, seamsOf, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo, withJoins, withMoves } from '../lib/timeline';
 import ClipEffects from './ClipEffects';
 import FilmStrip from './FilmStrip';
 import InsertTools, { ClipTools } from './InsertTools';
-import Transitions from './Transitions';
+import EffectPanel from './EffectPanel';
+import { OVERLAY_MOVES } from '../lib/inserts';
 
 const RULER = 24;
 const ROW = 29;
@@ -54,7 +55,7 @@ export default function Timeline({
   project, items = [], titles = false, duration = 0, currentTime = 0, isPlaying = false, clockRef, videoUrl,
   selected = null, onSelect, clip = null, onClip, onSeek, onPause,
   onTreat, onClipPreview, onJoin, onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
-  insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, onVoice, onJoins, onPlay, busy = false, // insert: { kind, e } of the chosen picture or sound
+  insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, onVoice, onJoins, onMoves, onPlay, busy = false, // insert: { kind, e } of the chosen picture or sound
   onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onCopy, onPaste, onCut, snip = null, many, onShortcuts, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
   const fps = project.fps || 30;
@@ -508,11 +509,17 @@ export default function Timeline({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [project.segments, project.recordings, project.joins, canCut]);
   const [seamAt, setSeamAt] = useState(null); // the first frame of the clip that comes in
-  const [pace, setPace] = useState(0.5);
+  const [pace, setPace] = useState(0.8); // seconds of the next transition
+  const [moving, setMoving] = useState(null); // 'in' or 'out' while the animations of the chosen clip or overlay are open
+  const [ease, setEase] = useState(0.6); // seconds of the next animation
   const seam = seamAt === null ? null : seams.find((s) => s.first === seamAt) || null;
-  const openSeam = (s) => { setEffects(false); setSeamAt(s.first); if (s.wish) setPace([0.3, 0.5, 0.9].reduce((a, b) => (Math.abs(b - s.wish / fps) < Math.abs(a - s.wish / fps) ? b : a))); onPause(); onSeek(clamp(s.time, 0, total)); };
+const openSeam = (s) => { setEffects(false); setMoving(null); setSeamAt(s.first); onPause(); onSeek(clamp(s.time, 0, total)); };
+  const openMoves = () => { setEffects(false); setSeamAt(null); setMoving(moving ? null : 'in'); };
+  const clipMoves = piece && canCut ? movesOf(project, piece.a) : null;
   const seamOf = (p) => seams.find((s) => Math.abs(s.time - p.start) < 0.5 / fps);
   useEffect(() => { if (!clip) setEffects(false); }, [clip]);
+  const chosenThing = insert ? `insert ${insert.e.id}` : clip ? 'clip' : null;
+  useEffect(() => { if (!chosenThing) setMoving(null); }, [chosenThing]);
   useEffect(() => {
     if (!menu && !help) return undefined;
     const close = (e) => { if (e.type === 'keydown' ? e.key === 'Escape' : !e.target.closest?.('[data-menu]')) { setMenu(null); setHelp(false); } };
@@ -538,7 +545,7 @@ export default function Timeline({
     const m = recordingOf(project, p.a);
     const quiet = soundOf(sound, p).silent;
     openMenu(e, [...(!m?.silent && !m?.photo && (m?.id !== 'main' || !titles) ? [[titles ? 'Generate titles from its speech' : 'Generate captions', () => onClipCaptions(p)]] : []), ['Split at the playhead', onSplit, 'S'],
-      ['Speed, zoom, colour', () => setEffects(true)], ...(seamOf(p) ? [['Transition before this clip', () => openSeam(seamOf(p))]] : []), ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
+      ['Animation in and out', () => { setSeamAt(null); setMoving('in'); }], ['Speed, zoom, colour', () => setEffects(true)], ...(seamOf(p) ? [['Transition before this clip', () => openSeam(seamOf(p))]] : []), ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
       ...(pieces.length > 1 && !p.gone ? [['Put it on a line of its own', () => onLift(p, { kind: 'video', line: videos.used, start: p.start })]] : []),
       [quiet ? 'Turn its sound on' : 'Mute its sound', () => onVideo({ sound: setLevel(sound, p, quiet ? 1 : 0) })], ['Add a video or photo after it', () => onAddToLine(p.end)], [p.gone ? 'Bring back' : 'Delete clip', () => onToggleClip(p), 'Del']]);
   };
@@ -680,13 +687,45 @@ export default function Timeline({
 
       {piece && canCut && !insert && (
         <ClipTools piece={piece} index={at} count={pieces.length} recording={recording} silent={heardNow.silent} level={heardNow.level} client={titles} busy={busy} seconds={piece.gone ? piece.end - piece.start : (piece.to - piece.from + piece.before + piece.after) / fps}
-          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} onEffects={() => { setSeamAt(null); setEffects(!effects); }} effects={effects} onJoin={seamOf(piece) && (() => openSeam(seamOf(piece)))} />
+          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} onEffects={() => { setSeamAt(null); setMoving(null); setEffects(!effects); }} effects={effects} onMoves={openMoves} moving={Boolean(moving)} onJoin={seamOf(piece) && (() => openSeam(seamOf(piece)))} />
       )}
       {effects && piece && canCut && !insert && <ClipEffects key={piece.a} made={recording?.made} seconds={(piece.to - piece.from) / fps} onPreview={(how) => onClipPreview(how && { ...how, start: piece.start, end: piece.end })} onApply={(how) => { setEffects(false); onTreat(piece, how); }} onClose={() => setEffects(false)} />}
-      {seam && <Transitions seam={seam} count={seams.length} any={seams.some((s) => s.kind)} fps={fps} pace={pace} busy={busy} onClose={() => setSeamAt(null)} onPlay={() => onPlay(Math.max(0, seam.time - 1))}
-        onPace={(v) => { setPace(v); if (seam.kind) onJoins(withJoins(project, [seam], seam.kind, v), seam.time); }}
-        onPick={(kind) => onJoins(withJoins(project, [seam], kind, pace), seam.time)} onAll={() => onJoins(withJoins(project, seams, seam.kind, pace), seam.time)} />}
-      {insert && <InsertTools kind={insert.kind} e={insert.e} client={titles} busy={busy} onChange={onInsert} onReplace={onReplace} onCaptions={onCaptions} />}
+      {seam && (
+        <EffectPanel title="Transition" mark="transition" groups={JOINS} file={(id) => `join-${id}`} chosen={seam.kind} busy={busy} seconds={seam.kind ? seam.wish / fps : pace} most={Math.min(3, Math.max(0.3, Math.floor(seam.most * 10) / 10))}
+          note={seam.kind && seam.frames / fps < seam.wish / fps - 0.06 ? `Only ${(seam.frames / fps).toFixed(1)} s fit here, because one of the clips is short.` : ''} onClose={() => setSeamAt(null)}
+          onLength={(v) => { setPace(v); if (seam.kind) onJoins(withJoins(project, [seam], seam.kind, v), seam.time); }} onPick={(kind) => onJoins(withJoins(project, [seam], kind, seam.kind ? seam.wish / fps : pace), seam.time)}>
+          {(look) => <>
+            <button type="button" onClick={() => onPlay(Math.max(0, seam.time - 1 - seam.frames / fps / 2))} disabled={busy} className={look(false)}>▶ Play it</button>
+            {seams.length > 1 && (seam.kind || seams.some((x) => x.kind)) && <button type="button" onClick={() => onJoins(withJoins(project, seams, seam.kind, seam.wish / fps), seam.time)} disabled={busy} className={look(false)}>{seam.kind ? `Use on all ${seams.length} cuts` : 'Remove from all cuts'}</button>}
+          </>}
+        </EffectPanel>
+      )}
+      {moving && piece && canCut && !insert && clipMoves && (() => {
+        const mine = clipMoves[moving];
+        const at = moving === 'in' ? piece.start : Math.max(piece.start, piece.end - (mine.seconds || ease) - 0.4);
+        const make = (kind, long, all) => onMoves(withMoves(project, piece.a, moving, kind, long, all), at);
+        return (
+          <EffectPanel title="Animation of this clip" mark="moves" groups={moving === 'in' ? MOVES : OUT_MOVES} file={(id) => `${moving}-${id}`} tabs={[['in', 'Comes in'], ['out', 'Goes out']]} tab={moving} onTab={setMoving} chosen={mine.kind} busy={busy} least={0.1}
+            seconds={mine.kind ? mine.seconds : ease} most={Math.min(3, Math.max(0.3, Math.floor(clipMoves.long * 10) / 10))} note={clipMoves.joined[moving] ? 'There is a transition at this end. It is shown instead of the animation.' : ''} onClose={() => setMoving(null)}
+            onLength={(v) => { setEase(v); if (mine.kind) make(mine.kind, v); }} onPick={(kind) => make(kind, mine.kind ? mine.seconds : ease)}>
+            {(look) => <>
+              <button type="button" onClick={() => onPlay(Math.max(0, at - (moving === 'in' ? 0.5 : 0)))} disabled={busy} className={look(false)}>▶ Play it</button>
+              {pieces.length > 1 && mine.kind && <button type="button" onClick={() => make(mine.kind, mine.seconds, true)} disabled={busy} className={look(false)}>Use on all {pieces.length} clips</button>}
+            </>}
+          </EffectPanel>
+        );
+      })()}
+      {moving && insert?.kind === 'media' && !titles && (() => {
+        const [k, t] = moving === 'in' ? ['ain', 'ainT'] : ['aout', 'aoutT'];
+        const long = insert.e.end - insert.e.start;
+        return (
+          <EffectPanel title="Animation of this overlay" mark="moves" groups={OVERLAY_MOVES(moving)} file={(id) => `${moving}-${{ usual: 'fade', pop: 'zoomin', none: 'none' }[id] || id}`} tabs={[['in', 'Comes in'], ['out', 'Goes out']]} tab={moving} onTab={setMoving} chosen={insert.e[k] || 'usual'} busy={false} least={0.1}
+            seconds={insert.e[t] || 0.5} most={Math.min(3, Math.max(0.3, Math.floor(long * 5) / 10))} onClose={() => setMoving(null)} onLength={(v) => onInsert({ [t]: v })} onPick={(kind) => onInsert({ [k]: kind || 'none', [t]: insert.e[t] || 0.5 })}>
+            {(look) => <button type="button" onClick={() => onPlay(moving === 'in' ? Math.max(0, insert.e.start - 0.4) : Math.max(insert.e.start, insert.e.end - (insert.e[t] || 0.5) - 0.5))} className={look(false)}>▶ Play it</button>}
+          </EffectPanel>
+        );
+      })()}
+      {insert && <InsertTools kind={insert.kind} e={insert.e} client={titles} busy={busy} onChange={onInsert} onReplace={onReplace} onCaptions={onCaptions} onMoves={titles ? null : openMoves} moving={Boolean(moving)} />}
 
       {/* The tracks: one ruler for all of them, the names stay on the left */}
       <div ref={view} className={`overflow-auto overscroll-contain bg-slate-950 relative ${tool === 'blade' ? 'blade' : ''}`} style={{ height }} data-tracks onPointerDownCapture={pan} onPointerMove={tool === 'blade' ? showKnife : undefined} onPointerLeave={tool === 'blade' ? () => showKnife(null) : undefined}
@@ -728,6 +767,12 @@ export default function Timeline({
             <div className="relative flex-1 bg-slate-950 border-b border-slate-800">
               <div data-strip className="absolute inset-y-1 left-0 overflow-hidden rounded-md bg-ultra/15" style={{ width: film * scale }}><FilmStrip url={videoUrl} duration={film} width={film * scale} height={VIDEO - 8} /></div>
               {pieces.map((p, i) => <Clip key={`${p.a}`} piece={p} index={i} track="video" scale={scale} fps={fps} on={clip?.track === 'video' && i === at} canCut={canCut} onGrab={stable.grabClip} onMenu={stable.clipMenu} moved={(drag?.reorder ?? drag?.lift)?.from === i} fresh={newOnes.has(i)} />)}
+              {!drag && canCut && (project.moves || []).map((m) => {
+                const p = pieces.find((x) => m[0] >= x.a && m[0] < x.b);
+                if (!p) return null;
+                const wide = Math.min(m[3] / fps, p.end - p.start) * scale;
+                return <span key={`${m[0]} ${m[1]}`} data-move={m[1]} aria-hidden="true" className="absolute top-1 h-2 z-10 pointer-events-none bg-gradient-to-r from-tangerine to-marigold" style={{ left: m[1] === 'in' ? p.start * scale : p.end * scale - wide, width: wide, clipPath: m[1] === 'in' ? 'polygon(0 0, 100% 0, 0 100%)' : 'polygon(0 0, 100% 0, 100% 100%)' }} />;
+              })}
               {!drag && seams.map((s, i) => {
                 if (!s.kind && Math.min(s.time - (seams[i - 1]?.time ?? 0), (seams[i + 1]?.time ?? film) - s.time) * scale < 24) return null; // no room for it: the menu of the clip has it too
                 return (
@@ -795,6 +840,9 @@ export default function Timeline({
     </section>
   );
 }
+
+/** The same animations with the names they have when a clip leaves. */
+const OUT_MOVES = MOVES.map(([group, list]) => [group, list.map(([id, name]) => [id, { left: 'To the left', right: 'To the right', up: 'Upwards', down: 'Downwards', zoomin: 'Shrink', zoomout: 'Grow' }[id] || name])]);
 
 const TIPS = [['Add media', 'puts a video or photo on the main line. Your video gets longer.'], ['Overlay', 'lays a photo or video over the main video.'], ['Drag a clip', 'left or right to change the order, or down onto another video line.'], ['The small button between two clips', 'adds a transition.'], ['The microphone', 'records your voice while the video plays.'], ['+', 'next to a line adds one more line of that kind.'], ['Pull an edge', 'to make anything shorter or longer.'],
   ['Right-click', 'any block to see all it can do.'], ['Shift + click', 'or a box drawn on an empty place chooses several blocks.'], ['Alt + drag', 'takes a copy.']];

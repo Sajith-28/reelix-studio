@@ -466,7 +466,7 @@ def view(p, cards=None, warnings=()):
         "resolution": f"{p['width']}x{p['height']}", "source_language": p["language"], "target_language": p["target"],
         "captions": cards if cards is not None else p["captions"], "settings": p["settings"], "engine": p["engine"],
         "ai_engine": p["ai_engine"], "warnings": [w for w in warnings if w], "peaks": p.get("peaks") or [],
-        "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.order_of(p), "joins": reel.tidy_joins(p.get("joins"), reel.length(p)),
+        "quick": bool(p.get("pieces")), "joints": tmap.joints(), "segments": p["segments"], "auto": _segments(p, False), "total_frames": reel.length(p), "order": reel.order_of(p), "joins": reel.tidy_joins(p.get("joins"), reel.length(p)), "moves": reel.tidy_moves(p.get("moves"), reel.length(p)),
         "recordings": [{k: m.get(k) for k in ("id", "name", "first", "frames", "heard", "photo", "silent", "made")} for m in reel.recordings(p)],
         "clips": p.get("clips") or [], "splits": p.get("splits") or [], "sound": p.get("sound") or [], "lines": p.get("lines") or 1, "rows": p.get("rows") or {}, "pictures": p.get("pictures") or [], "audio": p.get("audio") or [], "client": p.get("client"), "plan": p.get("plan"), "options": p.get("options"), "overrides": p["overrides"],
         "cuts": [{**c, "at": round(tmap.to_edit(c["start"]), 3)} for c in p["cuts"]],
@@ -596,6 +596,10 @@ def _take(p, edits):
         p["order"] = reel.blocks(edits["order"], reel.length(p), reel.absent(p, edits["order"]))
     if edits.get("joins") is not None:
         p["joins"] = reel.tidy_joins(edits["joins"], reel.length(p))
+    if edits.get("moves") is not None:
+        p["moves"] = reel.tidy_moves(edits["moves"], reel.length(p))
+    if edits.get("splits") is not None:
+        p["splits"] = sorted({int(f) for f in edits["splits"] if isinstance(f, (int, float)) and 0 < f < reel.length(p)})
     enabled, overrides = edits.get("enabled") or {}, edits.get("overrides") or {}
 
     def newest_wins(start, end):  # a click in the rough cut comes after what was done on the timeline
@@ -752,6 +756,7 @@ def treat(report, job_id, first, last, how, cards, edits):
         if level is not None:
             p["sound"] = lanes.paint(p.get("sound") or [], a, b, level)
         p["joins"] = [[(a + b) // 2, *j[1:]] if first <= j[0] < last else j for j in p.get("joins") or []]  # its transition stays
+        p["moves"] = [[(a + b) // 2, *m[1:]] if first <= m[0] < last else m for m in p.get("moves") or []]
         return {"frames": (first, last, a, b), "words": words}
     return recut(report, job_id, cards, edits, change)
 

@@ -10,7 +10,7 @@ const Slide = ({ name, value, min = 0, max = 100, onChange }) => (
 );
 
 /** The same row for a clip of the main video. */
-export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit, onEffects, effects, onJoin }) {
+export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit, onEffects, effects, onMoves, moving, onJoin }) {
   const added = recording && recording.id !== 'main';
   const talks = !recording?.silent && !recording?.photo;
   return (
@@ -18,6 +18,7 @@ export function ClipTools({ piece, index, count, recording, silent, level, clien
       <span className="text-xs font-bold text-slate-100 whitespace-nowrap pr-1">{added && recording.name ? recording.name.slice(0, 22) : 'Clip'}<span className="font-medium text-slate-400"> {index + 1} of {count}, {seconds.toFixed(1)}s</span></span>
       {talks && (added || !client) && <button type="button" onClick={onCaptions} disabled={busy} title="Listens to this clip and writes what is said, in your template" className={added && !recording.heard ? 'btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50' : chip(false)}>{client ? 'Generate titles' : added && !recording.heard ? 'Generate captions' : 'Make its captions again'}</button>}
       <button type="button" onClick={onEffects} aria-expanded={effects} disabled={piece.gone} className={`${chip(effects)} disabled:opacity-35`}>Speed, zoom, colour</button>
+      <button type="button" onClick={onMoves} aria-expanded={moving} disabled={piece.gone} className={`${chip(moving)} disabled:opacity-35`}>Animation</button>
       {onJoin && <button type="button" onClick={onJoin} className={chip(false)}>Transition</button>}
       <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />
       <button type="button" onClick={() => onMove(-1)} disabled={index === 0} className={`${chip(false)} disabled:opacity-35`}>← Move earlier</button>
@@ -33,7 +34,7 @@ function Level({ value, onChange }) {
   return <span onPointerUp={() => setLive(null)}><Slide name="Sound" value={Math.round((live ?? value) * 100)} onChange={(v) => { setLive(v / 100); onChange(v / 100); }} /></span>;
 }
 
-export default function InsertTools({ kind, e, client, busy, onChange, onReplace, onCaptions }) {
+export default function InsertTools({ kind, e, client, busy, onChange, onReplace, onCaptions, onMoves, moving }) {
   const place = kind === 'media' ? placeOf(e) : null;
   const card = place === 'front' || place === 'behind';
   return (
@@ -45,6 +46,7 @@ export default function InsertTools({ kind, e, client, busy, onChange, onReplace
           {card && SPOTS.map(([name, cy]) => <button key={name} type="button" aria-pressed={Math.abs((e.cy ?? 0.5) - cy) < 0.004 && (e.cx ?? 0.5) === 0.5} onClick={() => onChange({ cx: 0.5, cy })} className={chip(Math.abs((e.cy ?? 0.5) - cy) < 0.004 && (e.cx ?? 0.5) === 0.5)}>{name}</button>)}
           {card && <Slide name="Size" value={Math.round((e.cw ?? 0.76) * 100)} min={20} max={100} onChange={(v) => onChange({ cw: v / 100 })} />}
           <Slide name="Zoom in" value={Math.round((e.pz || 1) * 100)} min={100} max={400} onChange={(v) => onChange({ pz: v / 100 })} />
+          {onMoves && <button type="button" onClick={onMoves} aria-expanded={moving} className={chip(moving)}>Animation</button>}
           <button type="button" onClick={onReplace} className={chip(false)}>Change picture</button>
         </>
       )}

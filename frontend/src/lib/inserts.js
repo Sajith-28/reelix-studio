@@ -19,10 +19,25 @@ export function startSize(ratio) {
   return { ar, cw: Math.round(clamp(Math.min(0.8, 0.62 * ar), 0.25, 0.8) * 100) / 100 }; // a tall one is limited by its height
 }
 
-/** What a picture looks like `t` seconds after its start: { opacity, rise: share of the height }. */
-export function entrance(t, life, full) {
+/** What an overlay can come in or go out with. backend/services/inserts.py (motion) moves it the same way in the export. */
+export const OVERLAY_MOVES = (side) => [['Simple', [['usual', 'Soft'], ['fade', 'Fade'], ['pop', 'Pop'], ['zoomout', side === 'in' ? 'From large' : 'Grow'], ['spin', 'Spin']]],
+  ['Slide', [['left', side === 'in' ? 'From left' : 'To the left'], ['right', side === 'in' ? 'From right' : 'To the right'], ['up', side === 'in' ? 'From above' : 'Upwards'], ['down', side === 'in' ? 'From below' : 'Downwards']]]];
+
+/** One side of it. `p` runs from 0 (not there) to 1 (in place). */
+function sideOf(kind, p) {
+  const k = (1 - p) ** 3;
+  const show = clamp(p / 0.35, 0, 1);
+  return { none: {}, fade: { opacity: p }, pop: { opacity: show, scale: Math.max(0.02, 1 + 2.2 * (p - 1) ** 3 + 1.2 * (p - 1) ** 2) }, zoomout: { opacity: show, scale: 1 + 0.9 * k }, spin: { opacity: show, scale: 1 - 0.75 * k, turn: -200 * k },
+    left: { dx: -k }, right: { dx: k }, up: { dy: -k }, down: { dy: k } }[kind] || {};
+}
+
+/** What a picture looks like `t` seconds after its start: { opacity, rise, dx: shares of the frame, scale, turn: degrees }. */
+export function entrance(t, life, full, e = {}) {
   const fade = Math.min(FADE, life / 3);
-  return { opacity: clamp(Math.min(t / fade, (life - t) / fade), 0, 1), rise: full ? 0 : RISE * (1 - clamp(t / RISE_TIME, 0, 1)) ** 3 };
+  const usual = (kind) => !kind || kind === 'usual';
+  const come = usual(e.ain) ? { opacity: clamp(t / fade, 0, 1), dy: full ? 0 : RISE * (1 - clamp(t / RISE_TIME, 0, 1)) ** 3 } : sideOf(e.ain, clamp(t / Math.min(e.ainT || 0.5, life / 2), 0, 1));
+  const go = usual(e.aout) ? { opacity: clamp((life - t) / fade, 0, 1) } : sideOf(e.aout, clamp((life - t) / Math.min(e.aoutT || 0.5, life / 2), 0, 1));
+  return { opacity: Math.min(come.opacity ?? 1, go.opacity ?? 1), rise: (come.dy || 0) + (go.dy || 0), dx: (come.dx || 0) + (go.dx || 0), scale: (come.scale ?? 1) * (go.scale ?? 1), turn: (come.turn || 0) + (go.turn || 0) };
 }
 
 /** Which second of a clip is on screen: the chosen part, again and again when its block is longer. */

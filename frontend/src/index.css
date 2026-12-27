@@ -210,26 +210,6 @@ input[type='range'] { accent-color: var(--color-marigold); }
 }
 
 
-/* The little pictures in the transitions panel: the next clip comes in, stays, and starts again */
-.seam { animation: 2.4s ease-in-out infinite both; }
-.seam-cross { animation-name: seam-cross; }
-.seam-slide { animation-name: seam-slide; }
-.seam-up { animation-name: seam-up; }
-.seam-zoom { animation-name: seam-zoom; }
-.seam-blur { animation-name: seam-blur; }
-.seam-circle { animation-name: seam-circle; }
-.seam-black, .seam-white { animation-name: seam-cut; }
-.seam-veil { animation-name: seam-veil; }
-@keyframes seam-cross { 0%, 25% { opacity: 0; } 60%, 100% { opacity: 1; } }
-@keyframes seam-slide { 0%, 25% { transform: translateX(100%); } 60%, 100% { transform: none; } }
-@keyframes seam-up { 0%, 25% { transform: translateY(100%); } 60%, 100% { transform: none; } }
-@keyframes seam-zoom { 0%, 25% { opacity: 0; transform: scale(0.2); } 60%, 100% { opacity: 1; transform: none; } }
-@keyframes seam-blur { 0%, 25% { opacity: 0; filter: blur(10px); } 60%, 100% { opacity: 1; filter: none; } }
-@keyframes seam-circle { 0%, 25% { clip-path: circle(0%); } 60%, 100% { clip-path: circle(75%); } }
-@keyframes seam-cut { 0%, 42% { opacity: 0; } 43%, 100% { opacity: 1; } }
-@keyframes seam-veil { 0%, 25%, 60%, 100% { opacity: 0; } 42% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .seam { animation-delay: -1s; animation-play-state: paused; } }
-
 /* ── timeline: the pointer keeps its shape while something is pulled, wherever it goes ── */
 body[data-pulling] { user-select: none; }
 body[data-pulling='move'] * { cursor: grabbing !important; }

@@ -341,6 +341,8 @@ class RecutRequest(BaseModel):
     clips: list | None = None
     order: list | None = None
     joins: list | None = None  # transitions: [[frame of the clip that comes in, kind, frames]]
+    moves: list | None = None  # animations: [[frame of the clip, "in" or "out", kind, frames]]
+    splits: list | None = None  # frames where the editor cut a clip in two
     plan: list | None = None
     options: dict | None = None
     pictures: list | None = None

@@ -172,6 +172,39 @@ def _framing(e, iw, ih, w, h):
     return (iw - cw) * (1 - px) / 2, (ih - ch) * (1 - py) / 2, cw, ch
 
 
+def motion(e, life, full):
+    """
+    How an overlay comes in and goes out, as FFmpeg expressions of `t`, the seconds since its start: {fades: [(in or out, start, seconds)],
+    x, y: shares of the frame, scale, turn: radians}. frontend/src/lib/inserts.js (entrance) moves it the same way on the page.
+    """
+    out = {"fades": [], "x": [], "y": [], "scale": [], "turn": []}
+    for side in ("in", "out"):
+        kind, long = e.get(f"a{side}") or "usual", min(_num(e.get(f"a{side}T"), 0.5, 0.05, 30.0), life / 2)
+        if kind == "usual":
+            fade = min(FADE, life / 3)
+            out["fades"].append((side, 0 if side == "in" else life - fade, fade))
+            if side == "in" and not full:
+                out["y"].append(f"{RISE}*pow(1-clip(t/{RISE_TIME},0,1),3)")
+            continue
+        p = f"clip(t/{long:.4f},0,1)" if side == "in" else f"clip(({life:.4f}-t)/{long:.4f},0,1)"
+        k = f"pow(1-{p},3)"
+        if kind in ("fade", "pop", "zoomout", "spin"):
+            fade = long if kind == "fade" else 0.35 * long
+            out["fades"].append((side, 0 if side == "in" else life - fade, fade))
+        if kind == "pop":
+            out["scale"].append(f"max(0.02,1+2.2*pow({p}-1,3)+1.2*pow({p}-1,2))")
+        elif kind == "zoomout":
+            out["scale"].append(f"(1+0.9*{k})")
+        elif kind == "spin":
+            out["scale"].append(f"(1-0.75*{k})")
+            out["turn"].append(f"-{200 * 3.14159265 / 180:.6f}*{k}")
+        elif kind in ("left", "right"):
+            out["x"].append(f"{'-' if kind == 'left' else ''}{k}")
+        elif kind in ("up", "down"):
+            out["y"].append(f"{'-' if kind == 'up' else ''}{k}")
+    return {"fades": out["fades"], "x": "+".join(f"({v})" for v in out["x"]), "y": "+".join(f"({v})" for v in out["y"]), "scale": "*".join(out["scale"]), "turn": "+".join(f"({v})" for v in out["turn"])}
+
+
 def scene(items, W, H, fps, tmp, matte=None):
     """
     Everything that goes between the video and its captions, for one single encoding: (inputs after the video, filter graph, name of the
@@ -225,11 +258,16 @@ def scene(items, W, H, fps, tmp, matte=None):
                 im.putalpha(mask)
             im.save(still)
             graph.append(f"[{add('-i', still)}:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{hold}[p{n}]")
-        fade = min(FADE, life / 3)
+        how = motion(e, life, full)
         turn = f",rotate={angle:.6f}:c=none:ow='rotw({angle:.6f})':oh='roth({angle:.6f})'" if angle else ""
-        graph.append(f"[p{n}]format=yuva420p{turn},fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={life - fade:.3f}:d={fade:.3f}:alpha=1,setpts=PTS-STARTPTS+{e['start']:.4f}/TB[q{n}]")
-        up = "" if full else f"+{RISE * H:.2f}*pow(1-clip((t-{e['start']:.4f})/{RISE_TIME},0,1),3)"
-        graph.append(f"[{last}][q{n}]overlay=x='{cx:.2f}-w/2':y='{cy:.2f}-h/2{up}':enable='gte(t,{e['start'] - 0.001:.4f})*lt(t,{e['end'] - 0.001:.4f})':eof_action=pass:format=yuv420[v{n}]")
+        if how["turn"]:
+            turn = f",rotate='{angle:.6f}+{how['turn']}':c=none:ow='ceil(hypot(iw,ih)/2)*2':oh=ow"
+        fades = "".join(f",fade=t={side}:st={at:.3f}:d={long:.3f}:alpha=1" for side, at, long in how["fades"])
+        size = f",scale=w='max(2,trunc(iw*{how['scale']}/2)*2)':h='max(2,trunc(ih*{how['scale']}/2)*2)':eval=frame" if how["scale"] else ""
+        graph.append(f"[p{n}]format=yuva420p{turn}{fades}{size},setpts=PTS-STARTPTS+{e['start']:.4f}/TB[q{n}]")
+        begun = f"(t-{e['start']:.4f})"  # on the video's clock now
+        aside, up = (f"+{share}*({re.sub(r'(?<![a-z])t(?![a-z])', begun, how[k])})" if how[k] else "" for k, share in (("x", W), ("y", H)))
+        graph.append(f"[{last}][q{n}]overlay=x='{cx:.2f}-w/2{aside}':y='{cy:.2f}-h/2{up}':enable='gte(t,{e['start'] - 0.001:.4f})*lt(t,{e['end'] - 0.001:.4f})':eof_action=pass:format=yuv420[v{n}]")
         last = f"v{n}"
     for n, e in enumerate(back, 1):
         lay(e, n)

@@ -20,7 +20,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from services import cutter, host, stop
+from services import cutter, effects, host, stop
 from services.audio import get_ffmpeg_bin, get_video_info
 from services.host import MAX_LONG_SIDE
 
@@ -169,9 +169,9 @@ def whole_picture(p, folder, long_side, size):
         graph.append(f"{text},format=yuv420p[part{n}]")
     graph.append("".join(f"[part{n}]" for n in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[hard]")
     for what in stretches(p, p["segments"]):
-        if what[0] == "join":
+        if what[0] != "clip":
             joins.append((at, what))
-        at += what[4] if what[0] == "join" else what[1][1] - what[1][0]
+        at += what[4] if what[0] != "clip" else what[1][1] - what[1][0]
     if not joins:
         return inputs, ";".join(graph).replace("[hard]", "[cut]")
     # The transitions are made one after another and lie over the hard cuts: the recordings are read once, however many there are
@@ -198,7 +198,8 @@ def whole_picture(p, folder, long_side, size):
 
 # ───────────────────────────── transitions ─────────────────────────────
 
-KINDS = {"cross": "fade", "slide": "slideleft", "up": "slideup", "zoom": "fade", "blur": "hblur", "circle": "circleopen", "black": "fadeblack", "white": "fadewhite"}
+KINDS = {"cross": "fade", "slide": "slideleft", "up": "slideup", "zoom": "fade", "blur": "hblur", "circle": "circleopen", "black": "fadeblack", "white": "fadewhite"}  # made by FFmpeg; the others are drawn by effects.py
+LONGEST = 180  # frames of a transition or an animation
 
 
 def tidy_joins(joins, total):
@@ -209,28 +210,43 @@ def tidy_joins(joins, total):
             at, kind, n = int(j[0]), str(j[1]), int(j[2])
         except (TypeError, ValueError, IndexError):
             continue
-        if 0 <= at < total and kind in KINDS and not any(x[0] == at for x in out):
-            out.append([at, kind, min(60, max(4, n // 2 * 2))])
+        if 0 <= at < total and (kind in KINDS or kind in effects.JOINS) and not any(x[0] == at for x in out):
+            out.append([at, kind, min(LONGEST, max(4, n // 2 * 2))])
+    return out
+
+
+def tidy_moves(moves, total):
+    """[[frame, "in" or "out", kind, frames]]: how the clip that `frame` belongs to comes in or goes out."""
+    out = []
+    for m in moves or []:
+        try:
+            at, side, kind, n = int(m[0]), str(m[1]), str(m[2]), int(m[3])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if 0 <= at < total and side in ("in", "out") and kind in effects.MOVES and not any(x[:2] == [at, side] for x in out):
+            out.append([at, side, kind, min(LONGEST, max(3, n))])
     return out
 
 
 def stretches(p, segments):
     """
-    What is played, in order: ("clip", (first, last)) and ("join", (a0, a1), (b0, b1), kind, frames). A transition takes half of its frames
-    from the end of one clip and half from the start of the next, so the video stays as long as it is and nothing on it has to move.
-    Both halves run at half speed meanwhile: nothing that was cut away can flash up.
+    What is played, in order: ("clip", (first, last)), ("join", (a0, a1), (b0, b1), kind, frames) and ("move", (first, last), side, kind,
+    frames). A transition takes half of its frames from the end of one clip and half from the start of the next, so the video stays as long
+    as it is and nothing on it has to move. Both halves run at half speed meanwhile: nothing that was cut away can flash up. Where a clip
+    has a transition, that takes the place of its animation. frontend/src/lib/timeline.js (seamsOf, movesOf) counts the same way.
     """
-    joins, starts, cuts = tidy_joins(p.get("joins"), length(p)), [m["first"] for m in recordings(p)], []
+    total, cuts = length(p), []
+    joins, moves = tidy_joins(p.get("joins"), total), tidy_moves(p.get("moves"), total)
+    starts = {m["first"] for m in recordings(p)} | {int(f) for f in p.get("splits") or []}  # two recordings side by side are two clips, and so are two halves
     for a, b in segments:
-        edges = [a, *(f for f in starts if a < f < b), b]  # two recordings side by side are two clips
+        edges = [a, *sorted(f for f in starts if a < f < b), b]
         cuts += list(zip(edges, edges[1:]))
-    halves = [0] * (len(cuts) + 1)
-    kinds = {}
+    halves, kinds = [0] * (len(cuts) + 1), {}
     for i in range(1, len(cuts)):
         (a0, a1), (b0, b1) = cuts[i - 1], cuts[i]
         j = next((j for j in joins if b0 <= j[0] < b1), None)
-        if j and (a1 != b0 or b0 in starts):  # inside one take there is nothing to change over to
-            half = min(j[2] // 2, (a1 - a0) // 3, (b1 - b0) // 3)
+        if j:
+            half = min(j[2] // 2, (a1 - a0) * 9 // 20, (b1 - b0) * 9 // 20)
             if half >= 2:
                 halves[i], kinds[i] = half, j[1]
     out = []
@@ -238,7 +254,22 @@ def stretches(p, segments):
         if halves[i]:
             h = halves[i]
             out.append(("join", (cuts[i - 1][1] - h, cuts[i - 1][1]), (a, a + h), kinds[i], 2 * h))
-        out.append(("clip", (a + halves[i], b - halves[i + 1])))
+        a, b = a + halves[i], b - halves[i + 1]
+        come, go = (next((m for m in moves if m[1] == side and cuts[i][0] <= m[0] < cuts[i][1]), None) if not halves[k] else None for side, k in (("in", i), ("out", i + 1)))
+        first, last = come[3] if come else 0, go[3] if go else 0
+        if first + last > b - a:  # both do not fit: they share the clip
+            first, last = (b - a) * first // (first + last), (b - a) * last // (first + last)
+        if first >= 2:
+            out.append(("move", (a, a + first), "in", come[2], first))
+            a += first
+        end = b - last if last >= 2 else b
+        if end > a:
+            if out and out[-1][0] == "clip" and out[-1][1][1] == a:
+                out[-1] = ("clip", (out[-1][1][0], end))
+            else:
+                out.append(("clip", (a, end)))
+        if last >= 2:
+            out.append(("move", (end, b), "out", go[2], last))
     return out
 
 
@@ -262,10 +293,10 @@ def _blend(p, kind, frames):
 # ───────────────────────────── pieces ─────────────────────────────
 
 def pieces(p, segments):
-    """The short stretches the cut consists of, in the order they are played: [(recording, first, last)], or ("join", …) as in stretches()."""
+    """The short stretches the cut consists of, in the order they are played: [(recording, first, last)], or ("join", …) and ("move", …) as in stretches()."""
     out = []
     for what in stretches(p, segments):
-        if what[0] == "join":
+        if what[0] != "clip":
             out.append(what)
             continue
         for m, spans in runs(p, [what[1]]):
@@ -277,36 +308,68 @@ def pieces(p, segments):
     return out
 
 
+def _halves(what):
+    """The frames a transition or an animation is made of: one or two ranges."""
+    return what[1:3] if what[0] == "join" else what[1:2]
+
+
 def _join_file(folder, p, what, size=None):
     media, w_h = recordings(p), size or size_of(p)
-    sides = [(m["file"], a - m["first"], b - m["first"], m["transfer"]) for m, a, b in ((_side(media, side[0]), *side) for side in what[1:3])]
-    return os.path.join(folder, hashlib.md5(f"3|{sides}|{what[3]}|{what[4]}|{w_h}|{p['fps']}".encode()).hexdigest()[:16] + ".mp4")
+    sides = [(m["file"], a - m["first"], b - m["first"], m["transfer"]) for m, a, b in ((_side(media, side[0]), *side) for side in _halves(what))]
+    return os.path.join(folder, hashlib.md5(f"4|{sides}|{what[0]}|{what[2] if what[0] == 'move' else ''}|{what[3]}|{what[4]}|{w_h}|{p['fps']}".encode()).hexdigest()[:16] + ".mp4")
 
 
 def _encode_join(p, uploads, folder, what, size=None, long_side=MAX_LONG_SIDE):
-    """The few frames in which one clip changes into the next."""
+    """The few frames in which one clip changes into the next, or comes in or goes out by itself."""
     media, fps, inputs, graph = recordings(p), fps_of(p), [], []
-    for n, (name, side) in enumerate((("x", what[1]), ("y", what[2]))):
+    drawn = what[0] == "move" or what[3] in effects.JOINS
+    w, h = size or size_of(p)
+    for n, (name, side) in enumerate(zip("xy", _halves(what))):
         m, (a, b) = _side(media, side[0]), side
         source = os.path.join(uploads, m["file"])
         if not os.path.isfile(source):
-            raise ValueError("The original video was deleted from the uploads folder, so transitions can no longer be made.")
+            raise ValueError("The original video was deleted from the uploads folder, so transitions and animations can no longer be made.")
         skipped = max(0, a - m["first"] - LEAD)
         inputs += [*(["-ss", f"{skipped * fps.denominator / fps.numerator:.6f}"] if skipped else []), "-t", f"{(b - m['first'] - skipped + LEAD) / float(fps):.6f}", "-i", source]
         text = picture(p, m, [(a, b)], long_side, size, f"[{n}:v:0]", skipped)
         for label in ("a", "b", "back", "whole"):
             text = text.replace(f"[{label}]", f"[{label}{n}]")
-        w, h = size or size_of(p)
-        graph.append(f"{text},scale={w}:{h},setsar=1,format=yuv420p{_slow(p, what[3], what[4], n, (w, h))},settb={fps.denominator}/{fps.numerator}[{name}]")
-    graph.append(f"[x][y]{_blend(p, what[3], what[4])}[v]")
+        slow = _slow(p, what[3], what[4], n, (w, h)) if what[0] == "join" else ",tpad=stop=4:stop_mode=clone"
+        graph.append(f"{text},scale={w}:{h},setsar=1,format=yuv420p{slow},settb={fps.denominator}/{fps.numerator}[{name}]")
     out = _join_file(folder, p, what, size)
     colours = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if any(cutter.tone_map(x["transfer"]) for x in media) else []
-    done = stop.watch(subprocess.Popen([*host.ffmpeg(), "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", "-r", f"{fps.numerator}/{fps.denominator}", "-frames:v", str(what[4]),
-                                        *host.h264("veryfast", 16), "-g", "15", "-bf", "0", *colours, out + ".part.mp4"], stderr=subprocess.PIPE))
+    rate = f"{fps.numerator}/{fps.denominator}"
+    made = ["-r", rate, "-frames:v", str(what[4]), *host.h264("veryfast", 16), "-g", "15", "-bf", "0", *colours, out + ".part.mp4"]
+    if drawn:
+        rgb = "scale=in_color_matrix=bt709:in_range=tv,format=bgr24"
+        graph.append(f"[x][y]vstack=shortest=1,{rgb}[v]" if what[0] == "join" else f"[x]{rgb}[v]")
+        read = stop.watch(subprocess.Popen([*host.ffmpeg(), "-v", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", "-frames:v", str(what[4]), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        done = stop.watch(subprocess.Popen([*host.ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", rate, "-i", "-",
+                                            "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", *made], stdin=subprocess.PIPE, stderr=subprocess.PIPE))
+        rows, seed, frame = h * len(_halves(what)), 1 + what[1][0] % 97, None
+        try:
+            for i in range(what[4]):
+                raw = read.stdout.read(rows * w * 3)
+                if len(raw) == rows * w * 3:
+                    frame = np.frombuffer(raw, np.uint8).reshape(rows, w, 3)
+                elif frame is None:
+                    break
+                stop.check()
+                done.stdin.write((effects.join(what[3], frame[:h], frame[h:], i, what[4], seed) if what[0] == "join" else effects.move(what[3], frame, i, what[4], what[2] == "out", seed)).tobytes())
+        except BrokenPipeError:
+            pass  # the reason is in what the encoder said
+        finally:
+            read.stdout.close()
+            if read.poll() is None:
+                read.kill()
+            read.wait()
+    else:
+        graph.append(f"[x][y]{_blend(p, what[3], what[4])}[v]")
+        done = stop.watch(subprocess.Popen([*host.ffmpeg(), "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", *made], stderr=subprocess.PIPE))
     detail = done.communicate()[1].decode("utf-8", "ignore")
     stop.check()
     if done.returncode:
-        raise RuntimeError(f"The transition could not be made: {detail[-500:]}")
+        raise RuntimeError(f"The {'transition' if what[0] == 'join' else 'animation'} could not be made: {detail[-500:]}")
     os.replace(out + ".part.mp4", out)
 
 
@@ -398,16 +461,20 @@ def render(p, uploads, out_path, report=lambda f: None):
     os.makedirs(folder, exist_ok=True)
     wanted, joins = [], {}
     for what in pieces(p, p["segments"]):
-        if what[0] == "join":
+        if what[0] in ("join", "move"):
             path = _join_file(folder, p, what)
             joins[path] = what
             wanted.append((None, 0, what[4], path))
         else:
             wanted.append((*what, _file(folder, p, *what)))
     new = {f: (m, a, b) for m, a, b, f in wanted if m and not os.path.isfile(f)}
-    for path, what in joins.items():
-        if not os.path.isfile(path):
-            _encode_join(p, uploads, folder, what)
+    todo = [what for path, what in joins.items() if not os.path.isfile(path)]
+    for n, what in enumerate(todo):
+        report(0.3 * n / len(todo))
+        _encode_join(p, uploads, folder, what)
+    if todo:
+        begin, inner = 0.3, report
+        report = lambda f: inner(begin + (1 - begin) * f)  # noqa: E731
     total, done = max(1, sum(b - a for _, a, b in new.values())), 0
     for m in recordings(p):
         spans = sorted((a, b) for x, a, b in new.values() if x["id"] == m["id"])

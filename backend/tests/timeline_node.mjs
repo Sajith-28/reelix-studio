@@ -12,6 +12,12 @@ if (process.argv[2] === 'lift') { // for the comparison with the exporter
   console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map(([style, line]) => t.lifted(style, line).yPercent)));
   process.exit(0);
 }
+if (process.argv[2] === 'entrance') {
+  const own = (await readFileSync(new URL('inserts.js', lib), 'utf8')).replace(/^import .*$/m, '');
+  const { entrance } = await load(own);
+  console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map((e) => entrance(e.t, 3, e.full, e))));
+  process.exit(0);
+}
 if (process.argv[2] === 'seams') {
   console.log(JSON.stringify(t.seamsOf(JSON.parse(readFileSync(0, 'utf8')))));
   process.exit(0);

@@ -27,7 +27,7 @@ import FilmScene from './components/FilmScene';
 import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
-import { discarded, frameAt, lifted, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
+import { discarded, frameAt, lifted, marksAfterSplit, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
 import { steady } from './lib/steady';
 import Shortcuts from './components/Shortcuts';
 import './App.css';
@@ -245,7 +245,7 @@ export default function App() {
   // Times belong to one cut. A step remembers which one, and what it was made of (`done`), so going back also brings back an earlier cut.
   const pending = useMemo(() => (project?.segments ? pendingOf(project) : NOT_PENDING), [project]);
   const stepsOf = project?.job_id ?? null;
-  const onTimeline = { clips: project?.clips || [], order: project?.order || null, splits: project?.splits || [], sound: project?.sound || [], lines: project?.lines || 1, rows: project?.rows || {}, pictures: project?.pictures || [], audio: project?.audio || [] };
+  const onTimeline = { clips: project?.clips || [], order: project?.order || null, splits: project?.splits || [], joins: project?.joins || [], moves: project?.moves || [], sound: project?.sound || [], lines: project?.lines || 1, rows: project?.rows || {}, pictures: project?.pictures || [], audio: project?.audio || [] };
   const cutNow = project?.server_video_url || project?.video_url;
   const editState = !project ? '' : JSON.stringify({ ...(isClient ? { plan: project.plan, options: project.options } : { captions: project.captions, style: styleConfig }), ...onTimeline });
   const adopt = useRef(false); // the project was just brought to the step it stands on: that step takes its present form
@@ -299,8 +299,8 @@ export default function App() {
     setCutError(null);
     setCutJob({ stage: by < 0 ? 'Going back' : 'Going forward', progress: 0, light: true });
     try {
-      const { clips, order, rough, joins } = target.done;
-      const data = await runJob('/api/recut', { job_id: project.job_id, captions: rest.captions || project.captions, ...rough, clips, order, joins: joins || [], exact: true,
+      const { clips, order, rough } = target.done;
+      const data = await runJob('/api/recut', { job_id: project.job_id, captions: rest.captions || project.captions, ...rough, clips, order, joins: rest.joins || [], moves: rest.moves || [], splits: rest.splits || [], exact: true,
         pictures: rest.pictures, audio: rest.audio, ...(isClient ? { plan: rest.plan, options: rest.options } : {}) }, (j) => setCutJob({ ...j, light: true }));
       s.at += by;
       s.list.forEach((x) => { if (x.cut === was) x.cut = data.video_url; });
@@ -453,7 +453,7 @@ export default function App() {
   // Takes the backend's view of a project (after upload or re-cut) into the editor
   const openProject = (data, done = null) => {
     const rough = { enabled: Object.fromEntries((data.cuts || []).map((c) => [c.id, c.enabled])), overrides: data.overrides || {}, settings: data.settings || null };
-    setProject({ ...data, done: done || (data.segments ? { clips: discarded(data), order: data.order, rough, joins: data.joins || [] } : null), ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
+    setProject({ ...data, done: done || (data.segments ? { clips: discarded(data), order: data.order, rough } : null), ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
     setDuration(data.duration || 0);
     setCutDraft({ ...NO_DRAFT, overrides: data.overrides || {} });
     setSelectedWord(null);
@@ -584,7 +584,7 @@ export default function App() {
       const data = await runJob(path, {
         job_id: project.job_id, captions: project.captions, enabled: cutDraft.enabled,
         overrides: cutDraft.overrides, settings: Object.keys(cutDraft.settings).length ? cutDraft.settings : null,
-        ...(project.segments ? { clips: project.clips || [], order: project.order || null } : {}), ...(isClient ? { plan: project.plan, options: project.options } : {}),
+        ...(project.segments ? { clips: project.clips || [], order: project.order || null, joins: project.joins || [], moves: project.moves || [], splits: project.splits || [] } : {}), ...(isClient ? { plan: project.plan, options: project.options } : {}),
         pictures: project.pictures || [], audio: project.audio || [], ...more,
       }, (j) => setCutJob({ ...j, title, light }));
       openProject({ ...data, splits: project.splits || [], sound: project.sound || [], lines: project.lines || 1, rows: project.rows || {}, ...(isClient ? { clientName: project.clientName } : {}) });
@@ -622,6 +622,7 @@ export default function App() {
 
   /** Another set of transitions. `time`: the one that was changed. */
   const handleJoins = (joins, time) => applyCuts({ more: { joins }, title: 'Making the transition', light: quick, shown: () => Math.max(0, time - 0.8) });
+  const handleMoves = (moves, time) => applyCuts({ more: { moves }, title: 'Making the animation', light: quick, shown: () => time });
 
   /** Videos and photos for the main line. `list`: [{ uploaded, size, name }] or [{ file, client, name }]; `at`: seconds, null for the end. */
   const handleAddToLine = async (list, at, rest = {}) => {
@@ -1227,7 +1228,7 @@ export default function App() {
       setSaid({ text: ids.length && isClient && kindOf(ids[0]) === 'text' ? 'An Ameen title stays in one piece. Use Duplicate for a second one' : onClip && !canCut ? 'Open this project again to split its clips' : ids.length ? 'Move the playhead into the block first' : 'There is a cut here already' });
       return false;
     }
-    if (splits) more.splits = splits;
+    if (splits) Object.assign(more, { splits }, marksAfterSplit(project, frameAt(project.segments, time, project.fps || 30)));
     setSnip({ time, n: stamp });
     if (captions) putCaptions(captions, [], all ? null : text, more);
     else setVideo(more);
@@ -1807,6 +1808,7 @@ export default function App() {
         onAddAudio={handleAddAudio}
         onVoice={handleVoice}
         onJoins={handleJoins}
+        onMoves={handleMoves}
         onPlay={(t) => { setCurrentTime(t); setIsPlaying(true); }}
         onFiles={handleFiles}
         onInsert={(values) => changeInsert(chosenInsert, values)}

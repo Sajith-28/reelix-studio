@@ -204,35 +204,72 @@ export function piecesOf(project) {
   return out;
 }
 
-/** Transitions: what a clip can come in with, and how long that takes in seconds. */
-export const JOINS = [['cross', 'Crossfade'], ['slide', 'Slide'], ['up', 'Slide up'], ['zoom', 'Zoom'], ['blur', 'Blur'], ['circle', 'Circle'], ['black', 'Black'], ['white', 'White flash']];
-export const PACES = [[0.3, 'Fast'], [0.5, 'Normal'], [0.9, 'Slow']];
+/** Transitions between two clips, in groups; the pictures of them are in public/effects. backend/services/effects.py draws the first two groups. */
+export const JOINS = [['Film and light', [['burn', 'Film burn'], ['gold', 'Golden burn'], ['leak', 'Light leak'], ['glare', 'Glare'], ['roll', 'Film roll'], ['white', 'White flash']]],
+  ['Movement', [['whip', 'Whip'], ['spin', 'Spin'], ['zoom', 'Push in'], ['slide', 'Slide'], ['up', 'Slide up'], ['glitch', 'Glitch']]], ['Simple', [['cross', 'Crossfade'], ['blur', 'Blur'], ['circle', 'Circle'], ['black', 'Black']]]];
+/** What one clip can come in or go out with. */
+export const MOVES = [['Film and light', [['burn', 'Film burn'], ['gold', 'Golden burn'], ['leak', 'Light leak'], ['glare', 'Glare'], ['flash', 'White flash'], ['fade', 'Fade']]],
+  ['Movement', [['zoomin', 'Zoom in'], ['zoomout', 'Zoom out'], ['spin', 'Spin'], ['left', 'From left'], ['right', 'From right'], ['up', 'From above'], ['down', 'From below'], ['blur', 'Blur'], ['shake', 'Shake'], ['glitch', 'Glitch']]]];
+const LONGEST = 180;
 
-/** Every place where one clip changes over to another: [{ time, first, last, kind, frames, wish }]. The same rules as stretches() in reel.py. */
+/** The clips as reel.py (stretches) counts them: [first, last) in the order they are played, cut at added files and at the editor's splits. */
+function cutsOf(project) {
+  const starts = [...new Set([...(project.recordings || []).map((m) => m.first), ...(project.splits || [])])].sort((x, y) => x - y);
+  return (project.segments || []).flatMap(([a, b]) => { const edges = [a, ...starts.filter((f) => f > a && f < b), b]; return edges.slice(1).map((e, i) => [edges[i], e]); });
+}
+const holds = (list, [a, b]) => (list || []).find((k) => k[0] >= a && k[0] < b);
+
+/** Every place where one clip changes over to another: [{ time, first, last, kind, frames, wish, most: seconds }]. */
 export function seamsOf(project) {
   const fps = project.fps || 30;
-  const starts = (project.recordings || []).map((m) => m.first);
-  const cuts = [];
-  (project.segments || []).forEach(([a, b]) => { const edges = [a, ...starts.filter((f) => f > a && f < b), b]; for (let i = 0; i + 1 < edges.length; i += 1) cuts.push([edges[i], edges[i + 1]]); });
   const out = [];
   let frame = 0;
+  const cuts = cutsOf(project);
   cuts.forEach(([a, b], i) => {
     if (i) {
-      const [x, y] = cuts[i - 1];
-      const most = Math.min(Math.floor((y - x) / 3), Math.floor((b - a) / 3));
-      const j = (project.joins || []).find((k) => k[0] >= a && k[0] < b);
-      if ((y !== a || starts.includes(a)) && most >= 2) out.push({ time: frame / fps, first: a, last: b, kind: j?.[1] || '', wish: j?.[2] || 0, frames: j ? 2 * Math.min(j[2] / 2, most) : 0 });
+      const most = Math.min(Math.floor(((cuts[i - 1][1] - cuts[i - 1][0]) * 9) / 20), Math.floor(((b - a) * 9) / 20));
+      const j = holds(project.joins, [a, b]);
+      if (most >= 2) out.push({ time: frame / fps, first: a, last: b, kind: j?.[1] || '', wish: j?.[2] || 0, frames: j ? 2 * Math.min(Math.floor(j[2] / 2), most) : 0, most: (2 * most) / fps });
     }
     frame += b - a;
   });
   return out;
 }
 
+const framesOf = (project, seconds, least, step) => Math.min(LONGEST, Math.max(least, Math.round((seconds * (project.fps || 30)) / step) * step));
+// A mark stands near the start of its clip, so it stays with the first half when the clip is cut in two
+const markIn = ([a, b]) => a + Math.min(4, Math.floor((b - a) / 2));
+
 /** The transitions with `kind` at these seams; '' takes them away. */
 export function withJoins(project, seams, kind, seconds) {
   const kept = (project.joins || []).filter((j) => !seams.some((s) => j[0] >= s.first && j[0] < s.last));
-  const frames = Math.min(60, Math.max(4, Math.round((seconds * (project.fps || 30)) / 2) * 2));
-  return kind ? [...kept, ...seams.map((s) => [Math.floor((s.first + s.last) / 2), kind, frames])] : kept;
+  return kind ? [...kept, ...seams.map((s) => [markIn([s.first, s.last]), kind, framesOf(project, seconds, 4, 2)])] : kept;
+}
+
+/** How the clip around frame `a` comes in and goes out: { in, out: { kind, seconds }, joined: { in, out }, long: seconds }. */
+export function movesOf(project, a) {
+  const fps = project.fps || 30;
+  const cuts = cutsOf(project);
+  const i = cuts.findIndex(([x, y]) => a >= x && a < y);
+  if (i < 0) return null;
+  const mine = (side) => { const m = (project.moves || []).find((k) => k[1] === side && k[0] >= cuts[i][0] && k[0] < cuts[i][1]); return { kind: m?.[2] || '', seconds: m ? m[3] / fps : 0 }; };
+  return { in: mine('in'), out: mine('out'), joined: { in: i > 0 && Boolean(holds(project.joins, cuts[i])), out: i + 1 < cuts.length && Boolean(holds(project.joins, cuts[i + 1])) }, long: (cuts[i][1] - cuts[i][0]) / fps, cut: cuts[i] };
+}
+
+/** The animations with `kind` at one side of the clip around frame `a`, or of `all` clips. */
+export function withMoves(project, a, side, kind, seconds, all = false) {
+  const cuts = cutsOf(project).filter(([x, y]) => all || (a >= x && a < y));
+  const kept = (project.moves || []).filter((m) => m[1] !== side || !cuts.some(([x, y]) => m[0] >= x && m[0] < y));
+  return kind ? [...kept, ...cuts.map((cut) => [side === 'in' ? markIn(cut) : cut[1] - 1 - Math.min(3, Math.floor((cut[1] - cut[0]) / 2)), side, kind, framesOf(project, seconds, 3, 1)])] : kept;
+}
+
+/** What a split leaves behind: the marks of a clip stay at the end they belong to, wherever it was cut. */
+export function marksAfterSplit(project, frame) {
+  const cut = cutsOf(project).find(([a, b]) => frame > a && frame < b);
+  if (!cut) return {};
+  const inside = (m) => m[0] >= cut[0] && m[0] < cut[1];
+  const [first, last] = [markIn([cut[0], frame]), cut[1] - 1 - Math.min(3, Math.floor((cut[1] - frame) / 2))];
+  return { joins: (project.joins || []).map((j) => (inside(j) ? [first, ...j.slice(1)] : j)), moves: (project.moves || []).map((m) => (inside(m) ? [m[1] === 'in' ? first : last, ...m.slice(1)] : m)) };
 }
 
 /** The order as blocks [first, last) that hold every frame once. */

@@ -18,7 +18,7 @@ function Picture({ project, e, time, isPlaying, rate, W, H, on, hidden, register
   const full = q.layout === 'full';
   const t = time - e.start;
   const shown = t >= 0 && time < e.end;
-  const { opacity, rise } = entrance(Math.max(0, t), e.end - e.start, full);
+  const { opacity, rise, dx: aside, scale, turn } = entrance(Math.max(0, t), e.end - e.start, full, on && !isPlaying ? {} : e);
   const w = full ? W : clamp(q.cw ?? 0.76, 0.1, 1.5) * W;
   const h = full ? H : w / clamp(q.ar || 1.5, 0.2, 5);
   const [x, y] = full ? [W / 2, H / 2] : [(q.cx ?? 0.5) * W, (q.cy ?? 0.5) * H];
@@ -84,7 +84,7 @@ function Picture({ project, e, time, isPlaying, rate, W, H, on, hidden, register
   return (
     <div data-picture={e.id} onPointerDown={(ev) => grab(ev, 'move')} onClick={(ev) => ev.stopPropagation()}
       className={`absolute touch-none ${full ? '' : 'cursor-grab active:cursor-grabbing'}`}
-      style={{ left: x - w / 2, top: y - h / 2 + rise * H, width: w, height: h, opacity: hidden ? 0 : on && !isPlaying ? 1 : opacity, visibility: shown ? 'visible' : 'hidden', pointerEvents: shown ? 'auto' : 'none', transform: q.rot && !full ? `rotate(${q.rot}deg)` : undefined }}>
+      style={{ left: x - w / 2, top: y - h / 2 + rise * H, width: w, height: h, opacity: hidden ? 0 : on && !isPlaying ? 1 : opacity, visibility: shown ? 'visible' : 'hidden', pointerEvents: shown ? 'auto' : 'none', transform: `translateX(${aside * W}px) rotate(${(full ? 0 : q.rot || 0) + turn}deg) scale(${scale})` }}>
       <div className="absolute inset-0 overflow-hidden pointer-events-none" style={{ borderRadius: full || clear ? 0 : CORNER * W }}>
         {moving
           ? <video ref={media} src={pictureUrl(project, e.file)} crossOrigin="anonymous" muted loop playsInline preload="auto" onLoadedMetadata={(ev) => ready(ev.currentTarget)} style={inside} />
@@ -114,14 +114,15 @@ export default function PictureLayer({ project, pictures, layer, time, isPlaying
       const [iw, ih] = [el?.videoWidth || el?.naturalWidth, el?.videoHeight || el?.naturalHeight];
       if (!iw || at < e.start || at >= e.end || el.readyState === 0) return;
       const full = e.layout === 'full';
-      const { opacity, rise } = entrance(at - e.start, e.end - e.start, full);
+      const { opacity, rise, dx: aside, scale, turn } = entrance(at - e.start, e.end - e.start, full, e);
       const w = full ? W : clamp(e.cw ?? 0.76, 0.1, 1.5) * W;
       const h = full ? H : w / clamp(e.ar || 1.5, 0.2, 5);
       const s = Math.max(w / iw, h / ih) * clamp(e.pz || 1, 1, 4);
       ctx.save();
       ctx.globalAlpha = opacity;
-      ctx.translate(full ? W / 2 : (e.cx ?? 0.5) * W, (full ? H / 2 : (e.cy ?? 0.5) * H) + rise * H);
-      if (!full) ctx.rotate(((e.rot || 0) * Math.PI) / 180);
+      ctx.translate((full ? W / 2 : (e.cx ?? 0.5) * W) + aside * W, (full ? H / 2 : (e.cy ?? 0.5) * H) + rise * H);
+      ctx.rotate((((full ? 0 : e.rot || 0) + turn) * Math.PI) / 180);
+      ctx.scale(scale, scale);
       ctx.beginPath();
       ctx.roundRect(-w / 2, -h / 2, w, h, full || /\.png$/i.test(e.file) ? 0 : CORNER * W);
       ctx.clip();
