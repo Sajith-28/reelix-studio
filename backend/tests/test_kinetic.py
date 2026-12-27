@@ -37,9 +37,9 @@ def film(black, tmp_path, style, cap=None):
 
 def test_the_page_uses_the_same_numbers():
     table = re.search(r"export const MOTIONS = \{(.*?)\n\};", PAGE, re.S)[1]
-    page = {name: json.loads(keys) for name, keys in re.findall(r"(\w+): (\[\[.*?\]\]),", table)}
+    page = {name: json.loads(keys) for name, keys in re.findall(r"(\w+): (\[\[.*?\]\]),?", table)}
     assert page == kinetic.MOTIONS
-    for name, value in (("RAMP", kinetic.RAMP), ("GAP", kinetic.GAP), ("BLOCK_STEPS", kinetic.BLOCK_STEPS)):
+    for name, value in (("RAMP", kinetic.RAMP), ("GAP", kinetic.GAP), ("EXIT", kinetic.EXIT), ("BLOCK_STEPS", kinetic.BLOCK_STEPS)):
         assert float(re.search(rf"export const {name} = ([\d.]+)", PAGE)[1]) == value
 
 
@@ -96,6 +96,47 @@ def test_nothing_is_wider_than_the_frame(kind):
     words = [{"text": w} for w in ("Extraordinarily", "loooooooooong", "conversationalists", "here")]
     rows, high, wide = kinetic.layout(words, {**BASE, "kineticLayout": kind}, 7.0)
     assert wide <= 7.0 + 1e-6 and min(r["y"] for r in rows) >= 0 and high >= max(r["y"] + r["h"] for r in rows) - 1e-6
+
+
+def test_rows_are_balanced():
+    assert kinetic.balanced([1, 1, 1, 1], 3) == [2, 2]  # never one lonely word under three others
+    assert kinetic.balanced([1, 1, 1], 3) == [3]
+    assert kinetic.balanced([5, 1, 1], 2) == [1, 2]
+    assert kinetic.balanced([1] * 13, 3) == [3, 3, 3, 3, 1]
+
+
+def test_the_rows_of_a_stack_are_equally_wide():
+    rows, _, _ = kinetic.layout([{"text": w} for w in ("best", "price", "in", "town")], {**BASE, "kineticLayout": "stack", "maxWordsPerLine": 2, "heroScale": 3}, 9.0)
+    assert len(rows) == 2 and rows[0]["width"] * rows[0]["scale"] == pytest.approx(rows[1]["width"] * rows[1]["scale"])
+
+
+def test_the_small_line_keeps_its_distance_whatever_the_font():
+    for font in ("Anton", "Playfair Display", "Archivo Expanded"):
+        style = {**BASE, "kineticLayout": "hero", "fontFamily": font, "textTransform": "none", "accentFontFamily": "Montserrat", "heroGap": 0.3}
+        rows, _, _ = kinetic.layout([{"text": "now"}, {"text": "sooner"}, {"text": "ok"}], style, 8.0)
+        small, hero, after = rows
+        foot = small["y"] + small["base"] * small["scale"]
+        assert hero["y"] + (hero["base"] - hero["up"]) * hero["scale"] - foot == pytest.approx(0.3, abs=1e-6)
+        assert after["y"] + (after["base"] - after["up"]) * after["scale"] - hero["y"] - (hero["base"] + hero["down"]) * hero["scale"] == pytest.approx(0.3, abs=1e-6)
+
+
+def test_words_of_a_mix_stand_on_one_line():
+    style = {**BASE, "kineticLayout": "mix", "accentFontFamily": "Instrument Serif", "accentItalic": True, "accentScale": 1.4}
+    row = kinetic.layout([{"text": w} for w in ("so", "beautiful", "now")], style, 20.0)[0][0]
+    assert row["small"] == [False, True, False] and row["sizes"] == [1.0, 1.4, 1.0]
+    lines = [top + (style["lineHeight"] / 2 + kinetic._middle(f["path"])) * s for top, f, s in zip(row["tops"], row["faces"], row["sizes"])]
+    assert max(lines) - min(lines) < 1e-9
+
+
+def test_a_colour_the_user_picks_beats_the_steps_of_the_template():
+    style = {"highlightColor": "#ffffff", "highlightColor2": "#000000", "highlightSteps": ["#ffffff", "#ff0000", "#000000"]}
+    assert len(kinetic.highlight_steps(style)) == 3
+    assert kinetic.highlight_steps({**style, "highlightColor": "#00ff00"}) == ["#00ff00", "#000000"]
+
+
+def test_a_caption_fades_out(black, tmp_path):
+    frames = film(black, tmp_path, {"exit": True, "reveal": "together"})
+    assert 0 < frames[23].max() < 160 < frames[18].max()
 
 
 def test_words_without_times_are_spread_over_the_caption():

@@ -7,6 +7,8 @@
 @font-face { font-family: 'Archivo Expanded'; src: url('/fonts/ArchivoExpanded-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
 @font-face { font-family: 'Bai Jamjuree'; src: url('/fonts/BaiJamjuree-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Baloo Thambi 2'; src: url('/fonts/BalooThambi2-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
+@font-face { font-family: 'Barlow Condensed'; src: url('/fonts/BarlowCondensed-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
+@font-face { font-family: 'Barlow Condensed'; src: url('/fonts/BarlowCondensed-ExtraBoldItalic.ttf') format('truetype'); font-weight: 800; font-style: italic; font-display: block; }
 @font-face { font-family: 'Bebas Neue'; src: url('/fonts/BebasNeue-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: block; }
 @font-face { font-family: 'Bodoni Moda'; src: url('/fonts/BodoniModa-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Bodoni Moda'; src: url('/fonts/BodoniModa-SemiBoldItalic.ttf') format('truetype'); font-weight: 600; font-style: italic; font-display: block; }
@@ -67,6 +69,7 @@
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
 @font-face { font-family: 'Satoshi'; src: url('/fonts/Satoshi-BoldItalic.ttf') format('truetype'); font-weight: 700; font-style: italic; font-display: block; }
+@font-face { font-family: 'Sora'; src: url('/fonts/Sora-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: block; }
 @font-face { font-family: 'Space Grotesk'; src: url('/fonts/SpaceGrotesk-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; font-display: block; }
 @font-face { font-family: 'Space Grotesk'; src: url('/fonts/SpaceGrotesk-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: 'Syne'; src: url('/fonts/Syne-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }

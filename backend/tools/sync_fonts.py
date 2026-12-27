@@ -87,6 +87,9 @@ SOURCES = [
                         {"var": GF + "saira/Saira-Italic[wdth,wght].ttf", "weight": 800, "italic": True, "axes": {"wdth": 125}}]),
     ("Fraunces", [{"var": GF + "fraunces/Fraunces[SOFT,WONK,opsz,wght].ttf", "weight": w, "axes": {"SOFT": 0, "WONK": 0, "opsz": 36}} for w in (400, 600)]),
     ("Poppins", [{"src": GF + "poppins/Poppins-SemiBold.ttf", "weight": 600}]),
+    ("Barlow Condensed", [{"src": GF + "barlowcondensed/BarlowCondensed-ExtraBold.ttf", "weight": 800},
+                          {"src": GF + "barlowcondensed/BarlowCondensed-ExtraBoldItalic.ttf", "weight": 800, "italic": True}]),
+    ("Sora", [{"var": GF + "sora/Sora[wght].ttf", "weight": 800}]),
 ]
 
 # Picker metadata. Families found on disk but not listed here fall into "clean".
@@ -128,6 +131,8 @@ LIBRARY = {
     "Caveat": ("editorial", "Handwritten note"),
     "Saira Expanded": ("impact", "Wide sport"),
     "Fraunces": ("editorial", "Story serif"),
+    "Barlow Condensed": ("impact", "Tall poster"),
+    "Sora": ("clean", "Soft tech"),
 }
 CATEGORY_LABELS = {"impact": "Impact & Viral", "clean": "Clean & Modern", "editorial": "Aesthetic & Editorial",
                    "tamil": "Tamil Script"}

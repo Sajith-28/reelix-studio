@@ -624,6 +624,7 @@ export default function VideoPreview({
                   backgroundColor: effectiveNegative ? 'transparent' : (styleConfig.backgroundColor || 'transparent'),
                   padding: `${styleConfig.bgPadding ?? 6}px ${(styleConfig.bgPadding ?? 6) * 1.6}px`,
                   borderRadius: `${styleConfig.bgRadius ?? 12}px`,
+                  ...(kinetic && styleConfig.cardShadow && { boxShadow: '0 4px 20px rgba(0, 0, 0, 0.38)' }),
                   mixBlendMode: effectiveNegative ? 'normal' : (isNegative ? 'difference' : (styleConfig.mixBlendMode || 'normal')),
                   willChange: 'transform, opacity',
                 }}

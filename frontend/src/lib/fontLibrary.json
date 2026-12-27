@@ -38,6 +38,18 @@
       "defaultWeight": 900
     },
     {
+      "family": "Barlow Condensed",
+      "category": "impact",
+      "tagline": "Tall poster",
+      "weights": [
+        800
+      ],
+      "italics": [
+        800
+      ],
+      "defaultWeight": 800
+    },
+    {
       "family": "Bebas Neue",
       "category": "impact",
       "tagline": "Tall condensed",
@@ -253,6 +265,16 @@
         700
       ],
       "defaultWeight": 900
+    },
+    {
+      "family": "Sora",
+      "category": "clean",
+      "tagline": "Soft tech",
+      "weights": [
+        800
+      ],
+      "italics": [],
+      "defaultWeight": 800
     },
     {
       "family": "Space Grotesk",
