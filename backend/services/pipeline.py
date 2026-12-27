@@ -601,6 +601,7 @@ def client_prepare(report, job_id, plan, options, fresh=False):
                     os.remove(old)
                 except OSError:
                     pass
+    compositor.seen_people(video, lambda f: report("Finding the people for the zooms", 0.6 if behind else 0.95))
     if behind:
         compositor.person_mattes(video, behind, float(_fps(p)), os.path.splitext(video)[0] + ".people", lambda f: report("Cutting out the person", 0.6 + 0.4 * f))
     return {"url": f"/uploads/{name}?v={int(os.path.getmtime(out))}"}

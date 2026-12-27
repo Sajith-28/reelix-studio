@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
-from services import clients, roto, stop, studio, title_looks
+from services import camera, clients, roto, stop, studio, title_looks
 from services.audio import get_ffmpeg_bin, get_video_info
 
 WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24), (252, 240, 0), (0, 0, 0)
@@ -35,7 +35,6 @@ WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24)
 SNOW, LEAF = ((255, 255, 255), (255, 255, 255), (222, 227, 235)), ((226, 255, 142), LIME, (126, 222, 26))
 FLAME, SUN = ((255, 92, 62), RED, (190, 8, 12)), ((255, 252, 150), YELLOW, (246, 186, 0))
 PALE, GOLD = ((255, 255, 246), (255, 246, 142), (245, 200, 44)), ((255, 252, 226), (254, 222, 134), (222, 152, 44))
-BASE_ZOOM, TALK_ZOOM, OPEN_ZOOM, CLOSE_ZOOM, CARD_ZOOM = 1.0, 1.135, 1.14, 1.22, 1.45
 
 
 def ease(x):
@@ -853,46 +852,13 @@ class Studio:
                 data.close()
 
     # ── camera ──
-    def zoom_plan(self, elements):
-        """[(time, zoom, anchor_y)] keyframes: settle in, still under titles, ease in while only talking."""
-        if not self.o.get("zoom"):
-            return [(0.0, 1.0, 0.5)]
-        keys = [(0.0, OPEN_ZOOM, 0.5), (0.95, BASE_ZOOM, 0.5)]
-        after = 1.0  # nothing before the opening move has finished
-        full = [e for e in elements if e["type"] == "media" and e["layout"] == "full"]
-        late = max((e["end"] for e in full), default=None)
+    def zoom_plan(self, elements, who=(), tmap=None):
+        """(keys, moments) of the automatic zooms; see services/camera.py."""
         front = [e for e in elements if e["type"] in studio.FRONT or e["type"] == "follow" or (e["type"] == "media" and (e["layout"] == "behind" or is_back(e)))]
-        marks = sorted((e["start"], e["end"]) for e in front) + [(self.seconds, self.seconds)]
-        flip = 0
-        for a, b in marks:
-            if a - after >= 2.0 and (late is None or after < late - 0.1):
-                stop = min(a, full[0]["start"]) if full and full[0]["start"] > after else a
-                if stop - after >= 1.6:
-                    anchor = (0.0, 0.5)[flip % 2]
-                    flip += 1
-                    keys += [(after + 0.1, BASE_ZOOM, anchor), (after + 0.75, TALK_ZOOM, anchor), (stop - 0.4, TALK_ZOOM, anchor), (stop - 0.02, BASE_ZOOM, anchor)]
-            after = max(after, b)
-        if late is not None:
-            keys = [k for k in keys if k[0] < late] + [(late, CLOSE_ZOOM + 0.16, 0.25), (late + 1.4, CLOSE_ZOOM, 0.25)]
-        for e in elements:
-            if e["type"] == "media" and e["layout"] == "card" and not e.get("behind"):
-                rest = CLOSE_ZOOM if late is not None and e["start"] > late else BASE_ZOOM
-                keys = [k for k in keys if not e["start"] - 0.5 < k[0] < e["end"] + 0.5]
-                keys += [(e["start"] - 0.45, rest, 0.2), (e["start"] + 0.2, CARD_ZOOM, 0.2), (e["end"], CARD_ZOOM, 0.2), (e["end"] + 0.6, rest, 0.2)]
-            if e["type"] == "follow" and late is None:
-                keys = [k for k in keys if k[0] < e["start"] - 0.05]
-                keys += [(e["start"] - 0.03, BASE_ZOOM, 0.5), (e["start"], 1.17, 0.5), (e["end"], 1.0, 0.5)]
-        return sorted(keys)
+        return camera.plan(elements, self.seconds, front, who, tmap.to_source if tmap else lambda t: t)
 
-    @staticmethod
-    def zoom_at(keys, t):
-        if t <= keys[0][0]:
-            return keys[0][1:]
-        for a, b in zip(keys, keys[1:]):
-            if a[0] <= t < b[0]:
-                f = smooth((t - a[0]) / max(1e-6, b[0] - a[0]))
-                return a[1] + (b[1] - a[1]) * f, b[2] if b[1] != 1.0 else a[2]
-        return keys[-1][1:]
+    def zoom_at(self, keys, t):
+        return camera.view(*keys, self.o, t)
 
     # ── one frame ──
     def draw(self, frame, t, elements, keys, matte):
@@ -911,8 +877,8 @@ class Studio:
                 return self.flash(frame, t, elements)
         back = [(e, s) for e, s in now if is_back(e)]
         raw = frame
-        z, ay = self.zoom_at(keys, t)
-        M = np.float32([[z, 0, (1 - z) * 0.5 * W], [0, z, (1 - z) * ay * H]])
+        z, ox, oy = self.zoom_at(keys, t)
+        M = np.float32([[z, 0, ox * W], [0, z, oy * H]])
         if z != 1.0:
             frame = cv2.warpAffine(frame, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if self.edges is not None:
@@ -926,7 +892,7 @@ class Studio:
             if person is not None:
                 low = max([self.boxes[e["id"]][3] for e, _ in back if e.get("id") in self.boxes and not e.get("rot") and not e.get("parts")] + [1.0 for e, _ in back if e.get("rot") or e.get("parts")] or [0.3])
                 rows = min(H, int((low + 0.12) * H))  # nothing behind the speaker reaches lower than this
-                need = min(H, int((rows / H - (1 - z) * ay) / z * H) + 8)  # the same stretch before the camera moved in
+                need = min(H, int((rows / H - oy) / z * H) + 8)  # the same stretch before the camera moved in
                 part = max(2, round(need / H * person.shape[0]))
                 need = min(H, round(part / person.shape[0] * H))
                 alpha, colour = cut_out(person[:part], raw[:need])
@@ -1069,6 +1035,15 @@ def _person_mattes(video, ranges, fps, cache, progress):
     return have
 
 
+def seen_people(video, report=lambda f: None):
+    """Where the heads are, or [] when that cannot be found out: the zooms then go to the middle, as they always did."""
+    try:
+        return camera.people(video, report)
+    except Exception as e:  # a missing model or an odd file must not cost the edit
+        print(f"[camera] {str(e)[:160]}")
+        return []
+
+
 def grade_filter(pack, options):
     cube = os.path.join(pack["path"], "grade.cube")
     if not options.get("grade") or not os.path.isfile(cube):
@@ -1102,7 +1077,7 @@ def still(p, video, tmap, t):
         got = person_mattes(video, [(max(0.0, t - 0.1), t + 0.02)], info["fps"], cache)
         data = got.get(n) or got.get(n - 1) or got.get(n + 1)
         return cv2.imdecode(np.frombuffer(data, np.uint8), 0) if data else None
-    frame = st.draw(np.frombuffer(raw, np.uint8).reshape(H, W, 3), t, elements, st.zoom_plan(elements), matte)
+    frame = st.draw(np.frombuffer(raw, np.uint8).reshape(H, W, 3), t, elements, st.zoom_plan(elements, seen_people(video), tmap), matte)
     st.close()
     return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes(), {k: [round(v, 4) for v in b] for k, b in st.boxes.items() if k and "/" not in k}
 
@@ -1284,10 +1259,11 @@ def layers(p, video, tmap, quick=False):
     def note(i):
         n = st.note(i)
         return cv2.imencode(".png", cv2.cvtColor(n, cv2.COLOR_RGBA2BGRA))[1].tobytes()
+    keys, moments = st.zoom_plan(elements, seen_people(video), tmap)
     base = [p["client"], W, H]
     mark = os.path.join(pack["path"], "logo.png")
     result = {
-        "complete": complete, "W": W, "H": H, "fps": fps, "frames": tmap.frames, "duration": tmap.duration, "elements": out, "zoom": st.zoom_plan(elements),
+        "complete": complete, "W": W, "H": H, "fps": fps, "frames": tmap.frames, "duration": tmap.duration, "elements": out, "zoom": keys, "moments": moments,
         "back": [[max(0, int(e["start"] * fps) - 1), int(e["end"] * fps) + 2] for e in elements if is_back(e)],
         "card_seconds": float(pack.get("endcard_seconds", 3.6)) if st.card is not None else 0.0,
         "logo": {"url": picture(_name("logo", base, os.path.getmtime(mark)) + ".png", logo), "ratio": st.logo[1].shape[0] / st.logo[1].shape[1]} if st.logo else None,
@@ -1460,7 +1436,7 @@ def render(p, video, out_path, tmap, quality="full", report=lambda s, f: None, s
     twice = 2 if quality != "draft" and fps <= 31 else 1
     elements = studio.timed(p["plan"], p["words"], tmap)
     st = Studio(pack, p.get("options"), W, H, fps, tmap.duration)
-    keys = st.zoom_plan(elements)
+    keys = st.zoom_plan(elements, seen_people(video), tmap)
     behind = [(e["start"], e["end"]) for e in elements if is_back(e)]
     mattes = person_mattes(video, behind, fps, os.path.splitext(video)[0] + ".people", lambda f: report("Cutting out the person", 0.4 * f)) if behind else {}
 

@@ -9,6 +9,7 @@ import { canSplit, linesOf, piecesOf, splitLine, textOf, retype } from '../lib/c
 import { slotName, slotOf, withFont } from './ClientStage';
 import ClipTrimmer from './ClipTrimmer';
 import FontMenu from './FontMenu';
+import CameraPanel from './CameraPanel';
 import LookChoice, { OWN_LOOK } from './LookChoice';
 
 const KINDS = {
@@ -19,7 +20,7 @@ const LAYOUTS = { behind: 'Top, behind', full: 'Full screen', card: 'Place freel
 const NEW_FILE = { unsure: false, enabled: true, px: 0, py: 0, pz: 1, c0: null, c1: null };
 const input = 'w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500';
 
-export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek }) {
+export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek, moments, hand, onHand }) {
   const [library, setLibrary] = useState([]);
   const [sources, setSources] = useState({});
   const [working, setWorking] = useState(null);
@@ -103,6 +104,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
             <LookChoice client={project.client} value={options.look} onChange={(look) => onOptions({ ...options, look: look || OWN_LOOK })} label="Title style for all titles" />
           </div>
         </details>
+        <CameraPanel moments={moments} options={options} onOptions={onOptions} onSeek={onSeek} hand={hand} onHand={onHand} />
         {error && <p role="alert" className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">{error}</p>}
         {missing > 0 && <p className="text-xs text-amber-200">{missing} picture{missing > 1 ? 's' : ''} still empty. Empty pictures are left out.</p>}
         {sorted.map((e) => {
@@ -281,7 +283,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
               </button>
             ))}
           </div>
-          {[['grade', 'Colour grade'], ['dark_edges', 'Dark edges'], ['zoom', 'Zooms'], ['logo', 'Logo'], ['endcard', 'Contact card at the end']].map(([k, name]) => (
+          {[['grade', 'Colour grade'], ['dark_edges', 'Dark edges'], ['logo', 'Logo'], ['endcard', 'Contact card at the end']].map(([k, name]) => (
             <label key={k} className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" className="accent-emerald-400" checked={options[k] !== false} onChange={(ev) => onOptions({ ...options, [k]: ev.target.checked })} />
               {name}

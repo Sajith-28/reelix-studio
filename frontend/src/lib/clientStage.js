@@ -6,6 +6,8 @@
  * position, size and angle are applied here, which is why moving something shows immediately, playing or paused.
  */
 
+import { viewAt } from './camera.js';
+
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = (x) => 1 - (1 - clamp(x, 0, 1)) ** 3;
 const glide = (x) => 1 - (1 - clamp(x, 0, 1)) ** 4;
@@ -22,23 +24,10 @@ export const isBack = (e) => (e.type === 'media'
 
 /** What a drag, resize or turn changes. These never need the server. */
 export const LIVE_KEYS = ['dx', 'dy', 'rot', 'px', 'py', 'pz', 'h', 'cx', 'cy', 'cw'];
-const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot'];
+const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot', 'zoom', 'zooms', 'zoom_amount', 'keep_people', 'frame'];
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
 const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null]]).filter(([, [size, font]]) => size !== 1 || font));
 export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, LIVE_KEYS), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
-
-export function zoomAt(keys, t) {
-  if (!keys?.length) return [1, 0.5];
-  if (t <= keys[0][0]) return keys[0].slice(1);
-  for (let i = 0; i + 1 < keys.length; i += 1) {
-    const [a, b] = [keys[i], keys[i + 1]];
-    if (a[0] <= t && t < b[0]) {
-      const f = smooth((t - a[0]) / Math.max(1e-6, b[0] - a[0]));
-      return [a[1] + (b[1] - a[1]) * f, b[1] !== 1 ? b[2] : a[2]];
-    }
-  }
-  return keys[keys.length - 1].slice(1);
-}
 
 // ───────────── where things are ─────────────
 // A pose is a box in pixels of the stage: centre, size and angle. Every handle works on poses only.
@@ -439,8 +428,8 @@ export function drawStage(ctx, scratch, scene, n) {
     return;
   }
 
-  const [z, ay] = zoomAt(layers.zoom, t);
-  const view = [(1 - z) * 0.5 * W, (1 - z) * ay * H, W * z, H * z];
+  const [z, ox, oy] = viewAt(layers.zoom, layers.moments, options, t);
+  const view = [ox * W, oy * H, W * z, H * z];
   ctx.drawImage(video, ...view);
   if (edges) ctx.drawImage(edges, 0, 0, W, H);
 

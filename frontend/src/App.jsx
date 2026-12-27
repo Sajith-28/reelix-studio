@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import UploadScreen from './components/UploadScreen';
+import CameraHand from './components/CameraHand';
 import NewVersion from './components/NewVersion';
 import EditorHeader from './components/EditorHeader';
 import CaptionsPanel from './components/CaptionsPanel';
@@ -133,6 +134,7 @@ export default function App() {
   const [layers, setLayers] = useState(null); // what the backend knows about the plan: timing, lettering, camera
   const [selectedElement, setSelectedElement] = useState(null); // "e4", or "e4/line0" for one line of it, or "logo"
   const [fontsVersion, setFontsVersion] = useState(0);
+  const [hand, setHand] = useState(false); // the picture itself is being moved, not the titles on it
   const plateKey = isClient ? plateKeyOf(project) : '';
   const preparing = useRef('');
 
@@ -1082,6 +1084,7 @@ export default function App() {
           captions={isClient ? NO_CAPTIONS : project.captions}
           matteUrl={matteReady ? matte.url : null}
           stage={isClient ? ({ videoRef, width, height }) => (
+            <>
             <ClientStage
               videoRef={videoRef}
               width={width}
@@ -1102,6 +1105,8 @@ export default function App() {
               onPause={pause}
               onFontSaved={() => setFontsVersion((v) => v + 1)}
             />
+            {hand && <CameraHand width={width} height={height} videoRef={videoRef} layers={layers} options={project.options || {}} onOptions={updateOptions} onPause={pause} onDone={() => setHand(false)} />}
+            </>
           ) : null}
           onVideoError={repairPlate}
           fps={project.fps || 30}
@@ -1137,6 +1142,9 @@ export default function App() {
             plan={project.plan || []}
             options={project.options || {}}
             times={layers?.elements || []}
+            moments={layers?.moments || []}
+            hand={hand}
+            onHand={(on) => { setHand(on); if (on) { setSelectedElement(null); pause(); } }}
             selected={selectedElement}
             onSelect={setSelectedElement}
             onElement={updateElement}
