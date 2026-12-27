@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
-import { canSplit, linesOf, splitLine, textOf, retype } from '../lib/clientStage';
+import { canSplit, linesOf, piecesOf, splitLine, textOf, retype } from '../lib/clientStage';
 import { slotName, slotOf, withFont } from './ClientStage';
 import ClipTrimmer from './ClipTrimmer';
 import FontMenu from './FontMenu';
@@ -116,45 +116,56 @@ export default function ClientPanel({ project, plan, options, times, selected, o
               </div>
               {open === e.id && (
                 <div className="px-3 pb-3 space-y-2.5">
-                  {e.type !== 'media' && linesOf(e).map((line) => {
-                    const keys = e.split?.includes(line) ? textOf(e, line).trim().split(/\s+/).map((_, i) => `${line}.${i}`) : [line];
+                  {e.type !== 'media' && linesOf(e).map((line, n) => {
+                    const several = canSplit(e, line);
+                    const keys = piecesOf(e, line);
+                    const mine = part === line ? line : keys.includes(part) ? part : null; // the line or the word that is picked
+                    const id = `${e.id}/${mine}`;
+                    const q = e.parts?.[mine === line && keys.length > 1 ? keys[0] : mine] || {};
                     return (
-                      <div key={line} className="space-y-1.5">
-                        {keys.map((key) => {
-                          const id = `${e.id}/${key}`;
-                          const q = e.parts?.[key] || {};
-                          const mine = part === key;
-                          return (
-                            <div key={key} className={`rounded-lg p-1.5 -mx-1.5 ${mine ? 'bg-sky-500/10 ring-1 ring-sky-500/50' : ''}`}>
-                              <div className="flex gap-1.5">
-                                <input className={input} value={textOf(e, key)} maxLength={24} aria-label="Text" onFocus={() => (linesOf(e).length > 1 || keys.length > 1) && onSelect(id)}
-                                  onChange={(ev) => change(e.id, retype(e, key, key.includes('.') ? ev.target.value.replace(/\s+/g, '') || '_' : ev.target.value))} />
-                                <button type="button" aria-expanded={fontFor === id} onClick={() => setFontFor(fontFor === id ? null : id)}
-                                  className={`px-2.5 rounded-md text-xs font-semibold border cursor-pointer ${fontFor === id ? 'border-sky-400 text-sky-200' : 'border-slate-700 text-slate-200 hover:border-slate-500'}`}>Font</button>
-                              </div>
-                              {fontFor === id && (
-                                <div className="pt-2">
-                                  <FontMenu client={project.client} clientName={project.clientName} value={q.font || ''} slot={slotOf(e, key)} slotName={slotName(e)} onSaved={onFontSaved}
-                                    onPick={(font) => change(e.id, { parts: withFont(e, [key], font) })} />
-                                </div>
-                              )}
-                              {mine && (
-                                <div className="pt-2 space-y-2">
-                                  <Slider label="Size of this one" value={Math.round((q.size || 1) * 100)} min={20} max={400} unit="%" onChange={(v) => change(e.id, { parts: { ...e.parts, [key]: { ...q, size: v / 100 } } })} />
-                                  <Slider label="Angle of this one" value={Math.round(q.rot || 0)} min={-180} max={180} unit="°" onChange={(v) => change(e.id, { parts: { ...e.parts, [key]: { ...q, rot: v } } })} />
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                        {canSplit(e, line) && (
-                          <button type="button" onClick={() => { change(e.id, splitLine(e, line)); onSelect(e.id); }} className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">
-                            {e.split?.includes(line) ? 'Join the words again' : 'Split into words'}
+                      <div key={line} className={`rounded-xl p-2 border ${mine ? 'border-sky-400/60 bg-sky-500/10' : 'border-slate-700 bg-slate-950/40'}`}>
+                        <label className="block text-xs text-slate-400">{linesOf(e).length > 1 ? `Line ${n + 1}` : 'Text'}
+                          <input className={input} value={textOf(e, line)} maxLength={24} onFocus={() => (linesOf(e).length > 1 || several) && onSelect(`${e.id}/${line}`)}
+                            onChange={(ev) => change(e.id, retype(e, line, ev.target.value))} />
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          {several && textOf(e, line).trim().split(/\s+/).map((word, i) => {
+                            const key = `${line}.${i}`;
+                            const on = mine === key;
+                            return (
+                              <button key={key} type="button" aria-pressed={on} title={`Change only "${word}"`}
+                                onClick={() => { if (!e.split?.includes(line)) change(e.id, splitLine(e, line)); onSelect(`${e.id}/${on ? line : key}`); }}
+                                className={`max-w-full truncate px-2.5 h-8 rounded-lg text-sm font-bold border cursor-pointer ${on ? 'bg-sky-400 border-sky-300 text-slate-950' : 'bg-slate-800 border-slate-600 text-slate-100 hover:border-sky-400'}`}>{word}</button>
+                            );
+                          })}
+                          <button type="button" aria-expanded={Boolean(mine) && fontFor === id} onClick={() => { const at = mine || line; if (!mine) onSelect(`${e.id}/${at}`); setFontFor(fontFor === `${e.id}/${at}` ? null : `${e.id}/${at}`); }}
+                            className={`ml-auto px-2.5 h-8 rounded-lg text-xs font-bold border cursor-pointer ${mine && fontFor === id ? 'border-sky-400 text-sky-200' : 'border-slate-600 text-slate-100 hover:border-slate-400'}`}>
+                            {mine && mine !== line ? 'Font of this word' : several ? 'Font of the line' : 'Font'}
                           </button>
+                        </div>
+                        {mine && fontFor === id && (
+                          <div className="pt-2">
+                            <FontMenu client={project.client} clientName={project.clientName} value={q.font || ''} slot={slotOf(e, mine)} slotName={slotName(e)} onSaved={onFontSaved}
+                              onPick={(font) => change(e.id, { parts: withFont(e, [mine], font) })} />
+                          </div>
+                        )}
+                        {mine && keys.includes(mine) && (
+                          <div className="pt-2 space-y-2">
+                            {mine !== line && (
+                              <label className="block text-xs text-slate-400">This word
+                                <input className={input} value={textOf(e, mine)} maxLength={24} onChange={(ev) => change(e.id, retype(e, mine, ev.target.value.replace(/\s+/g, '') || '_'))} />
+                              </label>
+                            )}
+                            <Slider label={mine === line ? 'Size of this line' : 'Size of this word'} value={Math.round((q.size || 1) * 100)} min={20} max={400} unit="%" onChange={(v) => change(e.id, { parts: { ...e.parts, [mine]: { ...q, size: v / 100 } } })} />
+                            <Slider label={mine === line ? 'Angle of this line' : 'Angle of this word'} value={Math.round(q.rot || 0)} min={-180} max={180} unit="°" onChange={(v) => change(e.id, { parts: { ...e.parts, [mine]: { ...q, rot: v } } })} />
+                          </div>
                         )}
                       </div>
                     );
                   })}
+                  {e.type !== 'media' && e.type !== 'follow' && linesOf(e).some((l) => canSplit(e, l)) && (
+                    <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word.</p>
+                  )}
                   {(e.type === 'media' ? e.layout === 'card' : e.type !== 'follow') && (
                     <label className="flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                       <input type="checkbox" className="accent-emerald-400" checked={Boolean(e.behind)} onChange={(ev) => change(e.id, { behind: ev.target.checked })} />
@@ -268,7 +279,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
               )}
             </div>
           )}
-          <p className="text-xs text-slate-400 leading-relaxed">Click anything on the video to move, resize or turn it. Double-click a title to retype it. Hold Ctrl to switch off snapping.</p>
+          <p className="text-xs text-slate-400 leading-relaxed">Click a word on the video to move, resize or turn it. Choose Line or Title under it to take more. Double-click to retype. Hold Ctrl to switch off snapping.</p>
         </fieldset>
       </div>
 

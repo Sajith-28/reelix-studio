@@ -9,14 +9,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
-import { canSplit, clamp, drawStage, isBack, linesOf, loadImage, People, pictureTravel, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
+import { canSplit, clamp, drawStage, isBack, linesOf, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
 import FontMenu from './FontMenu';
 
 const RAD = Math.PI / 180;
 const SNAP = 7; // screen pixels
 const HOME = { dx: 0, dy: 0, rot: 0, size: 1, px: 0, py: 0, pz: 1, h: null, cx: null, cy: null, cw: null };
 /** Lines keep their font when they go back to their place. */
-const homeParts = (parts, key) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, key === undefined || k === key ? { font: q.font } : q]));
+const homeParts = (parts, key) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, key === undefined || k === key || k.startsWith(`${key}.`) ? { font: q.font } : q]));
+const LEVELS = [['word', 'Word'], ['line', 'Line'], ['title', 'Title']];
 const baseId = (id) => id?.split('/')[0] ?? null;
 const partKey = (id) => id?.split('/')[1];
 const LOGO_HOME = { logo_x: null, logo_y: null, logo_w: null, logo_rot: 0 };
@@ -41,6 +42,8 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const live = useRef(null); // { id, values } while something is being dragged
   const gesture = useRef(null);
   const media = useRef(new Map());
+  const [level, setLevel] = useState('word'); // what a click takes hold of: a word, a line or the whole title
+  const touched = useRef(null); // where the pointer went down last
   const [ready, setReady] = useState(null); // { layers, images }: a new version is shown only once all of it has loaded
   const [moving, setMoving] = useState(null); // { mode, label, x, y }
   const [guides, setGuides] = useState([]);
@@ -207,14 +210,19 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     const full = list.find(({ e }) => e.type === 'media' && e.layout === 'full' && e.file);
     const rank = ({ e }) => (isBack(e) ? 0 : 3) + (e.type === 'media' ? 0 : 1);
     const order = full ? [full] : list.filter(({ e }) => !(e.type === 'media' && e.layout === 'full')).sort((a, b) => rank(a) - rank(b));
-    const pieces = order.flatMap((x) => (x.l.parts?.length > 1 ? x.l.parts.map((p) => ({ ...x, id: `${x.id}/${p.key}` })) : [x]));
+    const pieces = order.flatMap((x) => {
+      if (!(x.l.parts?.length > 1) || level === 'title') return [x];
+      const keys = level === 'word' ? x.l.parts.map((p) => p.key) : [...new Set(x.l.parts.map((p) => p.key.split('.')[0]))];
+      return keys.map((key) => ({ ...x, id: `${x.id}/${key}` }));
+    });
     return [...pieces, ...(now.options.logo ? [{ id: 'logo' }] : [])].map((x) => ({ ...x, pose: poseOf(x.id, x.e, x.l, now.options, layers) })).filter((x) => x.pose);
-  }, [layers, current]);
+  }, [layers, current, level]);
 
   const visible = shown();
-  // A whole title is not in the list when it has several lines; it is chosen from the panel or with the chain button.
-  const whole = visible.find((x) => x.e && x.e.id === selected);
-  const chosen = visible.find((x) => x.id === selected) || (whole && { ...whole, id: selected, pose: poseOf(selected, whole.e, whole.l, options, layers) });
+  // Words, lines and whole titles are never all in the list; what the panel picked is found through its title.
+  const whole = visible.find((x) => x.e && x.e.id === baseId(selected));
+  const picked = visible.find((x) => x.id === selected) || (whole && { ...whole, id: selected, pose: poseOf(selected, whole.e, whole.l, options, layers) });
+  const chosen = picked?.pose ? picked : undefined; // right after a change its lettering may still be on the way
   const part = partKey(chosen?.id);
   const at = (ev) => { const r = root.current.getBoundingClientRect(); return [(ev.clientX - r.left) / k, (ev.clientY - r.top) / k]; };
   const hit = (x, y) => {
@@ -248,6 +256,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     if (ev.target.closest('[data-tools]')) return;
     if (ev.button !== 0) return;
     const [x, y] = at(ev);
+    touched.current = [x, y];
     const target = hit(x, y);
     document.activeElement?.blur?.();
     if (!target) {
@@ -296,7 +305,8 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
       if (!free) {
         const [rx, ry] = reach(pose);
         const own = partKey(target.id);
-        const origin = target.e && (own === undefined ? { ...target.e, dx: 0, dy: 0, cx: null, cy: null } : { ...target.e, parts: { ...target.e.parts, [own]: { ...target.e.parts?.[own], dx: 0, dy: 0 } } });
+        const origin = target.e && (own === undefined ? { ...target.e, dx: 0, dy: 0, cx: null, cy: null }
+          : { ...target.e, parts: Object.fromEntries(Object.entries({ [own]: {}, ...target.e.parts }).map(([key, q]) => [key, key === own || key.startsWith(`${own}.`) ? { ...q, dx: 0, dy: 0 } : q])) });
         const home = poseOf(target.id, origin, target.l, { ...options, logo_x: null, logo_y: null }, layers);
         // [where the centre would land, where the guide is drawn]
         const xs = [[W / 2, W / 2], [0.05 * W + rx, 0.05 * W], [0.95 * W - rx, 0.95 * W], [home.x, null], ...g.others.map((o) => [o.x, o.x])];
@@ -394,6 +404,21 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     return () => window.removeEventListener('keydown', on, true);
   }, []);
 
+  // ── word, line or title ──
+  const takeLevel = (to) => {
+    setLevel(to);
+    const { e, l } = chosen;
+    if (to === 'title') { onSelect(e.id); return; }
+    const [x, y] = touched.current || [chosen.pose.x, chosen.pose.y];
+    const near = (keys) => keys.map((key) => ({ key, p: poseOf(`${e.id}/${key}`, e, l, options, layers) })).filter((o) => o.p)
+      .sort((a, b) => Math.hypot(a.p.x - x, (a.p.y - y) * 2) - Math.hypot(b.p.x - x, (b.p.y - y) * 2))[0]?.key;
+    const line = part?.split('.')[0] ?? near([...new Set(l.parts.map((p) => p.key.split('.')[0]))]) ?? linesOf(e)[0];
+    if (to === 'line') { onSelect(`${e.id}/${line}`); return; }
+    if (canSplit(e, line) && !e.split?.includes(line)) { onElement(e.id, splitLine(e, line)); onSelect(`${e.id}/${line}.0`); return; }
+    const keys = piecesOf(e, line);
+    onSelect(`${e.id}/${part?.includes('.') ? part : near(keys) ?? keys[0]}`);
+  };
+
   const flip = (target) => {
     const { e } = target;
     const behind = !e.behind;
@@ -460,17 +485,23 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
           )}
           {editing === 'font' && canType(chosen.e) && (
             <div className="p-2 w-64" onWheel={(ev) => ev.stopPropagation()}>
-              <FontMenu client={project.client} clientName={project.clientName} value={chosen.e.parts?.[part ?? linesOf(chosen.e)[0]]?.font || ''} slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
+              <FontMenu client={project.client} clientName={project.clientName} value={chosen.e.parts?.[piecesOf(chosen.e, part ?? linesOf(chosen.e)[0])[0]]?.font || chosen.e.parts?.[part]?.font || ''} slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
                 onPick={(font) => onElement(chosen.e.id, { parts: withFont(chosen.e, part === undefined ? linesOf(chosen.e) : [part], font) })} />
             </div>
           )}
           {!(editing && canType(chosen.e)) && (
-            <div className="flex items-center p-1">
+            <div className="p-1">
+            {canType(chosen.e) && part !== 'hands' && (chosen.l.parts?.length > 1 || linesOf(chosen.e).some((l) => canSplit(chosen.e, l))) && (
+              <div className="flex gap-1 mb-1" role="group" aria-label="What to change">
+                {LEVELS.map(([id, name]) => {
+                  const on = id === (part === undefined ? 'title' : part.includes('.') || !canSplit(chosen.e, part) ? (level === 'line' && !part.includes('.') ? 'line' : 'word') : 'line');
+                  return <button key={id} type="button" aria-pressed={on} onClick={() => takeLevel(id)} className={`flex-1 h-7 px-2.5 rounded-md text-xs font-bold cursor-pointer ${on ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}>{name}</button>;
+                })}
+              </div>
+            )}
+            <div className="flex items-center justify-center">
               {canType(chosen.e) && part !== 'hands' && <Tool label="Edit text" onClick={() => setEditing('text')} path="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4" />}
               {canType(chosen.e) && part !== 'hands' && <Tool label="Change the font" onClick={() => setEditing('font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />}
-              {part !== undefined && !part.includes('.') && part !== 'hands' && canSplit(chosen.e, part) && <Tool label="Split into words" onClick={() => { onElement(chosen.e.id, splitLine(chosen.e, part)); onSelect(`${chosen.e.id}/${part}.0`); }} path="M4 8h6M4 16h6M14 8h6M14 16h6M12 4v16" />}
-              {part?.includes('.') && <Tool label="Join the words again" onClick={() => { const line = part.split('.')[0]; onElement(chosen.e.id, splitLine(chosen.e, line)); onSelect(`${chosen.e.id}/${line}`); }} path="M4 12h16M8 8l4 4-4 4M16 8l-4 4 4 4" />}
-              {part !== undefined && <Tool label="Take the whole title" onClick={() => onSelect(chosen.e.id)} path="M9 15l6-6M10.5 6.5l2-2a4 4 0 0 1 6 6l-2 2M13.5 17.5l-2 2a4 4 0 0 1-6-6l2-2" />}
               {pose.kind === 'free' && <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...pose, x: layers.W / 2 }, layers))} />}
               {(chosen.e?.type === 'media' ? chosen.e.layout === 'card' : chosen.e && chosen.e.type !== 'follow') && (
                 <Tool label={chosen.e.behind ? 'Bring in front of the person' : 'Put behind the person'} on={chosen.e.behind} path="M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" onClick={() => flip(chosen)} />
@@ -478,6 +509,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
               <Tool label="Back to the original place" path="M4 4v6h6M4.5 10a8 8 0 1 1-.4 5" onClick={() => reset(chosen)} />
               {chosen.id !== 'logo' && part !== 'hands' && <Tool label="Duplicate (Ctrl+D)" path="M9 9h11v11H9zM5 15H4V4h11v1" onClick={() => onDuplicate(chosen.id)} />}
               {part !== 'hands' && <Tool label={chosen.id === 'logo' ? 'Hide the logo' : 'Delete'} path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" onClick={() => onDelete(chosen.id)} />}
+            </div>
             </div>
           )}
         </Tools>

@@ -71,7 +71,7 @@ export function poseOf(id, element, layer, options, layers) {
   const key = id.split('/')[1];
   if (key !== undefined) {
     const part = layer.parts.find((p) => p.key === key);
-    if (!part) return null;
+    if (!part) return lineOf(element, layer, group, key)?.pose ?? null;
     const p = placeOf(element, part, group);
     return { kind: 'free', x: p.x, y: p.y, w: p.w, h: p.h, rot: p.rot, scale: p.own, min: 0.2, max: 4 };
   }
@@ -118,6 +118,24 @@ function around(element, layer, g) {
   return box;
 }
 
+/** A line whose words are pieces of their own, taken as one thing: its box, and where each word stands in it. */
+function lineOf(element, layer, g, line) {
+  const words = layer.parts.filter((p) => p.key.startsWith(`${line}.`)).map((part) => ({ key: part.key, ...placeOf(element, part, g) }));
+  if (!words.length) return null;
+  const angle = words.every((w) => w.angle === words[0].angle) ? words[0].angle : 0; // measured along the words when they lean together
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  words.forEach((w) => {
+    const [cx, cy] = turn(w.v[0], w.v[1], -angle);
+    [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => {
+      const [x, y] = turn((a * w.w) / 2, (b * w.h) / 2, w.angle - angle);
+      box[0] = Math.min(box[0], cx + x); box[1] = Math.min(box[1], cy + y); box[2] = Math.max(box[2], cx + x); box[3] = Math.max(box[3], cy + y);
+    });
+  });
+  const middle = turn((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, angle);
+  const [x, y] = turn(middle[0], middle[1], g.rot);
+  return { words, middle, angle, pose: { kind: 'free', x: g.x + x, y: g.y + y, w: box[2] - box[0], h: box[3] - box[1], rot: g.rot + angle, scale: words[0].own, min: 0.2, max: 4 } };
+}
+
 /** The plan (or option) values that put something at a pose. */
 export function valuesFor(id, element, layer, pose, layers) {
   const { W, H } = layers;
@@ -130,6 +148,19 @@ export function valuesFor(id, element, layer, pose, layers) {
   const scale = Math.round(pose.scale * 1000) / 1000;
   if (key !== undefined) {
     const part = layer.parts.find((p) => p.key === key);
+    if (!part) { // a whole line: every word keeps its place in it
+      const line = lineOf(element, layer, g, key);
+      const f = pose.scale / line.pose.scale;
+      const lean = pose.rot - line.pose.rot;
+      const to = turn(pose.x - g.x, pose.y - g.y, -g.rot);
+      const parts = { ...element.parts };
+      line.words.forEach((w) => {
+        const [vx, vy] = turn((w.v[0] - line.middle[0]) * f, (w.v[1] - line.middle[1]) * f, lean);
+        parts[w.key] = { ...parts[w.key], dx: r(((to[0] + vx) / g.size - w.home[0]) / W), dy: r(((to[1] + vy) / g.size - w.home[1]) / H),
+          size: Math.round(clamp(w.own * f, 0.2, 4) * 1000) / 1000, rot: tidy(w.angle + lean) };
+      });
+      return { parts };
+    }
     const { home } = placeOf(element, part, g);
     const [vx, vy] = turn(pose.x - g.x, pose.y - g.y, -g.rot);
     const q = { ...element.parts?.[key], dx: r((vx / g.size - home[0]) / W), dy: r((vy / g.size - home[1]) / H), size: scale, rot: tidy(pose.rot - g.rot) };
@@ -168,7 +199,7 @@ export function textOf(e, key) {
 /** The change that gives a line or a word another text. Emptying a word takes it out of its line. */
 export function retype(e, key, text) {
   const [line, word] = key.split('.');
-  if (word === undefined) return setLine(e, line, text);
+  if (word === undefined) return { ...setLine(e, line, text), ...oneLeft(e, line, text) };
   const at = Number(word);
   const words = lineText(e, line).split(/\s+/).filter(Boolean);
   const clean = text.trim();
@@ -179,7 +210,17 @@ export function retype(e, key, text) {
     if (l !== line || w === undefined || Number(w) < at) parts[k] = q;
     else if (Number(w) > at) parts[`${l}.${Number(w) - 1}`] = q;
   });
-  return { ...setLine(e, line, words.filter((_, i) => i !== at).join(' ')), parts };
+  const rest = words.filter((_, i) => i !== at).join(' ');
+  return { ...setLine(e, line, rest), parts, ...oneLeft({ ...e, parts }, line, rest) };
+}
+
+/** A line with a single word is one piece again, named after the line: the look of that word goes with it. */
+function oneLeft(e, line, text) {
+  const n = text.trim().split(/\s+/).filter(Boolean).length;
+  if (n !== 1 || !e.split?.includes(line)) return {};
+  const parts = Object.fromEntries(Object.entries(e.parts || {}).filter(([k]) => k !== line && !k.startsWith(`${line}.`)));
+  if (e.parts?.[`${line}.0`]) parts[line] = e.parts[`${line}.0`];
+  return { split: e.split.filter((l) => l !== line), parts };
 }
 
 export const canSplit = (e, line) => lineText(e, line).trim().split(/\s+/).length > 1;
@@ -196,13 +237,33 @@ export function splitLine(e, line) {
   return { split: [...split, line], parts };
 }
 
+/**
+ * Makes every word a piece of its own, so each can be dragged and styled. It looks exactly as before. Lines that were resized
+ * or turned as a whole, and the ones that climb in, would change a little: those are split only when a word of them is picked.
+ */
+export function eachWord(e) {
+  if (e.type === 'media' || e.rise) return e;
+  const open = linesOf(e).filter((l) => canSplit(e, l) && !e.split?.includes(l) && (e.parts?.[l]?.size ?? 1) === 1 && !e.parts?.[l]?.rot);
+  return open.reduce((x, l) => ({ ...x, ...splitLine(x, l) }), e);
+}
+
+/** The plan with every word on its own; the same object when there is nothing to do. */
+export const eachWordOf = (plan) => {
+  const next = (plan || []).map(eachWord);
+  return next.some((e, i) => e !== plan[i]) ? next : plan;
+};
+
+/** The pieces a line consists of right now: its words, or the line itself. */
+export const piecesOf = (e, line) => (e.split?.includes(line) && canSplit(e, line) ? lineText(e, line).trim().split(/\s+/).map((_, i) => `${line}.${i}`) : [line]);
+
 /** Only this piece of a title left, for a copy of its own. */
 export function onlyPart(e, key) {
   const text = textOf(e, key);
-  const [line] = key.split('.');
+  const [line, word] = key.split('.');
+  const whole = word === undefined && e.split?.includes(line);
   const emptied = e.lines ? { lines: e.lines.map((l, i) => ({ ...l, text: `line${i}` === line ? text : '' })) }
     : Object.fromEntries(linesOf(e).map((l) => [l, l === line ? text : '']));
-  return { ...emptied, split: [], parts: { [line]: { ...e.parts?.[key] } } };
+  return { ...emptied, split: whole ? [line] : [], parts: whole ? Object.fromEntries(Object.entries(e.parts || {}).filter(([k]) => k.startsWith(`${line}.`))) : { [line]: { ...e.parts?.[key] } } };
 }
 
 export const isBlank = (e) => e.type !== 'media' && e.type !== 'follow' && e.type !== 'bye' && linesOf(e).every((l) => !lineText(e, l).trim());

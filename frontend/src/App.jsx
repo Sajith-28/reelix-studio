@@ -21,7 +21,7 @@ import { askToNotify, notify } from './lib/notify';
 import FilmScene from './components/FilmScene';
 import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
-import { isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
+import { eachWordOf, isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
 import './App.css';
 
 const DEFAULT_TEMPLATE = TEMPLATE_PRESETS.find((t) => t.id === 'trend_editorial_mix') || TEMPLATE_PRESETS[0];
@@ -194,6 +194,14 @@ export default function App() {
   }, [wantedLayers]);
   const clientDuration = layers ? layers.duration + (project?.options?.endcard !== false ? layers.card_seconds : 0) : 0;
   useEffect(() => { if (clientDuration) setDuration(clientDuration); }, [clientDuration]);
+
+  // New or retyped titles: every word stays a piece of its own
+  useEffect(() => {
+    if (!isClient) return;
+    const plan = eachWordOf(project.plan);
+    if (plan !== project.plan) setProject((p) => ({ ...p, plan: eachWordOf(p.plan) }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.plan]);
 
   const updateElement = useCallback((id, values) => setProject((p) => ({ ...p, plan: p.plan.map((e) => (e.id === id ? { ...e, ...values } : e)) })), []);
   const updateOptions = useCallback((values) => setProject((p) => ({ ...p, options: { ...p.options, ...values } })), []);
@@ -387,7 +395,7 @@ export default function App() {
 
   // Takes the backend's view of a project (after upload or re-cut) into the editor
   const openProject = (data) => {
-    setProject({ ...data, video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
+    setProject({ ...data, ...(data.client && data.plan ? { plan: eachWordOf(data.plan) } : {}), video_url: resolveMediaUrl(data.video_url), server_video_url: data.video_url });
     setDuration(data.duration || 0);
     setCutDraft({ ...NO_DRAFT, overrides: data.overrides || {} });
     // Caption times belong to this cut, so undo starts fresh here.
@@ -439,6 +447,7 @@ export default function App() {
     try {
       const { style, name, ...data } = await runJob(`/api/projects/${saved.id}/open`, {}, report, signal);
       if (data.client) {
+        data.plan = eachWordOf(data.plan); // before the comparison below, so opening alone does not count as a change
         const list = await apiFetch('/api/clients').then((r) => r.json()).catch(() => []);
         data.clientName = list.find((c) => c.id === data.client)?.name || data.client;
         await preparePlate({ ...data, plan: [] }, report, false, signal);
