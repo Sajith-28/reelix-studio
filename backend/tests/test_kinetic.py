@@ -128,6 +128,36 @@ def test_words_of_a_mix_stand_on_one_line():
     assert max(lines) - min(lines) < 1e-9
 
 
+def test_the_last_words_of_a_duo_go_below_and_overlap():
+    style = {**BASE, "kineticLayout": "duo", "accentFontFamily": "Playfair Display", "accentItalic": True, "accentWeight": 900, "accentScale": 1.4, "heroGap": -0.15}
+    rows, high, _ = kinetic.layout([{"text": w} for w in ("best", "price", "here")], style, 20.0)
+    upper, lower = rows
+    assert [w["text"] for w in lower["words"]] == ["here"] and all(lower["small"]) and not any(upper["small"])
+    assert upper["y"] + upper["base"] > lower["y"] + (lower["base"] - lower["up"]) * lower["scale"] > upper["y"]
+    only = kinetic.layout([{"text": "here"}], style, 20.0)[0]
+    assert len(only) == 1 and only[0]["y"] == 0
+
+
+def test_the_underline_grows_under_the_spoken_word(black, tmp_path):
+    frames = film(black, tmp_path, {"highlightMode": "underline", "highlightBg": "#00ff00", "reveal": "together", "maxWordsPerLine": 3})
+
+    def bar(i):
+        green = (frames[i][..., 1] > 150) & (frames[i][..., 0] < 90)
+        x = np.nonzero(green.any(0))[0]
+        return (x.min(), x.max()) if len(x) else None
+    first, second = bar(5), bar(13)
+    assert first and second and first[1] < second[0]
+
+
+def test_every_template_can_be_exported():
+    source = open(os.path.join(HERE, "..", "..", "frontend", "src", "lib", "captionStyle.js"), encoding="utf-8").read()
+    motions, layouts = set(re.findall(r"^    motion: '(\w+)'", source, re.M)), set(re.findall(r"^    kineticLayout: '(\w+)'", source, re.M))
+    assert motions <= set(kinetic.MOTIONS) and layouts <= {"rows", "one", "hero", "stack", "mix", "duo"}
+    families = set(re.findall(r"^    (?:accentF|f)ontFamily: '([^']+)'", source, re.M))
+    for family in families - {"Impact"}:  # Impact belongs to Windows; elsewhere Anton takes its place
+        assert kinetic.resolve_face(family, 800)["family"] == family, family
+
+
 def test_a_colour_the_user_picks_beats_the_steps_of_the_template():
     style = {"highlightColor": "#ffffff", "highlightColor2": "#000000", "highlightSteps": ["#ffffff", "#ff0000", "#000000"]}
     assert len(kinetic.highlight_steps(style)) == 3
@@ -135,7 +165,8 @@ def test_a_colour_the_user_picks_beats_the_steps_of_the_template():
 
 
 def test_a_caption_fades_out(black, tmp_path):
-    frames = film(black, tmp_path, {"exit": True, "reveal": "together"})
+    # frame 23 is shown at 1.15 s, a third of the way before the end of the fade
+    frames = film(black, tmp_path, {"exit": True, "reveal": "together"}, caption(end=1.15 + kinetic.EXIT / 3))
     assert 0 < frames[23].max() < 160 < frames[18].max()
 
 

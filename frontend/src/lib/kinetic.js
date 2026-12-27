@@ -3,7 +3,7 @@
  * across it, a line or a word lit up while it is said.
  * backend/services/kinetic.py draws the same thing into the exported video: change both together.
  */
-import { applyTextTransform, captionFontString } from './captionStyle';
+import { applyTextTransform, captionFontString, captionRows } from './captionStyle';
 
 /** How a word arrives: [milliseconds, scale, drop in em, turn in degrees, opacity, blur in em]. Straight lines in between. */
 export const MOTIONS = {
@@ -22,7 +22,7 @@ export const MOTION_LABELS = {
   pop: 'Pop', bounce: 'Bounce', rise: 'Rise', drop: 'Drop', reveal: 'Slide up', blur: 'Blur in', slam: 'Slam', tilt: 'Tilt', fade: 'Fade', none: 'None',
 };
 export const RAMP = 0.08; // seconds a word takes to light up and to calm down again
-export const EXIT = 0.09; // seconds a caption takes to leave
+export const EXIT = 0.06; // seconds a caption takes to leave
 export const GAP = 0.26; // between words, in em
 export const BLOCK_STEPS = 6;
 
@@ -66,7 +66,7 @@ function measure(text, face) {
 }
 
 /** Cuts words into rows of at most `per` that are as equally wide as they can be: [number of words in each row]. */
-export function balanced(widths, per) {
+export function balanced(widths, per, gap = GAP) {
   const rows = Math.ceil(widths.length / per);
   let best = null;
   const walk = (from, left, sizes, sum) => {
@@ -75,7 +75,7 @@ export function balanced(widths, per) {
       return;
     }
     for (let n = Math.min(per, widths.length - from - (left - 1)); n >= 1; n -= 1) {
-      const wide = widths.slice(from, from + n).reduce((x, y) => x + y, 0) + GAP * (n - 1);
+      const wide = widths.slice(from, from + n).reduce((x, y) => x + y, 0) + gap * (n - 1);
       walk(from + n, left - 1, [...sizes, n], sum + wide * wide);
     }
   };
@@ -92,6 +92,7 @@ export function balanced(widths, per) {
 export function kineticLayout(words, style, limit = Infinity, keywords = []) {
   const per = Math.max(1, Number(style.maxWordsPerLine) || 3);
   const line = Number(style.lineHeight) || 1.05;
+  const space = style.wordGap ?? GAP;
   const spacing = (Number(style.letterSpacing) || 0) / (Number(style.fontSize) || 28);
   const picked = style.kineticLayout === 'mix' ? heroIndex(words, keywords) : -1;
   const measured = (list, first, role, scale) => {
@@ -105,20 +106,20 @@ export function kineticLayout(words, style, limit = Infinity, keywords = []) {
       inks.push(m);
       return (m.width + (other ? 0 : spacing) * t.length) * sizes[i];
     });
-    const lefts = widths.map((_, i) => widths.slice(0, i).reduce((a, b) => a + b, 0) + GAP * i);
+    const lefts = widths.map((_, i) => widths.slice(0, i).reduce((a, b) => a + b, 0) + space * i);
     // Words of different size stand on one baseline
     const stands = inks.map((m, i) => (line / 2 + m.mid) * sizes[i]);
     const plain = stands.filter((_, i) => first + i !== picked);
     const base = Math.max(...(plain.length ? plain : stands)); // a larger word does not push its line down
     return { words: list, first, role, scale, lefts, widths, faces, sizes, tops: stands.map((v) => base - v), base,
       up: Math.max(0, ...inks.map((m, i) => m.up * sizes[i])), down: Math.max(0, ...inks.map((m, i) => m.down * sizes[i])),
-      width: widths.reduce((a, b) => a + b, 0) + GAP * Math.max(0, list.length - 1), y: 0, h: 0 };
+      width: widths.reduce((a, b) => a + b, 0) + space * Math.max(0, list.length - 1), y: 0, h: 0 };
   };
   const chunk = (from, to, role, scale) => {
     if (to <= from) return [];
     const all = measured(words.slice(from, to), from, role === 'one' ? 'base' : role, scale);
     let at = from;
-    return balanced(all.widths, role === 'one' ? 1 : per).map((n) => { at += n; return measured(words.slice(at - n, at), at - n, role === 'one' ? 'base' : role, scale); });
+    return balanced(all.widths, role === 'one' ? 1 : per, space).map((n) => { at += n; return measured(words.slice(at - n, at), at - n, role === 'one' ? 'base' : role, scale); });
   };
   const fit = (rows) => {
     const widest = Math.max(0, ...rows.map((r) => r.width * r.scale));
@@ -130,6 +131,18 @@ export function kineticLayout(words, style, limit = Infinity, keywords = []) {
   if (!words.length) return { rows: [], height: 0, width: 0 };
 
   if (style.kineticLayout === 'one') return done(fit(chunk(0, words.length, 'one', 1)));
+  if (style.kineticLayout === 'duo') { // the last words on a line of their own in the accent font, tucked under the rest
+    const cut = captionRows(words, { ...style, captionLayout: 'duo' }, keywords).find((r) => r.lower).first;
+    const upper = fit(chunk(0, cut, 'base', 1));
+    const [lower] = fit([measured(words.slice(cut), cut, 'small', Number(style.accentScale) || 1)]);
+    upper.forEach((r, i) => { r.y = i * r.h; });
+    const above = upper[upper.length - 1];
+    lower.y = above ? above.y + above.base * above.scale + (style.heroGap ?? 0.24) - (lower.base - lower.up) * lower.scale : 0;
+    const top = Math.min(0, lower.y);
+    const both = [...upper, lower];
+    both.forEach((r) => { r.y -= top; });
+    return done(both);
+  }
   if (style.kineticLayout !== 'hero') {
     const rows = chunk(0, words.length, 'base', 1);
     if (style.kineticLayout === 'stack') { // every row as wide as the widest one, like a poster
@@ -228,7 +241,7 @@ export function wordState(style, { start, next, row, hero, pick, key, last }, ca
   return {
     opacity: there ? seen * (future + (1 - future) * lit) * (1 + (past - 1) * calm) * (style.exit ? clamp01((capEnd - t) / EXIT) : 1) : 0,
     scale: grow * (1 + ((style.activeScale ?? 1) - 1) * lit * (1 - calm)),
-    drop, turn, blur,
+    drop, turn, blur, lit,
     active,
     said: t >= start,
     past: !last && t >= next,

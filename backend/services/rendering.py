@@ -722,8 +722,8 @@ def tamil_safe_style(style: dict, captions: list) -> dict:
         return style
     family = style.get("fontFamily")
     return {**style, "fontFamily": family if family in TAMIL_FONTS else TAMIL_FONTS[0], "accentFontFamily": None,
-            "letterSpacing": 0, "italic": False, "renderer": "dom", "duoPull": 0.2,
-            "mixBlendMode": "normal", "lineHeight": max(1.2, float(style.get("lineHeight") or 1.05))}
+            "letterSpacing": 0, "italic": False, "renderer": "dom", "duoPull": 0.2, "heroGap": max(0.1, float(style.get("heroGap") or 0)),
+            "mixBlendMode": "normal", "lineHeight": max(1.34 if style.get("kinetic") else 1.2, float(style.get("lineHeight") or 1.05))}
 
 
 def render_captioned_video(

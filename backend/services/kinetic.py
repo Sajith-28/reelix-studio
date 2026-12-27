@@ -29,7 +29,7 @@ MOTIONS = {
 }
 RAMP = 0.08
 GAP = 0.26
-EXIT = 0.09
+EXIT = 0.06
 CLIP = 0.28
 BLOCK_STEPS = 6
 BLUR = 1.18  # LibASS's \blur for a CSS blur of 1px (both the blur and the drop-shadow filter take a standard deviation)
@@ -117,7 +117,7 @@ def ink(text, path):
     return max(0.0, -box[1] / 500), max(0.0, box[3] / 500)
 
 
-def balanced(widths, per):
+def balanced(widths, per, gap=GAP):
     """Mirrors balanced(): rows of at most `per` words, as equally wide as they can be."""
     rows = math.ceil(len(widths) / per)
     if rows > 4:
@@ -130,7 +130,7 @@ def balanced(widths, per):
                 best[:] = [total, sizes]
             return
         for n in range(min(per, len(widths) - start - (left - 1)), 0, -1):
-            wide = sum(widths[start:start + n]) + GAP * (n - 1)
+            wide = sum(widths[start:start + n]) + gap * (n - 1)
             walk(start + n, left - 1, [*sizes, n], total + wide * wide)
     walk(0, rows, [], 0.0)
     return best[1]
@@ -142,7 +142,7 @@ def layout(words, style, limit, keywords=None):
     line = number(style.get("lineHeight"), 1.05) or 1.05
     spacing = number(style.get("letterSpacing"), 0) / (number(style.get("fontSize"), 28) or 28)
 
-    kind = style.get("kineticLayout")
+    kind, space = style.get("kineticLayout"), number(style.get("wordGap"), GAP)
     picked = hero_index(words, keywords) if kind == "mix" and words else -1
 
     def measured(part, first, role, scale):
@@ -156,13 +156,13 @@ def layout(words, style, limit, keywords=None):
         inks = [ink(t, f["path"]) for t, f in zip(texts, faces)]
         return {"words": part, "texts": texts, "first": first, "role": role, "scale": scale, "faces": faces, "sizes": sizes, "widths": widths, "small": other,
                 "base": base, "tops": [base - s for s in stands], "up": max((i[0] * s for i, s in zip(inks, sizes)), default=0), "down": max((i[1] * s for i, s in zip(inks, sizes)), default=0),
-                "lefts": [sum(widths[:i]) + GAP * i for i in range(len(widths))], "width": sum(widths) + GAP * max(0, len(part) - 1), "y": 0.0, "h": 0.0}
+                "lefts": [sum(widths[:i]) + space * i for i in range(len(widths))], "width": sum(widths) + space * max(0, len(part) - 1), "y": 0.0, "h": 0.0}
 
     def chunk(start, stop, role, scale):
         if stop <= start:
             return []
         name, at, out = "base" if role == "one" else role, start, []
-        for n in balanced(measured(words[start:stop], start, name, scale)["widths"], 1 if role == "one" else per):
+        for n in balanced(measured(words[start:stop], start, name, scale)["widths"], 1 if role == "one" else per, space):
             out.append(measured(words[at:at + n], at, name, scale))
             at += n
         return out
@@ -179,6 +179,18 @@ def layout(words, style, limit, keywords=None):
         return [], 0.0, 0.0
     if kind == "one":
         rows = fit(chunk(0, len(words), "one", 1.0))
+    elif kind == "duo":  # the last words on a line of their own in the accent font, tucked under the rest
+        from services.rendering import caption_rows
+        cut = next(at for _, at, lower in caption_rows(words, {**style, "captionLayout": "duo", "renderer": "dom", "mixBlendMode": "normal"}, keywords) if lower)
+        upper, lower = fit(chunk(0, cut, "base", 1.0)), fit([measured(words[cut:], cut, "small", number(style.get("accentScale"), 1) or 1)])[0]
+        for i, r in enumerate(upper):
+            r["y"] = i * r["h"]
+        if upper:
+            above = upper[-1]
+            lower["y"] = above["y"] + above["base"] * above["scale"] + number(style.get("heroGap"), 0.24) - (lower["base"] - lower["up"]) * lower["scale"]
+        rows, top = [*upper, lower], min(0.0, lower["y"])
+        for r in rows:
+            r["y"] -= top
     elif kind != "hero":
         rows = chunk(0, len(words), "base", 1.0)
         if kind == "stack":  # every row as wide as the widest one, like a poster
@@ -254,7 +266,7 @@ def word_state(style, w, cap_start, cap_end, t):
     return {
         "opacity": seen * (future + (1 - future) * lit) * (1 + (past - 1) * calm) * (clamp01((cap_end - t) / EXIT) if style.get("exit") else 1.0) if t >= since else 0.0,
         "scale": grow * (1 + (number(style.get("activeScale"), 1) - 1) * lit * (1 - calm)),
-        "drop": drop, "turn": turn, "blur": blur, "active": active, "said": t >= w["start"], "past": not w["last"] and t >= w["next"], "boxed": boxed and active,
+        "drop": drop, "turn": turn, "blur": blur, "lit": lit, "active": active, "said": t >= w["start"], "past": not w["last"] and t >= w["next"], "boxed": boxed and active,
         "strong": active or (w["key"] and not boxed) if emphasis == "word"
         else t >= row_start and (row_last or t < row_next) if emphasis == "row" else w["hero"] if emphasis == "hero" else w["pick"] if emphasis == "pick" else False,
     }
@@ -310,7 +322,7 @@ def ass_script(captions, style, vid_w, vid_h):
     mid_x = vid_w * number(style.get("xPercent"), 50) / 100
     mid_y = vid_h * number(style.get("yPercent"), 15 if position == "top" else 50 if position == "center" else 82) / 100
     flip = -1 if style.get("flipH") else 1
-    heroic, single = style.get("kineticLayout") == "hero", style.get("kineticLayout") == "one"
+    heroic, single = style.get("kineticLayout") in ("hero", "duo"), style.get("kineticLayout") == "one"
     plan = transition_plan(style.get("transition") or "None")
     stroke = number(style.get("strokeWidth"), 0) * k / 2
     kind, sh_blur, sh_dist = style.get("shadowType", "cinematic"), number(style.get("shadowBlur"), 14) * k, number(style.get("shadowDistance"), 4) * k
@@ -371,7 +383,7 @@ def ass_script(captions, style, vid_w, vid_h):
             for j, word in enumerate(r["words"]):
                 i, text, face = r["first"] + j, r["texts"][j], r["faces"][j]
                 size, small = row_size * r["sizes"][j], r["small"][j]
-                info = {"start": times[i][0], "next": times[i][1], "row": row_times, "hero": r["role"] == "hero", "pick": small and r["role"] != "small", "key": is_key(word["text"], keywords), "last": i == len(words) - 1}
+                info = {"start": times[i][0], "next": times[i][1], "row": row_times, "hero": r["role"] == "hero", "pick": small, "key": is_key(word["text"], keywords), "last": i == len(words) - 1}
                 wide_px = r["widths"][j] * row_size
                 look = word.get("look") or {"dx": 0.0, "dy": 0.0, "size": 1.0, "rot": 0.0, "font": None}
                 f, own_w = face, wide_px
@@ -408,17 +420,20 @@ def ass_script(captions, style, vid_w, vid_h):
                         fall = e["drop"] * size * look["size"]
                         x = home_x + look["dx"] * vid_w - math.sin(lean) * fall
                         y = home_y + look["dy"] * vid_h + math.cos(lean) * fall
-                        poses.append({"x": mid_x + flip * x * grow, "y": mid_y + y * grow + slide, "scale": scale * grow, "turn": turn * flip, "seen": e["opacity"] * seen, "blur": e["blur"] * size * scale})
+                        poses.append({"x": mid_x + flip * x * grow, "y": mid_y + y * grow + slide, "scale": scale * grow, "turn": turn * flip, "seen": e["opacity"] * seen, "lit": e["lit"], "blur": e["blur"] * size * scale})
                     p, q = poses
                     font = (f"\\fn{f['ass_family']}\\fs{size * f['size_ratio']:.1f}\\b{1 if f['bold'] else 0}\\i{1 if f['italic'] else 0}\\fsp{spacing:.2f}"
                             + ("\\fry180" if flip < 0 else "") + (f"\\fax{SHEAR}" if f["synth_italic"] else ""))
 
-                    def put(layer, colour, dx=0.0, dy=0.0, blur=0.0, strength=1.0, border=0.0, clip=None, shape=None, off=nudge, look_font=font):
-                        a0, b0 = p, q
-                        if blur > 0.07 * size and not rest:
+                    def put(layer, colour, dx=0.0, dy=0.0, blur=0.0, strength=1.0, border=0.0, clip=None, shape=None, off=nudge, look_font=font, ends=None):
+                        a0, b0 = ends or (p, q)
+                        if blur > 0.07 * size and not rest and not ends:
                             # Soft layers grow and turn in small steps, which nobody can see: LibASS then draws each of them once, not for every frame
                             step = {"scale": round((p["scale"] + q["scale"]) * 12.5) / 25, "turn": math.radians(round(math.degrees(p["turn"] + q["turn"]) / 2)), "blur": 0.0}
                             a0, b0 = {**p, **step}, {**q, **step}
+
+                        if border and max(p["blur"], q["blur"]) > 0.5:
+                            border = 0.0  # LibASS blurs an outline but not what is inside it: leave it off while the word is out of focus
 
                         def at(o):
                             return o["x"] - math.sin(o["turn"]) * off * o["scale"] + dx, o["y"] + math.cos(o["turn"]) * off * o["scale"] + dy
@@ -448,9 +463,25 @@ def ass_script(captions, style, vid_w, vid_h):
                         box = rounded(own_w + 0.34 * size, (line + 0.06) * size, number(style.get("bgRadius"), 8) * k)
                         for n, (dx, dy, blur, strength) in enumerate(shadows):
                             put(base + n, ass_colour(sh_col), dx, dy, blur, strength, look_font="", off=0.0, shape=box)
-                        put(base + 4, ass_colour(rgba(style.get("highlightBg") or "#facc15")[0]), look_font="", off=0.0, shape=box)
+                        fill, lip = rgba(style.get("highlightBg") or "#facc15")[0], number(style.get("boxEdge"), 0) * size
+                        snap = ({**p, "scale": p["scale"] * (0.8 + 0.2 * p["lit"])}, {**q, "scale": q["scale"] * (0.8 + 0.2 * q["lit"])})
+                        if lip > 0:
+                            put(base + 3, ass_colour(mix(fill, (0, 0, 0), 0.35)), 0, lip, look_font="", off=0.0, shape=box, ends=snap)
+                        put(base + 4, ass_colour(fill), look_font="", off=0.0, shape=box, ends=snap)
                         put(base + 7, ass_colour(rgba(style.get("highlightTextColor") or "#0b0b0b")[0]))
                         continue
+                    if style.get("highlightMode") == "underline" and now["active"] and q["lit"] > 0.01:
+                        # a bar that grows from the left, drawn as a shape anchored in its middle
+                        bar, reach_l = [], max(0.02, own_w)
+                        for o in (p, q):
+                            left = -own_w / 2 * (1 - o["lit"]) * o["scale"]
+                            bar.append((o["x"] + flip * math.cos(o["turn"]) * left, o["y"] + math.sin(o["turn"]) * left * flip, max(0.5, o["scale"] * o["lit"] * 100)))
+                        down = (_middle(f["path"]) + 0.19) * size
+                        tint = ass_colour(rgba(style.get("highlightBg") or style.get("highlightColor") or "#facc15")[0])
+                        (x0, y0, w0), (x1, y1, w1) = bar
+                        sx, sy = -math.sin(p["turn"]) * down * p["scale"], math.cos(p["turn"]) * down * p["scale"]
+                        event(base + 5, a, b, f"\\an5\\move({x0 + sx:.1f},{y0 + sy:.1f},{x1 + sx:.1f},{y1 + sy:.1f})\\bord0\\shad0\\1c{tint}\\fscx{w0:.1f}\\fscy{p['scale'] * 100:.1f}\\frz{-math.degrees(p['turn']):.2f}"
+                              f"\\alpha&H{round(255 * (1 - clamp01(p['seen']))):02X}&\\t(0,{ms},\\fscx{w1:.1f}\\alpha&H{round(255 * (1 - clamp01(q['seen']))):02X}&)\\p1", rounded(reach_l, 0.12 * size, 0.06 * size))
                     if kind == "block" and sh_dist > 0:
                         for n in range(BLOCK_STEPS, 0, -1):
                             put(base + 5, ass_colour(sh_col), sh_dist * 0.6 * n / BLOCK_STEPS, sh_dist * n / BLOCK_STEPS, 0, 1, edge)

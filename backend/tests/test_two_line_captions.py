@@ -1,4 +1,4 @@
-"""The "Ameens Style" preset: rows, fonts and colours of a two-line caption, and the same rows in the browser code."""
+"""Two-line captions: rows, fonts and colours, and the same rows in the browser code. Once as projects saved before the kinetic engine hold the style, once as the "Ameens Style" template is now."""
 
 import json
 import os
@@ -8,9 +8,51 @@ import subprocess
 import numpy as np
 import pytest
 
-from services import roto
+from services import kinetic, roto
 from services.rendering import _render_captions, caption_rows, caption_words, is_duo, tamil_safe_style, transform_text
 from test_export_styles import H, W, caption, clip, frame, near
+
+# The template as it was until December 2026. Projects keep the style they were saved with, so it has to go on working.
+SAVED = {
+    "renderer": 'dom',
+    "fontWeight": 400,
+    "fontSize": 28,
+    "xPercent": 50,
+    "yPercent": 74,
+    "position": 'custom',
+    "color": '#ffffff',
+    "backgroundColor": 'transparent',
+    "strokeColor": '#000000',
+    "shadowColor": '#000000',
+    "mixBlendMode": 'normal',
+    "flipH": False,
+    "italic": False,
+    "borderStyle": 1,
+    "textTransform": 'capitalize',
+    "letterSpacing": -0.5,
+    "lineHeight": 1,
+    "maxWordsPerLine": 3,
+    "highlightMode": 'color',
+    "highlightBg": '#facc15',
+    "highlightTextColor": '#0b0b0b',
+    "karaoke": False,
+    "activeScale": 1,
+    "bgPadding": 0,
+    "bgRadius": 0,
+    "transition": 'Fade In + Slide Up',
+    "accentFontFamily": 'Playfair Display',
+    "accentItalic": True,
+    "accentScale": 1.5,
+    "captionLayout": 'duo',
+    "duoPull": 0.5,
+    "fontFamily": 'Impact',
+    "highlightColor": '#b6ff48',
+    "strokeWidth": 0,
+    "shadowType": 'cinematic',
+    "shadowBlur": 5,
+    "shadowOpacity": 0.85,
+    "shadowDistance": 2,
+}
 
 FRONT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend"))
 SCRIPT = """
@@ -19,11 +61,11 @@ let src = readFileSync('src/lib/captionStyle.js', 'utf8')
   .replace(/import \\{ NEGATIVE_DEFAULTS \\}[^\\n]*/, 'const NEGATIVE_DEFAULTS = {};')
   .replace(/import fontLibrary[^\\n]*/, 'const fontLibrary = ' + readFileSync('src/lib/fontLibrary.json', 'utf8') + ';');
 const m = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
-const cases = JSON.parse(readFileSync(0, 'utf8'));
-const style = m.TEMPLATE_PRESETS.find((t) => t.name === 'Ameens Style');
+const { cases, saved } = JSON.parse(readFileSync(0, 'utf8'));
+const style = saved;
 const rows = cases.map(([text, keys, per]) => m.captionRows(text.split(' '), { ...style, maxWordsPerLine: per }, keys)
   .map((r) => [r.words.map((w) => m.applyTextTransform(w, 'capitalize')), r.first, r.lower]));
-console.log(JSON.stringify({ style: m.templateToStyle(style), rows }));
+console.log(JSON.stringify({ style, rows, now: m.templateToStyle(m.TEMPLATE_PRESETS.find((t) => t.name === 'Ameens Style')) }));
 """
 CASES = [["vanakkam", [], 3], ["battery health", [], 3], ["namma store la pathingana", [], 3], ["idhu romba nalla da", [], 3],
          ["romba nalla solluvaanga", ["nalla"], 3], ["don't buy 8GB RAM", ["8gb"], 3], ["one two three four five six", ["two"], 3],
@@ -34,7 +76,7 @@ CASES = [["vanakkam", [], 3], ["battery health", [], 3], ["namma store la pathin
 def browser():
     if not shutil.which("node"):
         pytest.skip("node is not installed")
-    out = subprocess.run(["node", "--input-type=module", "-e", SCRIPT], cwd=FRONT, input=json.dumps(CASES), capture_output=True,
+    out = subprocess.run(["node", "--input-type=module", "-e", SCRIPT], cwd=FRONT, input=json.dumps({"cases": CASES, "saved": SAVED}), capture_output=True,
                          text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
 
@@ -75,6 +117,30 @@ def test_tamil_roto_and_blends_keep_working(browser):
     tamil = tamil_safe_style(browser["style"], caption("ரொம்ப நல்ல வீடியோ"))
     assert is_duo(tamil) and tamil["fontFamily"] == "Anek Tamil" and tamil["duoPull"] < browser["style"]["duoPull"]
     assert not is_duo(roto.hero_style(browser["style"])) and not is_duo({**browser["style"], "mixBlendMode": "difference"})
+
+
+def test_the_template_splits_captions_like_the_saved_ones(browser):
+    for (text, keys, per), want in zip(CASES, browser["rows"]):
+        style = {**browser["now"], "maxWordsPerLine": per}
+        rows = kinetic.layout(caption_words({"translated_text": text}, {**style, "textTransform": "none"}), style, 20.0, keys)[0]
+        assert rows[-1]["role"] == "small" and rows[-1]["first"] == want[-1][1], text
+        assert [t for r in rows for t in r["texts"]] == [w for row, *_ in want for w in row]
+
+
+def test_the_template_is_white_over_lime(tmp_path, browser):
+    assert kinetic.is_kinetic(browser["now"])
+    img = frame(_render_captions(clip(tmp_path / "v.mp4", "0x202020"), caption("battery health"), {**browser["now"], "reveal": "together", "motion": "none", "bevel": 0}, str(tmp_path)))
+    white, lime = near(img, (255, 255, 255)), (img[..., 1] > 170) & (img[..., 2] < 110)
+    assert white.sum() > 300 and lime.sum() > 600
+    (wy, wx), (ly, lx) = np.nonzero(white), np.nonzero(lime)
+    assert wy.min() < ly.min() < wy.max() < ly.max()
+    assert abs((lx.min() + lx.max()) / 2 - W / 2) < 8 and abs((wx.min() + wx.max()) / 2 - W / 2) < 8
+
+
+def test_tamil_letters_keep_their_room_in_the_template(browser):
+    tamil = tamil_safe_style(browser["now"], caption("ரொம்ப நல்ல வீடியோ"))
+    assert tamil["fontFamily"] == "Anek Tamil" and tamil["heroGap"] > 0 > browser["now"]["heroGap"]
+    assert not kinetic.is_kinetic(roto.hero_style(browser["now"]))
 
 
 def test_capitals_only_touch_the_first_letter():

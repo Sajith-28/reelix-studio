@@ -7,7 +7,7 @@ const INNER = { fontSize: '1em', marginTop: 0, marginBottom: 0 };
 const CLIP = 0.28; // em below the baseline where a word that slides up comes into sight
 const PAD = 0.3; // em around the letters, so that a gradient also reaches the parts that stick out of their box
 
-const fontCss = (face) => ({ fontFamily: face.fontFamily, fontWeight: nearestFontWeight(face.fontFamily, face.fontWeight), fontStyle: face.italic ? 'italic' : 'normal' });
+const fontCss = (face) => ({ fontFamily: face.fontFamily, fontWeight: nearestFontWeight(face.fontFamily, face.fontWeight, face.italic), fontStyle: face.italic ? 'italic' : 'normal' });
 
 /** Colour or gradient of the letters. A gradient across runs over the whole row, `left` and `width` in em. */
 function paint(steps, dir, [top, end], left, width) {
@@ -27,7 +27,8 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `fonts`: measured again once a font has arrived
   const { rows, height: high } = useMemo(() => kineticLayout(words, style, limit, keywords), [words, style, limit, keywords, fonts]);
   const times = wordTimes(words, start, end);
-  const heroic = style.kineticLayout === 'hero';
+  const heroic = style.kineticLayout === 'hero' || style.kineticLayout === 'duo';
+  const underlined = style.highlightMode === 'underline';
   const single = style.kineticLayout === 'one';
   const line = Number(style.lineHeight) || 1.05;
   const shadow = style.shadowType === 'studio'
@@ -48,7 +49,7 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
         const spacing = r.role === 'small' ? 0 : (Number(style.letterSpacing) || 0) / (Number(style.fontSize) || 28);
         return (
           <div key={r.first} style={{
-            gridArea: '1 / 1', justifySelf: side, alignSelf: 'start', display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap', columnGap: `${GAP}em`,
+            gridArea: '1 / 1', justifySelf: side, alignSelf: 'start', display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap', columnGap: `${style.wordGap ?? GAP}em`,
             fontSize: `${r.scale}em`, marginTop: `${r.y / r.scale}em`, height: `${line}em`, letterSpacing: `${spacing}em`, zIndex: r.role === 'small' ? 1 : 0,
             filter: heroic ? shadow : 'none', ...fontCss(rowFace),
           }}>
@@ -60,7 +61,7 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
               const face = r.faces[j];
               const size = r.sizes[j];
               const base = (r.base - r.tops[j]) / size; // from the top of the word's box to its baseline, in its own em
-              const s = wordState(style, { ...times[i], row: rowTimes, hero: r.role === 'hero', pick, key: isKey(w, keywords), last: i === words.length - 1 }, start, end, time);
+              const s = wordState(style, { ...times[i], row: rowTimes, hero: r.role === 'hero', pick: small, key: isKey(w, keywords), last: i === words.length - 1 }, start, end, time);
               const text = shown(w, style, small ? 'small' : r.role);
               const colours = s.boxed ? [style.highlightTextColor || '#0b0b0b']
                 : s.strong ? highlightSteps(style)
@@ -75,7 +76,9 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
               const edge = (key, colour, shift) => <span key={key} aria-hidden="true" style={{ ...padded, position: 'absolute', left: 0, top: 0, zIndex: -1, color: colour, transform: `translateY(${shift}em)` }}>{text}</span>;
               const inside = (
                 <>
-                  {s.boxed && <span aria-hidden="true" style={{ position: 'absolute', inset: '-0.03em -0.17em', zIndex: -1, background: style.highlightBg || '#facc15', borderRadius: `${style.bgRadius ?? 8}px` }} />}
+                  {s.boxed && <span aria-hidden="true" style={{ position: 'absolute', inset: '-0.03em -0.17em', zIndex: -1, background: style.highlightBg || '#facc15', borderRadius: `${style.bgRadius ?? 8}px`,
+                    transform: `scale(${0.8 + 0.2 * s.lit})`, ...(style.boxEdge && { boxShadow: `0 ${style.boxEdge}em 0 ${mix(style.highlightBg || '#facc15', '#000000', 0.35)}` }) }} />}
+                  {underlined && s.active && <span aria-hidden="true" style={{ position: 'absolute', left: 0, right: 0, top: `${base + 0.13}em`, height: '0.12em', borderRadius: '0.06em', background: style.highlightBg || style.highlightColor, transform: `scaleX(${s.lit})`, transformOrigin: 'left center' }} />}
                   {under && (
                     <span aria-hidden="true" style={{
                       ...padded, position: 'absolute', left: 0, top: 0, zIndex: -1, color: style.strokeColor || '#000000', WebkitTextStroke: `${stroke}px ${style.strokeColor || '#000000'}`, strokeLinejoin: 'round',
