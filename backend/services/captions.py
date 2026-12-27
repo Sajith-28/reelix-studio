@@ -229,10 +229,10 @@ def _together(cards):
 
 def regroup(cards, words=None):
     """Existing cards grouped again by meaning. Every word keeps its text, time and look; cards behind the person stay as they are."""
-    fixed = [c for c in cards if c.get("behind") or c.get("line")]  # text on a line of its own was put there by hand
+    fixed = [c for c in cards if c.get("behind") or c.get("line") or c.get("own")]  # text on a line of its own was put there by hand
     timed = []
     for c in cards:
-        if c.get("behind") or c.get("line"):
+        if c.get("behind") or c.get("line") or c.get("own"):
             continue
         toks, own = (c.get("translated_text") or "").split(), c.get("words") or []
         if len(own) != len(toks):  # retyped by hand: spread the words over the card
@@ -348,6 +348,13 @@ def carry_over(cards, old, new):
     out = []
     for c in cards:
         a, b = old.to_source(c["start"]), old.to_source(max(c["start"], c["end"] - 1e-3))
+        if c.get("own") or (c.get("source_text") == "" and not any("wid" in w for w in c.get("words") or [])):
+            # The editor wrote it: nothing that was said, so no cut takes words out of it. It keeps its length.
+            start = new.to_edit(a)
+            end, by = min(new.duration, start + c["end"] - c["start"]), start - c["start"]
+            if end - start >= 0.1:
+                out.append({**c, "start": start, "end": end, "words": [{**w, "start": w["start"] + by, "end": min(end, w["end"] + by)} for w in c.get("words") or []]})
+            continue
         toks = (c.get("translated_text") or "").split()
         timed = c.get("words") or []
         moved = {k: v for k, v in c.items() if k not in ("start", "end", "words")}

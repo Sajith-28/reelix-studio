@@ -26,6 +26,7 @@ import { isKinetic } from '../lib/kinetic';
 import KineticCaption from './KineticCaption';
 import { lifted, wordsOf } from '../lib/timeline';
 import { useSounds } from '../lib/useSounds';
+import { preview as treatPreview } from '../lib/treat';
 import PictureLayer, { isBackPicture } from './PictureLayer';
 
 // Entry transitions — the same numbers the exporter uses (TRANSITIONS in rendering.py).
@@ -61,7 +62,7 @@ export default function VideoPreview({
   playbackRate = 1,
   volume,
   isMuted,
-  styleConfig: baseStyle,
+  styleConfig: givenStyle,
   captions = [],
   matteUrl = null,
   stage = null, // client edits: ({ videoRef, width, height }) => the live layer over the video
@@ -84,6 +85,7 @@ export default function VideoPreview({
   selectedId = null, // the caption chosen in the list or on the timeline: it is the one that can be edited when several are on screen
   onPick,
   clockRef,
+  clipLook = null, // { start, end, ...}: zoom and colour of a clip while they are being chosen
   skips = NOTHING, // [[start, end]]: clips that will be removed are jumped over
   project,
   pictures = NOTHING, // added pictures and clips of an ordinary project; a client's stage draws its own
@@ -132,15 +134,20 @@ export default function VideoPreview({
   const onScreen = captions.filter((c) => currentTime >= c.start && currentTime < c.end).sort((a, b) => (a.line || 0) - (b.line || 0));
   const currentCaption = onScreen.find((c) => c.id === selectedId) || onScreen[0] || null;
 
+  // A text can have a style of its own. One the editor wrote gets it with the first change on the video, so the captions stay as they are.
+  const baseStyle = useMemo(() => currentCaption?.style || (currentCaption?.own ? lifted(givenStyle, currentCaption.line) : givenStyle), [currentCaption, givenStyle]);
+  const ownId = currentCaption?.style || currentCaption?.own ? currentCaption.id : null;
+  const canvasStyle = useMemo(() => tamilSafeStyle(givenStyle, captions.filter((c) => !c.behind && !c.style)), [givenStyle, captions]);
+
   // A caption behind the person uses the roto style; editing it on the video edits that style.
   const isHero = Boolean(currentCaption?.behind);
-  const frontCaptions = useMemo(() => captions.filter((c) => !c.behind), [captions]);
+  const frontCaptions = useMemo(() => captions.filter((c) => !c.behind && !c.style), [captions]);
   const styleConfig = useMemo(
-    () => (isHero ? tamilSafeStyle(heroStyle(baseStyle), captions.filter((c) => c.behind)) : tamilSafeStyle(baseStyle, frontCaptions)),
-    [isHero, baseStyle, captions, frontCaptions],
+    () => (isHero ? tamilSafeStyle(heroStyle(baseStyle), captions.filter((c) => c.behind)) : tamilSafeStyle(baseStyle, currentCaption?.style ? [currentCaption] : frontCaptions)),
+    [isHero, baseStyle, captions, frontCaptions, currentCaption],
   );
-  const onUpdateStyleBatch = (updates) => updateBaseBatch?.(isHero ? toRotoUpdates(updates) : updates);
-  const onUpdateStyle = (key, value) => (isHero ? onUpdateStyleBatch({ [key]: value }) : updateBase?.(key, value));
+  const onUpdateStyleBatch = (updates) => updateBaseBatch?.(isHero ? toRotoUpdates(updates) : updates, isHero ? null : ownId);
+  const onUpdateStyle = (key, value) => (isHero ? onUpdateStyleBatch({ [key]: value }) : updateBase?.(key, value, ownId));
   useSounds(videoRef, { sounds, isPlaying, volume, muted: isMuted, rate: playbackRate });
   const painter = useRef(null);
   const backNow = pictures.some((e) => isBackPicture(e) && currentTime >= e.start && currentTime < e.end);
@@ -180,6 +187,7 @@ export default function VideoPreview({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  useEffect(() => { if (isSelected && showTip) dismissTip(); }); // whoever has clicked a word knows it
   const dismissTip = () => {
     setShowTip(false);
     try { localStorage.setItem(TIP_KEY, '1'); } catch { /* private mode */ }
@@ -557,10 +565,13 @@ export default function VideoPreview({
   const wordsList = wordsOf(currentCaption);
 
   /** The style a caption is drawn in: one behind the person has the roto style. */
-  const styleOf = (c) => (c.behind ? tamilSafeStyle(heroStyle(baseStyle), captions.filter((x) => x.behind)) : tamilSafeStyle(baseStyle, frontCaptions));
+  const styleOf = (c) => (c.behind ? tamilSafeStyle(heroStyle(givenStyle), captions.filter((x) => x.behind)) : c.style || c.own ? tamilSafeStyle(c.style || lifted(givenStyle, c.line), [c]) : tamilSafeStyle(givenStyle, frontCaptions));
 
   /** One caption on the video. `main`: the one with the handles; the others are chosen by a click. */
   const drawCaption = (currentCaption, main, styleConfig, wordsList, live) => {
+    const isNegative = styleConfig.renderer === 'negative';
+    const effectiveNegative = isNegative && !negativeFallback;
+    const canWords = !isNegative && (styleConfig.mixBlendMode || 'normal') === 'normal';
     const elapsed = Math.max(0, currentTime - currentCaption.start);
     const plan = TRANSITIONS[styleConfig.transition] || TRANSITIONS['Fade In + Slide Up'];
     const progress = plan.seconds > 0 ? Math.min(1, elapsed / plan.seconds) : 1;
@@ -593,7 +604,7 @@ export default function VideoPreview({
         className={`absolute ${currentCaption.behind ? 'z-[15]' : 'z-30'} cursor-grab active:cursor-grabbing select-none touch-none ${isSelected && main ? '' : 'hover:ring-2 hover:ring-emerald-400/70 rounded-sm'}`}
         style={{
           left: `${styleConfig.xPercent ?? 50}%`,
-          top: `${lifted({ ...styleConfig, yPercent: styleConfig.yPercent ?? (styleConfig.position === 'top' ? 15 : styleConfig.position === 'center' ? 50 : 82) }, currentCaption.line).yPercent}%`,
+          top: `${lifted({ ...styleConfig, yPercent: styleConfig.yPercent ?? (styleConfig.position === 'top' ? 15 : styleConfig.position === 'center' ? 50 : 82) }, currentCaption.style || currentCaption.own ? 0 : currentCaption.line).yPercent}%`,
           transform: `translate(-50%, calc(-50% + ${slideY * k}px)) scale(${scale * k}) ${styleConfig.flipH ? 'scaleX(-1)' : ''}`,
           opacity: opacity,
           maxWidth: 'none',
@@ -700,14 +711,14 @@ export default function VideoPreview({
     <main className="studio-video flex-1 min-w-0 bg-slate-950 flex flex-col justify-between items-center relative overflow-hidden select-none">
       {/* First-run tip */}
       {showTip && currentCaption && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-lg:hidden w-max max-w-[92%] flex items-center gap-3 bg-slate-900/95 border border-emerald-500/40 text-slate-100 text-xs font-semibold px-4 py-2 rounded-2xl shadow-xl">
+        <div className="absolute top-3 left-3 z-20 max-lg:hidden w-44 flex items-start gap-2 bg-slate-900/95 border border-emerald-500/40 text-slate-100 text-xs font-semibold px-4 py-2 rounded-2xl shadow-xl">
           <span>Click a word on the video to change it, drag to move it. Shift + click picks more words.</span>
           <button onClick={dismissTip} className="text-slate-400 hover:text-slate-100 font-bold cursor-pointer" title="Dismiss" aria-label="Dismiss">✕</button>
         </div>
       )}
 
       {/* Video Container Area with True Video Aspect Ratio */}
-      <div ref={areaRef} onClick={() => { if (performance.now() - settled.current > 250) setIsSelected(false); }} className={`flex-1 w-full flex items-center justify-center relative overflow-hidden min-h-0 ${full ? 'bg-black' : 'p-3 sm:p-5'}`}>
+      <div ref={areaRef} onClick={() => { if (performance.now() - settled.current > 250) setIsSelected(false); }} className={`flex-1 w-full flex items-center justify-center relative overflow-hidden min-h-0 ${full ? 'bg-black' : 'p-2 sm:p-3'}`}>
         <div
           ref={containerRef}
           className={`relative max-h-full max-w-full flex items-center justify-center overflow-hidden bg-black group ${full ? '' : 'rounded-2xl shadow-2xl border border-slate-800/90 transition-all duration-150'}`}
@@ -733,13 +744,14 @@ export default function VideoPreview({
             onError={(e) => videoUrl && onVideoError?.(e.currentTarget.error?.code || 0)}
             playsInline
             className="w-full h-full object-contain cursor-pointer block"
+            style={clipLook && currentTime >= clipLook.start - 0.02 && currentTime < clipLook.end ? treatPreview(clipLook) : undefined}
           />
 
-          {effectiveNegative && (
+          {givenStyle.renderer === 'negative' && !negativeFallback && !stage && (
             <NegativeTextCanvas
               videoRef={videoRef}
               captions={frontCaptions}
-              styleConfig={styleConfig}
+              styleConfig={canvasStyle}
               fps={fps}
               currentTime={currentTime}
               isPlaying={isPlaying}
@@ -798,7 +810,7 @@ export default function VideoPreview({
       </div>
 
       {/* Rich Transport Controls Bar */}
-      <div className="w-full bg-slate-900 border-t border-slate-700 px-2 sm:px-4 py-2 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+      <div className="w-full bg-slate-900 border-t border-slate-700 px-2 sm:px-4 py-1 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         {/* Left: Playback & Step Controls */}
         <div className="flex items-center gap-2">
           {/* Start from beginning */}
@@ -825,7 +837,7 @@ export default function VideoPreview({
           <button
             onClick={onTogglePlay}
             title="Play / Pause (Tab or Space)" aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="w-11 h-11 rounded-2xl btn-film btn-film-sm flex items-center justify-center cursor-pointer"
+            className="w-10 h-10 rounded-2xl btn-film btn-film-sm flex items-center justify-center cursor-pointer"
           >
             {isPlaying ? (
               <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">

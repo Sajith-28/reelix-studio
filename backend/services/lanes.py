@@ -64,12 +64,15 @@ def lifted(style, line):
     return {**style, "yPercent": round(min(95.0, max(5.0, y + (-step if y >= 40 else step) * n)), 2)}
 
 
-def by_line(captions):
-    """[(line, captions)] with the first line first."""
-    lines = {}
+def by_line(captions, style):
+    """[(style, captions)]: the captions of every text line, a step higher each, and every text that has a style and a place of its own."""
+    lines, own = {}, []
     for c in captions:
-        lines.setdefault(max(0, int(number(c.get("line")))), []).append(c)
-    return sorted(lines.items())
+        if isinstance(c.get("style"), dict):
+            own.append((c["style"], [c]))
+        else:
+            lines.setdefault(max(0, int(number(c.get("line")))), []).append(c)
+    return [*((lifted(style, n), cards) for n, cards in sorted(lines.items())), *own]
 
 
 # ───────────────────────────── sound ─────────────────────────────

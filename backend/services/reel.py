@@ -48,9 +48,22 @@ def own_words(p):
     return [w for w in p["words"] if w["start"] < end - 1e-6] if p.get("added") else p["words"]
 
 
-def blocks(order, total):
-    """A usable order: every frame of the reel exactly once. What is missing in `order` comes after it."""
+def absent(p, order):
+    """Added recordings that `order` does not know: they were taken off the main line again, by going back."""
+    if order is None:
+        return []
+    return [(m["first"], m["first"] + m["frames"]) for m in p.get("added") or [] if not any(int(a) < m["first"] + m["frames"] and int(b) > m["first"] for a, b in order)]
+
+
+def order_of(p):
+    return blocks(p.get("order"), length(p), absent(p, p.get("order")))
+
+
+def blocks(order, total, without=()):
+    """A usable order: every frame of the reel exactly once, except those in `without`. What is missing in `order` comes after it."""
     out, free = [], np.ones(total, dtype=bool)
+    for a, b in without:
+        free[a:b] = False
     for r in order or []:
         try:
             a, b = max(0, int(r[0])), min(total, int(r[1]))
@@ -75,10 +88,10 @@ def blocks(order, total):
     return joined
 
 
-def place(order, total, first, last, before=None, after=None):
+def place(order, total, first, last, before=None, after=None, without=()):
     """The order with frames [first, last) moved right before frame `before`, or right after frame `after`; to the end without either."""
     at, out, done = before if before is not None else None if after is None else after + 1, [], False
-    for a, b in blocks(order, total):
+    for a, b in blocks(order, total, without):
         for x, y in ((a, min(b, first)), (max(a, last), b)):
             if y <= x:
                 continue
@@ -87,13 +100,13 @@ def place(order, total, first, last, before=None, after=None):
                 done = True
             else:
                 out.append([x, y])
-    return blocks(out if done else [*out, [first, last]], total)
+    return blocks(out if done else [*out, [first, last]], total, without)
 
 
-def in_order(keep, order):
+def in_order(keep, order, without=()):
     """[(first, last)] of the frames that stay, as they are played."""
     out = []
-    for a, b in blocks(order, len(keep)):
+    for a, b in blocks(order, len(keep), without):
         edges = np.flatnonzero(np.diff(np.concatenate([[0], keep[a:b].astype(np.int8), [0]])))
         for x, y in zip(edges[::2], edges[1::2]):
             if out and out[-1][1] == a + x:
@@ -374,3 +387,120 @@ def recording(p, uploads, name, title):
         raise ValueError(f"{title or 'This file'} could not be read as a video.")
     return {"file": name, "name": title, "frames": max(1, int(info["duration"] * float(fps))), "width": info["width"], "height": info["height"], "transfer": info.get("transfer", ""),
             "silent": not info.get("has_audio", True), "photo": False, "heard": not info.get("has_audio", True)}
+
+
+# ───────────────────────────── speed, zoom, colour and fades of a clip ─────────────────────────────
+
+COLOURS = {  # name → filter; the page shows the same thing with CSS while it is chosen (lib/treat.js)
+    "warm": "colorchannelmixer=rr=1.07:gg=1.01:bb=0.9,eq=saturation=1.08",
+    "cool": "colorchannelmixer=rr=0.92:gg=1.0:bb=1.1,eq=saturation=1.04",
+    "vivid": "eq=saturation=1.35:contrast=1.08",
+    "film": "eq=saturation=0.82:contrast=1.06:gamma=1.05,colorchannelmixer=rr=1.03:bb=0.94",
+    "bright": "eq=brightness=0.05:gamma=1.12:saturation=1.05",
+    "mono": "hue=s=0,eq=contrast=1.08",
+}
+FADE = 0.4  # seconds
+PLAIN = {"speed": 1.0, "zoom": 1.0, "x": 0.5, "y": 0.5, "colour": "", "fade_in": "", "fade_out": ""}
+
+
+def wishes(how):
+    """What the editor asked for, inside sensible limits."""
+    def num(k, lo, hi):
+        try:
+            v = float(how.get(k, PLAIN[k]))
+        except (TypeError, ValueError):
+            return PLAIN[k]
+        return min(hi, max(lo, v)) if v == v else PLAIN[k]
+    return {"speed": round(num("speed", 0.25, 4), 3), "zoom": round(num("zoom", 1, 3), 3), "x": round(num("x", 0, 1), 3), "y": round(num("y", 0, 1), 3),
+            "colour": how.get("colour") if how.get("colour") in COLOURS else "", **{k: how.get(k) if how.get(k) in ("black", "white") else "" for k in ("fade_in", "fade_out")}}
+
+
+def _tempo(speed):
+    """atempo takes 0.5 to 2 at a time."""
+    out = []
+    while speed > 2.0 or speed < 0.5:
+        step = 2.0 if speed > 2 else 0.5
+        out.append(f"atempo={step}")
+        speed /= step
+    return ",".join([*out, f"atempo={speed:.5f}"])
+
+
+def treated(p, uploads, first, last, how):
+    """
+    A new recording made of frames [first, last) of the reel with another speed, framing or colour. It is always made from the original,
+    also when the clip is a treated one already, so nothing gets worse by changing one's mind. Returns (recording, its own [first, last)).
+    """
+    fps, w_h = fps_of(p), size_of(p)
+    m = next(x for x in recordings(p) if x["first"] <= first < x["first"] + x["frames"])
+    if m.get("made"):
+        a0, speed0 = m["made"]["of"][0], m["made"]["speed"]
+        first, last = a0 + round((first - m["first"]) * speed0), min(m["made"]["of"][1], a0 + round((last - m["first"]) * speed0))
+        m = next(x for x in recordings(p) if x["first"] <= first < x["first"] + x["frames"])
+    how, (w, h) = wishes(how), w_h
+    source = os.path.join(uploads, m["file"])
+    if not os.path.isfile(source):
+        raise ValueError("The original video was deleted from the uploads folder, so this clip can no longer be changed.")
+    frames = max(3, round((last - first) / how["speed"]))
+    big = (int(w * how["zoom"] / 2) * 2, int(h * how["zoom"] / 2) * 2)
+    skipped = max(0, first - m["first"] - LEAD)
+    chain = [picture(p, m, [(first, last)], MAX_LONG_SIDE * how["zoom"], big, skipped=skipped)]
+    if how["zoom"] > 1:
+        chain.append(f"crop={w}:{h}:{round((big[0] - w) * how['x'])}:{round((big[1] - h) * how['y'])}")
+    if how["speed"] != 1:
+        chain.append(f"setpts=PTS/{how['speed']},fps={fps.numerator}/{fps.denominator}")
+    if how["colour"]:
+        chain.append(COLOURS[how["colour"]])
+    seconds = frames / float(fps)
+    edge = min(FADE, seconds / 3)
+    if how["fade_in"]:
+        chain.append(f"fade=t=in:st=0:d={edge:.3f}:color={how['fade_in']}")
+    if how["fade_out"]:
+        chain.append(f"fade=t=out:st={seconds - edge:.3f}:d={edge:.3f}:color={how['fade_out']}")
+    name = f"added_{p['job_id']}_{hashlib.md5(f'{time.time_ns()}'.encode()).hexdigest()[:8]}.mp4"
+    out = os.path.join(uploads, name)
+    base = out[:-4]
+    try:
+        with open(base + ".txt", "w", encoding="ascii") as f:
+            f.write(f"{','.join(chain)},tpad=stop_mode=clone:stop_duration=1,format=yuv420p[v]")
+        cmd = [*host.ffmpeg(), "-y", "-v", "error", *(host.reading() or ["-hwaccel", "auto"]), *(["-ss", f"{skipped * fps.denominator / fps.numerator:.6f}"] if skipped else []),
+               "-t", f"{(last - m['first'] - skipped + LEAD) / float(fps):.6f}", "-i", source]
+        pcm = np.zeros((0, 2), np.int16) if m.get("silent") else sound(p, uploads, [(first, last)])
+        if len(pcm):
+            with wave.open(base + ".wav", "wb") as f:
+                f.setnchannels(2)
+                f.setsampwidth(2)
+                f.setframerate(cutter.RATE)
+                f.writeframes(pcm.tobytes())
+            cmd += ["-i", base + ".wav"]
+        cmd += ["-/filter_complex", base + ".txt", "-map", "[v]"]
+        if len(pcm):
+            quiet = [_tempo(how["speed"])] if how["speed"] != 1 else []
+            quiet += [f"afade=t=in:st=0:d={edge:.3f}"] if how["fade_in"] else []
+            quiet += [f"afade=t=out:st={seconds - edge:.3f}:d={edge:.3f}"] if how["fade_out"] else []
+            cmd += ["-map", "1:a", "-af", ",".join([*quiet, "apad"]), "-c:a", "aac", "-b:a", "256k"]
+        done = stop.watch(subprocess.Popen([*cmd, "-r", f"{fps.numerator}/{fps.denominator}", "-frames:v", str(frames), "-t", f"{seconds:.6f}", *host.h264("veryfast", 13), "-movflags", "+faststart", out], stderr=subprocess.PIPE))
+        detail = done.communicate()[1].decode("utf-8", "ignore")
+        stop.check()
+        if done.returncode:
+            raise RuntimeError(f"The clip could not be changed: {detail[-500:]}")
+    finally:
+        for f in (base + ".txt", base + ".wav"):
+            if os.path.exists(f):
+                os.remove(f)
+    return {"file": name, "name": m.get("name") if m["id"] != "main" else "", "frames": frames, "width": w, "height": h, "transfer": "", "silent": not len(pcm), "photo": bool(m.get("photo")), "heard": bool(m.get("heard")),
+            "made": {"of": [first, last], **how}}, (first, last)
+
+
+class Moved:
+    """A TimeMap of the old cut for which frames [a, b) of the reel are now frames [c, d): what stood on them goes along."""
+
+    def __init__(self, old, a, b, c, d):
+        self.old, self.fps, self.range, self.to = old, old.fps, (a, b), (c, d)
+
+    def to_source(self, t):
+        f = self.old.to_source(t) * self.fps
+        (a, b), (c, d) = self.range, self.to
+        return (c + (f - a) * (d - c) / (b - a)) / self.fps if a - 1e-6 <= f < b else f / self.fps
+
+    def kept(self, start, end):
+        return 1.0 if self.to[0] <= (start + end) / 2 * self.fps < self.to[1] else self.old.kept(start, end)

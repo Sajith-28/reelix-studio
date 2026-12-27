@@ -29,7 +29,9 @@ export function useSounds(videoRef, { sounds, isPlaying, volume, muted, rate }) 
         const heard = on && video && !video.paused && t >= s.start && t < s.end && s.vol > 0;
         if (!heard) { if (!a.paused) a.pause(); return; }
         const want = s.from + t - s.start;
-        a.volume = Math.max(0, Math.min(1, v * s.vol));
+        const half = (s.end - s.start) / 2;
+        const fade = Math.min(s.fadeIn ? (t - s.start) / Math.min(s.fadeIn, half) : 1, s.fadeOut ? (s.end - t) / Math.min(s.fadeOut, half) : 1, 1);
+        a.volume = Math.max(0, Math.min(1, v * s.vol * fade));
         a.muted = m;
         a.playbackRate = r || 1;
         if (Math.abs(a.currentTime - want) > 0.2 && !a.seeking) a.currentTime = want;

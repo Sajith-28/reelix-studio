@@ -99,6 +99,9 @@ export default function StyleInspector({
   onUpdateStyle,
   onUpdateStyleBatch,
   onApplyTemplate,
+  scope = null, // { text, one, own }: a text is chosen; `one`: the panel changes only that text
+  onScope,
+  onSameStyle,
   onAutoHighlightAll,
   onAutoSplitLong,
   onRegroup,
@@ -153,6 +156,15 @@ export default function StyleInspector({
 
       {/* Tab Content Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {scope && (
+          <div className="sticky -top-px z-20 mb-3 p-2 rounded-xl bg-slate-950 border border-slate-700 shadow-lg" data-scope>
+            <div className="grid grid-cols-2 gap-1" role="group" aria-label="What the style is for">
+              <button type="button" aria-pressed={!scope.one} onClick={() => onScope(false)} className={`h-8 rounded-lg text-xs font-bold cursor-pointer ${!scope.one ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}>All captions</button>
+              <button type="button" aria-pressed={scope.one} onClick={() => onScope(true)} className={`h-8 rounded-lg text-xs font-bold cursor-pointer ${scope.one ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}>Only this text</button>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300 truncate">{scope.one ? `For “${scope.text}”` : 'For every caption without a style of its own'}{scope.own && <button type="button" onClick={onSameStyle} className="ml-2 font-bold text-emerald-300 hover:text-emerald-200 cursor-pointer">Same as the captions</button>}</p>
+          </div>
+        )}
         {activeTab === 'Text' && (
           <>
             {/* Font picker: every family on disk, drawn in its own face, with the weights it really ships */}

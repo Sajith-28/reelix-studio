@@ -29,8 +29,7 @@ export default function EditorHeader({
   onNewProject,
   onSaveProject,
   saveStatus,
-  autoSaveEnabled,
-  onToggleAutoSave,
+  onCover,
   lastSavedTime,
 }) {
   const [pickedRes, setSelectedRes] = useState('original');
@@ -92,26 +91,10 @@ export default function EditorHeader({
         </button>
         {showMenu && (
           <div role="menu" className="absolute right-0 top-full mt-2 w-64 panel-3d rounded-2xl p-2 z-50 text-sm">
-            <button role="menuitem" className={ITEM} title="Save Project to Supabase Cloud & Local Backup" onClick={() => { setShowMenu(false); onSaveProject?.(false); }}>Save project</button>
-            <button role="menuitemcheckbox" aria-checked={autoSaveEnabled} className={ITEM} onClick={onToggleAutoSave}>
-              Auto save
-              <span className={`w-10 h-6 rounded-full p-0.5 transition-colors ${autoSaveEnabled ? 'bg-emerald-400' : 'bg-slate-600'}`}><span className={`block w-5 h-5 rounded-full bg-slate-950 transition-transform ${autoSaveEnabled ? 'translate-x-4' : ''}`} /></span>
-            </button>
+            <button role="menuitem" className={ITEM} title="Every change is saved by itself; this saves at once" onClick={() => { setShowMenu(false); onSaveProject?.(false); }}>Save now</button>
+            <button role="menuitem" className={ITEM} title="The picture at the playhead with its texts, in full size" onClick={() => { setShowMenu(false); onCover(); }}>Save this picture as cover</button>
             <button role="menuitem" className={`${ITEM} xl:hidden`} onClick={() => { setShowMenu(false); onExportPremiere(); }}>Premiere XML</button>
             <button role="menuitem" className={`${ITEM} xl:hidden`} onClick={() => { setShowMenu(false); onExportSrt(); }}>Download SRT</button>
-            <button role="menuitem" className={ITEM} title="Supabase Cloud Sync Status" onClick={async () => {
-            try {
-              const res = await fetch(apiUrl('/api/supabase/status'));
-              const data = await res.json();
-              if (data.configured) {
-                alert(`⚡ Supabase Connection Status:\n\n${data.status}`);
-              } else {
-                alert(`⚡ Supabase Connection Setup:\n\n1. Open your .env file\n2. Add your SUPABASE_URL and SUPABASE_ANON_KEY\n3. Run the backend SQL script from backend/data/supabase_schema.sql`);
-              }
-            } catch (err) {
-              alert('Could not connect to backend Supabase status API.');
-            }
-            }}>Supabase status</button>
           </div>
         )}
       </div>

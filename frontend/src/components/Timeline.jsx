@@ -5,13 +5,14 @@
  */
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clock, moveBy, nearest, pack, paint, pendingOf, piecesOf, recordingOf, ruler, setLevel, soundOf, toEdit, trimClip, trimSound, trimTo } from '../lib/timeline';
+import ClipEffects from './ClipEffects';
 import FilmStrip from './FilmStrip';
 import InsertTools, { ClipTools } from './InsertTools';
 
 const RULER = 24;
-const ROW = 32;
-const VIDEO = 46;
-const SOUND = 38;
+const ROW = 29;
+const VIDEO = 42;
+const SOUND = 32;
 const REACH = 8; // pixels within which an edge jumps to a snap point
 const MOST = 260; // pixels per second at the largest zoom
 const READABLE = 80; // and at the start
@@ -49,7 +50,7 @@ function Tool({ icon, name, hint, onClick, disabled, on, wide }) {
 export default function Timeline({
   project, items = [], titles = false, duration = 0, currentTime = 0, isPlaying = false, clockRef, videoUrl,
   selected = null, onSelect, clip = null, onClip, onSeek, onPause,
-  onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
+  onTreat, onClipPreview, onJoin, onAddToLine, onLift, onToMain, onMoveClip, onClipCaptions, waits = true, // waits: changed clips wait for "Apply cuts"
   insert = null, onAddMedia, onAddAudio, onFiles, onInsert, onReplace, onCaptions, busy = false, // insert: { kind, e } of the chosen picture or sound
   onMove, onText, onAddText, onLines, onSplit, onTrimHere, onDuplicate, onDelete, onVideo, onToggleClip, onApply, onDiscard,
 }) {
@@ -63,7 +64,7 @@ export default function Timeline({
   const inner = useRef(null);
   const [room, setRoom] = useState(900);
   const [phone, setPhone] = useState(false);
-  const head = phone ? 76 : 116;
+  const head = phone ? 76 : 124;
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => { setRoom(e.contentRect.width); setPhone(window.innerWidth < 640); });
     ro.observe(view.current);
@@ -308,7 +309,10 @@ export default function Timeline({
   const piece = at >= 0 ? pieces[at] : null;
   const field = useRef(null);
   const [typing, setTyping] = useState(0);
-  useEffect(() => { if (typing) { field.current?.focus(); field.current?.select(); } }, [typing]);
+  // The box can come a moment after the wish to type; until then no key may be taken for a shortcut
+  const wantsToType = useRef(false);
+  useEffect(() => { if (typing) wantsToType.current = true; }, [typing]);
+  useEffect(() => { if (wantsToType.current && field.current) { wantsToType.current = false; field.current.focus(); field.current.select(); } }, [typing, item?.id]);
   const silent = pieces.length > 0 && pieces.every((p) => soundOf(sound, p).silent);
   const heardNow = piece && soundOf(sound, piece);
   const recording = piece && canCut ? recordingOf(project, piece.a) : null;
@@ -316,6 +320,8 @@ export default function Timeline({
   // ── the menu of the right mouse button, and the help ──
   const [menu, setMenu] = useState(null); // { x, y, list: [[name, what to do, key]] }
   const [help, setHelp] = useState(false);
+  const [effects, setEffects] = useState(false);
+  useEffect(() => { if (!clip) setEffects(false); }, [clip]);
   useEffect(() => {
     if (!menu && !help) return undefined;
     const close = (e) => { if (e.type === 'keydown' ? e.key === 'Escape' : !e.target.closest?.('[data-menu]')) { setMenu(null); setHelp(false); } };
@@ -326,7 +332,7 @@ export default function Timeline({
   const openMenu = (e, list) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 12 - list.length * 36), list }); };
   const blockMenu = (e, b) => {
     choose(b.id, false);
-    openMenu(e, [...(b.fields?.length ? [['Type the text', () => setTyping((v) => v + 1), 'Enter']] : []), ['Split at the playhead', onSplit, 'S'], ['Start at the playhead', () => onTrimHere('start'), 'Q'], ['End at the playhead', () => onTrimHere('end'), 'W'],
+    openMenu(e, [...(b.fields?.length ? [['Type the text', () => setTyping((v) => v + 1), 'Enter']] : []), ...(titles && b.kind === 'text' ? [] : [['Split at the playhead', onSplit, 'S']]), ...(!titles && b.kind === 'text' ? [['Join with the next text', () => onJoin(b.id)]] : []), ['Start at the playhead', () => onTrimHere('start'), 'Q'], ['End at the playhead', () => onTrimHere('end'), 'W'],
       ...(FAMILY.video.includes(b.kind) && canCut ? [['Put it on the main line', () => onToMain(b.id, b.start)]] : []), ['Duplicate', () => onDuplicate(b.id), 'Ctrl D'], ['Delete', () => { onDelete([b.id]); setMore([]); }, 'Del']]);
   };
   const clipMenu = (e, track, index) => {
@@ -336,7 +342,7 @@ export default function Timeline({
     const m = recordingOf(project, p.a);
     const quiet = soundOf(sound, p).silent;
     openMenu(e, [...(!m?.silent && !m?.photo && (m?.id !== 'main' || !titles) ? [[titles ? 'Generate titles from its speech' : 'Generate captions', () => onClipCaptions(p)]] : []), ['Split at the playhead', onSplit, 'S'],
-      ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
+      ['Speed, zoom, colour', () => setEffects(true)], ...(index ? [['Move earlier', () => onMoveClip(index, index - 1)]] : []), ...(index < pieces.length - 1 ? [['Move later', () => onMoveClip(index, index + 2)]] : []),
       ...(pieces.length > 1 && !p.gone ? [['Put it on a line of its own', () => onLift(p, { kind: 'video', line: videos.used, start: p.start })]] : []),
       [quiet ? 'Turn its sound on' : 'Mute its sound', () => onVideo({ sound: setLevel(sound, p, quiet ? 1 : 0) })], ['Add a video or photo after it', () => onAddToLine(p.end)], [p.gone ? 'Bring back' : 'Delete clip', () => onToggleClip(p), 'Del']]);
   };
@@ -429,7 +435,7 @@ export default function Timeline({
           {item?.fields?.length ? (
             <>
               {item.fields.map((f, i) => (
-                <input key={`${item.id} ${f.key}`} ref={i === 0 ? field : undefined} value={f.value} onChange={(e) => onText(item.id, f.key, e.target.value)} aria-label="Text of the chosen block" placeholder="Type the text"
+                <input key={`${item.id} ${f.key}`} ref={i === 0 ? field : undefined} value={f.value} onChange={(e) => onText(item.id, f.key, e.target.value)} aria-label="Text of the chosen block" placeholder={i ? 'Second line' : 'Type the text'}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur(); }}
                   className="flex-1 min-w-0 h-8 px-3 rounded-lg bg-slate-950 border border-slate-600 text-sm font-semibold text-slate-50 select-text focus:outline-none focus:border-emerald-400" />
               ))}
@@ -471,8 +477,9 @@ export default function Timeline({
 
       {piece && canCut && !insert && (
         <ClipTools piece={piece} index={at} count={pieces.length} recording={recording} silent={heardNow.silent} level={heardNow.level} client={titles} busy={busy} seconds={piece.gone ? piece.end - piece.start : (piece.to - piece.from + piece.before + piece.after) / fps}
-          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} />
+          onCaptions={() => onClipCaptions(piece)} onMove={(by) => onMoveClip(at, by < 0 ? at - 1 : at + 2)} onLevel={(v) => onVideo({ sound: setLevel(sound, piece, v) })} onDelete={() => onToggleClip(piece)} onSplit={onSplit} onEffects={() => setEffects(!effects)} effects={effects} />
       )}
+      {effects && piece && canCut && !insert && <ClipEffects key={piece.a} made={recording?.made} seconds={(piece.to - piece.from) / fps} onPreview={(how) => onClipPreview(how && { ...how, start: piece.start, end: piece.end })} onApply={(how) => { setEffects(false); onTreat(piece, how); }} onClose={() => setEffects(false)} />}
       {insert && <InsertTools kind={insert.kind} e={insert.e} client={titles} busy={busy} onChange={onInsert} onReplace={onReplace} onCaptions={onCaptions} />}
 
       {/* The tracks: one ruler for all of them, the names stay on the left */}

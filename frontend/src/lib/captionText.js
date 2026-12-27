@@ -12,6 +12,7 @@ export const splitWords = (text) => (text || '').trim().split(/\s+/).filter(Bool
 export function withText(caption, text) {
   const next = splitWords(text);
   const old = caption.words || [];
+  if (caption.own) return retimed({ ...caption, translated_text: text, words: next.map((word, i) => ({ ...(old.length === next.length ? old[i] : old.find((w) => w.word === word) || {}), word })) });
   if (next.length === old.length) {
     return { ...caption, translated_text: text, words: next.map((word, i) => ({ ...old[i], word })) };
   }
@@ -29,6 +30,13 @@ export function withText(caption, text) {
     return { word, start: round3(start), end: round3(t), ...lookFor(word) };
   });
   return { ...caption, translated_text: text, words };
+}
+
+/** A text the editor wrote was never spoken: its words come in one right after the other, and then it stands. */
+export function retimed(caption) {
+  const n = (caption.words || []).length;
+  const pace = Math.min(0.12, Math.max(0, caption.end - caption.start) / Math.max(1, n * 2));
+  return { ...caption, words: (caption.words || []).map((w, i) => ({ ...w, start: round3(caption.start + i * pace), end: round3(caption.start + (i + 1) * pace) })) };
 }
 
 const number = (v, usual, lo, hi) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : usual);

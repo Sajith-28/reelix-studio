@@ -52,14 +52,14 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
 
   return (
     <div className="flex-1 flex flex-col min-h-0 max-lg:block max-lg:overflow-y-auto">
-      <div className="p-3 border-b border-slate-800 space-y-3">
+      <div className="p-3 border-b border-slate-800 space-y-2">
         <div className="flex items-baseline gap-2 tabular-nums">
           <span className="text-slate-400 text-xs line-through">{clock(project.source_duration)}</span>
           <span className="text-lg font-extrabold text-slate-100">{clock(project.duration)}</span>
           <span className="text-xs font-semibold text-emerald-400 ml-auto">{saved.toFixed(1)}s removed</span>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1">
           {Object.entries(TYPES).map(([type, t]) => {
             const list = cuts.filter((c) => c.type === type);
             const on = list.filter(enabled).length;
@@ -75,12 +75,15 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
           })}
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <details>
+        <summary className="text-xs font-semibold text-slate-400 hover:text-slate-200 cursor-pointer">How silences are cut</summary>
+        <div className="mt-2 grid grid-cols-2 gap-3">
           <Frames label="Cut silence from" value={settings.min_silence_frames} min={2} max={30}
             onChange={(v) => setSetting('min_silence_frames', v)} />
           <Frames label="Leave each side" value={settings.pad_frames} min={0} max={10}
             onChange={(v) => setSetting('pad_frames', v)} />
         </div>
+        </details>
       </div>
 
       <div className="flex border-b border-slate-800 text-xs font-bold" role="tablist">
@@ -150,7 +153,7 @@ export default function RoughCutPanel({ project, draft, dirty, busy, onDraft, on
         )}
       </div>
 
-      <div className="p-3 border-t border-slate-800 bg-slate-900 max-lg:sticky max-lg:bottom-0">
+      <div className={`p-3 border-t border-slate-800 bg-slate-900 max-lg:sticky max-lg:bottom-0 ${dirty || busy ? '' : 'hidden'}`}>
         <button onClick={onApply} disabled={!dirty || busy}
           className="w-full py-2.5 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed">
           {busy ? 'Cutting…' : dirty ? 'Apply changes' : 'Cut is up to date'}

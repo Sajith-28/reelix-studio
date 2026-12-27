@@ -23,10 +23,10 @@ import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
 import FilmScene from './components/FilmScene';
-import { cleanWord, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
+import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
-import { discarded, frameAt, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
+import { discarded, frameAt, lifted, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
 import './App.css';
 
 const DEFAULT_TEMPLATE = TEMPLATE_PRESETS.find((t) => t.id === 'trend_editorial_mix') || TEMPLATE_PRESETS[0];
@@ -339,60 +339,14 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
   // Save & Auto-Save Project States
-  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
-  const [saveStatus, setSaveStatus] = useState('idle');
   const [lastSavedTime, setLastSavedTime] = useState(null);
 
-  // Save Project to Supabase Cloud & Local Storage
-  const handleSaveProject = async (isAuto = false) => {
+  // Every change is saved by itself (keepEdits, below); this only does it at once and says so
+  const handleSaveProject = () => {
     if (!project) return;
-    setSaveStatus('saving');
-    try {
-      const payload = {
-        name: projectName,
-        video_filename: project.filename || '',
-        duration: duration || project.duration || 0,
-        captions: project.captions || [],
-        style_config: styleConfig,
-      };
-
-      // Persist to local backup
-      localStorage.setItem('sublyx_saved_project', JSON.stringify({ ...project, ...payload }));
-
-      const res = await apiFetch('/api/supabase/save-project', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: project.job_id || 'project_1',
-          project_data: payload,
-        }),
-      });
-      const data = await res.json();
-      setSaveStatus('saved');
-      setLastSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-
-      if (!isAuto) {
-        if (data.saved) {
-          alert('☁️ Project saved successfully to Supabase Cloud!');
-        } else {
-          alert('💾 Project saved locally as backup!');
-        }
-      }
-    } catch (err) {
-      console.error('Save project error:', err);
-      setSaveStatus('error');
-    }
+    keepEdits();
+    setSaid({ text: 'Everything is saved' });
   };
-
-  // Debounced Auto-Save Effect (triggers 2.5s after editing captions or styles)
-  useEffect(() => {
-    if (!project || !autoSaveEnabled) return;
-    const timer = setTimeout(() => {
-      handleSaveProject(true);
-    }, 2500);
-    return () => clearTimeout(timer);
-  }, [project?.captions, styleConfig, projectName, autoSaveEnabled]);
-
 
   // Keyboard Shortcuts (Tab for play/pause, Space, C/S for split, [ ] for trim, J/L seek, Ctrl+Z/Y)
   useEffect(() => {
@@ -834,7 +788,9 @@ export default function App() {
     if (!project.captions.some((c) => by.has(c.id))) { setVideo(inserts); return null; }
     return putCaptions(project.captions.map((x) => {
       const c = by.get(x.id);
-      return !c ? x : { ...(how === 'move' ? shifted(x, c.by) : { ...x, start: roundThree(c.start), end: roundThree(c.end) }), line: c.line };
+      if (!c) return x;
+      const y = { ...(how === 'move' ? shifted(x, c.by) : { ...x, start: roundThree(c.start), end: roundThree(c.end) }), line: c.line };
+      return x.own ? retimed(y) : y;
     }), [...by.keys()], selectedCaptionId, inserts);
   };
 
@@ -1035,6 +991,8 @@ export default function App() {
   const handleAddText = () => {
     if (!project) return;
     setIsPlaying(false);
+    setInsertId(null);
+    setClip(null);
     const start = roundThree(Math.min(nowAt(), Math.max(0, duration - 0.5)));
     const end = roundThree(Math.min(start + 2, Math.max(duration, start + 0.5)));
     setCurrentTime(start + Math.min(isClient ? 0.7 : 0.35, (end - start) / 2)); // past its entrance, so it can be seen
@@ -1042,12 +1000,12 @@ export default function App() {
       const words = (project.transcript || []).filter((w) => !w.cut);
       const at = words.reduce((best, w, i) => (Math.abs(w.at - start) < Math.abs(words[best].at - start) ? i : best), 0);
       const id = `n${Date.now()}`;
-      setProject((p) => ({ ...p, plan: [...p.plan, { id, type: 'pair', top: 'New', bottom: 'Text', w0: words[at]?.i ?? 0, w1: words[Math.min(words.length - 1, at + 1)]?.i ?? 0, enabled: true, t0: start, t1: end }] }));
+      setProject((p) => ({ ...p, plan: [...p.plan, { id, type: 'pair', top: 'New title', bottom: '', w0: words[at]?.i ?? 0, w1: words[Math.min(words.length - 1, at + 1)]?.i ?? 0, enabled: true, t0: start, t1: end }] }));
       setSelectedElement(id);
       return;
     }
     const id = Math.max(0, ...project.captions.map((c) => c.id)) + 1;
-    putCaptions([...project.captions, withText({ id, start, end, source_text: '', translated_text: '', keywords: [], words: [] }, 'New text')], [id], id);
+    putCaptions([...project.captions, withText({ id, start, end, source_text: '', own: true, translated_text: '', keywords: [], words: [] }, 'New text')], [id], id);
   };
   const handleAddCaptionLine = handleAddText;
 
@@ -1064,6 +1022,80 @@ export default function App() {
     const c = project.captions.find((x) => x.id === id);
     const copy = Math.max(...project.captions.map((x) => x.id)) + 1;
     putCaptions([...project.captions, { ...c, id: copy }], [copy], copy);
+  };
+
+  /** A text and the one after it on the same line become one. */
+  const handleJoin = (id) => {
+    const c = project.captions.find((x) => x.id === id);
+    const next = project.captions.filter((x) => x.id !== id && (x.line || 0) === (c.line || 0) && x.start >= c.start).sort((x, y) => x.start - y.start)[0];
+    if (!next) { setSaid({ text: 'There is no text after this one' }); return; }
+    const words = [...wordsOf(c), ...wordsOf(next)];
+    const joined = { ...c, end: Math.max(c.end, next.end), translated_text: `${c.translated_text} ${next.translated_text}`.trim(), source_text: [c.source_text, next.source_text].filter(Boolean).join(' '), keywords: [...new Set([...(c.keywords || []), ...(next.keywords || [])])], words };
+    putCaptions(project.captions.filter((x) => x.id !== next.id).map((x) => (x.id === id ? (c.own ? retimed(joined) : joined) : x)), [], id);
+    setSaid({ text: 'Joined' });
+  };
+
+  /** Another word for one that is written wrong, wherever it stands. Whole words, whatever their capitals. */
+  const handleReplace = (from, to) => {
+    const find = splitWords(from).map((w) => cleanWord(w).toLowerCase());
+    const put = splitWords(to);
+    if (!find.length || !put.length) return;
+    let n = 0;
+    const captions = project.captions.map((c) => {
+      let said = splitWords(c.translated_text);
+      let words = [...wordsOf(c)];
+      for (let i = 0; i + find.length <= said.length; i += 1) {
+        if (!find.every((f, k) => cleanWord(said[i + k]).toLowerCase() === f || (k === find.length - 1 && cleanWord(said[i + k]).toLowerCase() === f))) continue;
+        const [first, last] = [words[i], words[i + find.length - 1]];
+        const tail = said[i + find.length - 1].match(/[.,!?;:]+$/)?.[0] || '';
+        const step = (last.end - first.start) / put.length;
+        words = [...words.slice(0, i), ...put.map((word, k) => ({ ...(put.length === find.length ? words[i + k] : { ...first, start: roundThree(first.start + k * step), end: roundThree(first.start + (k + 1) * step) }), word: word + (k === put.length - 1 ? tail : '') })), ...words.slice(i + find.length)];
+        said = words.map((w) => w.word);
+        i += put.length - 1;
+        n += 1;
+      }
+      return words.length === wordsOf(c).length && said.join(' ') === splitWords(c.translated_text).join(' ') ? c : { ...c, words, translated_text: said.join(' '), keywords: (c.keywords || []).filter((k) => said.some((w) => cleanWord(w).toLowerCase() === String(k).toLowerCase())) };
+    });
+    if (n) setProject({ ...project, captions });
+    setSaid({ text: n ? `Replaced ${n} time${n > 1 ? 's' : ''}` : `“${from}” is not in the captions` });
+  };
+
+  // ── a style for one text ──
+  const [scopeOf, setScopeOf] = useState(null); // { id, one }: what the editor chose for the text that is selected
+  const styled = isClient ? null : (project?.captions || []).find((c) => c.id === selectedCaptionId && !c.behind) || null;
+  const oneText = Boolean(styled) && (scopeOf?.id === styled.id ? scopeOf.one : Boolean(styled.style || styled.own));
+  const shownStyle = oneText && styled.style ? styled.style : styleConfig;
+  /** Changes the style of caption `id`; its own starts as what it looks like now, where it stands now. */
+  const styleText = (id, updates) => setProject((p) => ({ ...p, captions: p.captions.map((c) => (c.id === id ? { ...c, style: { ...(c.style || lifted(styleConfig, c.line)), ...updates } } : c)) }));
+  const changeStyle = (updates, id = oneText ? styled.id : null) => { if (id !== null) styleText(id, updates); else setStyleConfig((prev) => ({ ...prev, ...updates })); };
+  const applyTemplate = (tpl) => {
+    if (!oneText) { setStyleConfig((prev) => ({ ...prev, ...tpl })); return; }
+    if (tpl.renderer === 'negative' || (tpl.mixBlendMode || 'normal') !== 'normal') { setSaid({ text: 'The inverted templates work for all captions only' }); return; }
+    const { xPercent: _x, yPercent: _y, position: _p, ...look } = tpl; // it stays where the editor put it
+    styleText(styled.id, look);
+  };
+
+  // ── clips ──
+  const [clipLook, setClipLook] = useState(null);
+  const handleTreat = async (piece, how) => {
+    setClipLook(null);
+    const data = await applyCuts({ path: '/api/line/treat', more: { first: piece.from, last: piece.to, how }, title: 'Changing the clip', light: quick, shown: (d) => { const m = d.recordings.at(-1); return m.made && how && Object.keys(how).length ? timeOf(d.segments, m.first, d.fps || 30) + 0.05 : piece.start + 0.05; } });
+    if (data) { const at = piecesOf(data).find((p) => Math.abs(p.start - piece.start) < 0.05); if (at) setClip({ track: 'video', a: at.a }); }
+  };
+
+  /** The picture at the playhead with everything on it, as a JPG. */
+  const handleCover = async () => {
+    if (busyWith) return;
+    setIsPlaying(false);
+    setBusyWith({ text: 'Drawing the cover', progress: 0 });
+    try {
+      const { url } = await runJob('/api/cover', { job_id: project.job_id, t: nowAt(), captions: project.captions, style: styleConfig, ...(isClient ? { plan: project.plan, options: project.options } : { pictures: (project.pictures || []).map(({ peaks: _, ...e }) => e) }) }, () => {});
+      const a = document.createElement('a');
+      a.href = resolveMediaUrl(url);
+      a.download = `${projectName} cover.jpg`;
+      a.click();
+      setSaid({ text: 'The cover is in your downloads' });
+    } catch (err) { setCutError(err.message); } finally { setBusyWith(null); }
   };
 
   // ── copy and paste ──
@@ -1371,11 +1403,13 @@ export default function App() {
 
   // Export Captioned Video MP4 with Resolution
   const [exportedResolution, setExportedResolution] = useState('original');
+  const exporting = useRef(null);
   const handleExportVideo = async (resolution = 'original') => {
     if (!project) return;
     if (cutDirty && !window.confirm('Some of your cuts are not in the video yet. To include them, press Cancel and then "Apply cuts" on the timeline.\n\nExport without them?')) return;
     const sound = mainLevels;
     const audio = sounds.map(({ sound: file, start, end, from, vol }) => ({ sound: file, start, end, from, vol }));
+    const { signal } = exporting.current = new AbortController();
     setIsExportingVideo(true);
     setExportedVideoUrl(null);
     setExportedResolution(resolution);
@@ -1383,7 +1417,7 @@ export default function App() {
     setExportJob({ stage: 'Starting', progress: 0 });
     try {
       if (isClient) {
-        const out = await runJob('/api/client-render', { job_id: project.job_id, plan: project.plan, options: project.options, quality: resolution === '4k' ? '4k' : 'full', sound, audio }, setExportJob);
+        const out = await runJob('/api/client-render', { job_id: project.job_id, plan: project.plan, options: project.options, quality: resolution === '4k' ? '4k' : 'full', sound, audio }, setExportJob, signal);
         setExportedVideoUrl(resolveMediaUrl(out.url));
         notify('Your export is ready', `${projectName} is finished. Click to download it.`);
         return;
@@ -1391,11 +1425,12 @@ export default function App() {
       const data = await runJob('/api/export-video', {
         video_url: project.server_video_url || project.video_url, captions: project.captions, style: styleConfig, resolution, sound, audio,
         job_id: project.job_id, pictures: (project.pictures || []).map(({ peaks: _, ...e }) => e),
-      }, setExportJob);
+      }, setExportJob, signal);
       setExportedVideoUrl(resolveMediaUrl(data.export_url));
       notify('Your export is ready', `${projectName} is finished. Click to download it.`);
     } catch (err) {
-      alert(err.message || 'Video export failed.');
+      if (err.name === 'AbortError') setSaid({ text: 'Export cancelled' });
+      else setCutError(err.message || 'The export did not work. Try again.');
     } finally {
       setIsExportingVideo(false);
     }
@@ -1444,9 +1479,7 @@ export default function App() {
         onExportPremiere={handleExportPremiere}
         isExportingVideo={isExportingVideo}
         onSaveProject={handleSaveProject}
-        saveStatus={saveStatus}
-        autoSaveEnabled={autoSaveEnabled}
-        onToggleAutoSave={() => setAutoSaveEnabled((prev) => !prev)}
+        onCover={handleCover}
         lastSavedTime={lastSavedTime}
         onNewProject={() => {
           if (cutDirty && !window.confirm('You marked clips to remove or restore but have not pressed "Apply changes". Leave without them?')) return;
@@ -1509,6 +1542,8 @@ export default function App() {
           />
         ) : (
         <CaptionsPanel
+          onReplace={handleReplace}
+          onJoin={handleJoin}
           onRegroup={handleRegroup}
           regrouping={regrouping}
           captions={project.captions}
@@ -1598,8 +1633,9 @@ export default function App() {
           sounds={sounds}
           busy={busyWith || (picturesBehind && rotoJob ? { text: 'Cutting out the person', progress: rotoJob.progress } : null)}
           onWord={handleWord}
-          onUpdateStyle={(key, val) => setStyleConfig((prev) => ({ ...prev, [key]: val }))}
-          onUpdateStyleBatch={(updates) => setStyleConfig((prev) => ({ ...prev, ...updates }))}
+          onUpdateStyle={(key, val, id = null) => changeStyle({ [key]: val }, id)}
+          onUpdateStyleBatch={(updates, id = null) => changeStyle(updates, id)}
+          clipLook={clipLook}
         />
 
         {/* Small screens: what is shown below the video */}
@@ -1632,10 +1668,13 @@ export default function App() {
           />
         ) : (
         <StyleInspector
-          styleConfig={styleConfig}
-          onUpdateStyle={(key, val) => setStyleConfig((prev) => ({ ...prev, [key]: val }))}
-          onUpdateStyleBatch={(updates) => setStyleConfig((prev) => ({ ...prev, ...updates }))}
-          onApplyTemplate={(tpl) => setStyleConfig((prev) => ({ ...prev, ...tpl }))}
+          styleConfig={shownStyle}
+          scope={styled ? { text: styled.translated_text, one: oneText, own: Boolean(styled.style) } : null}
+          onScope={(one) => setScopeOf({ id: styled.id, one })}
+          onSameStyle={() => { setProject((p) => ({ ...p, captions: p.captions.map((c) => { if (c.id !== styled.id) return c; const { style: _, ...rest } = c; return rest; }) })); setScopeOf({ id: styled.id, one: false }); }}
+          onUpdateStyle={(key, val) => changeStyle({ [key]: val })}
+          onUpdateStyleBatch={(updates) => changeStyle(updates)}
+          onApplyTemplate={applyTemplate}
           onAutoHighlightAll={handleAutoHighlightAll}
           onAutoSplitLong={handleAutoSplitLong}
           onRegroup={handleRegroup}
@@ -1672,6 +1711,9 @@ export default function App() {
         insert={insert}
         busy={Boolean(busyWith)}
         onAddMedia={(target) => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null, target }); }}
+        onTreat={handleTreat}
+        onClipPreview={setClipLook}
+        onJoin={handleJoin}
         onLift={handleLift}
         onToMain={handleToMain}
         onAddToLine={(at) => { setIsPlaying(false); setAdding({ time: at ?? nowAt(), replace: null, line: true, end: at === null }); }}
@@ -1819,6 +1861,7 @@ export default function App() {
           resolution={exportedResolution}
           stage={exportJob.stage}
           progress={exportJob.progress}
+          onCancel={() => exporting.current?.abort()}
         />
       )}
 

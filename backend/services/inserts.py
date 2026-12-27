@@ -346,7 +346,8 @@ def tracks(job_id, items, duration):
         a, b = _num(e.get("start"), 0.0, 0.0, duration), _num(e.get("end"), 0.0, 0.0, duration)
         volume = _num(e.get("vol"), 1.0, 0.0, 1.0)
         if b - a >= 0.05 and volume > 0.004:
-            out.append({"path": path, "start": a, "end": b, "from": _num(e.get("from"), 0.0, 0.0, 36000.0), "volume": volume})
+            out.append({"path": path, "start": a, "end": b, "from": _num(e.get("from"), 0.0, 0.0, 36000.0), "volume": volume,
+                        "in": _num(e.get("fadeIn"), 0.0, 0.0, 10.0), "out": _num(e.get("fadeOut"), 0.0, 0.0, 10.0)})
     return out
 
 
@@ -364,10 +365,10 @@ def mix(video, main, added, out_path=None):
     graph.append(f"[0:a:0]{own + ',' if own else ''}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration:.4f}[a0]")
     for n, t in enumerate(added, 1):
         life = t["end"] - t["start"]
-        edge = min(0.03, life / 4)
+        come, go = (max(min(0.03, life / 4), min(t.get(k) or 0.0, life / 2)) for k in ("in", "out"))
         inputs += ["-ss", f"{t['from']:.3f}", "-t", f"{life:.3f}", "-i", t["path"]]
         graph.append(f"[{n}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume={t['volume']:.3f},"
-                     f"afade=t=in:st=0:d={edge:.3f},afade=t=out:st={max(0.0, life - edge):.3f}:d={edge:.3f},adelay={round(t['start'] * 1000)}:all=1[a{n}]")
+                     f"afade=t=in:st=0:d={come:.3f},afade=t=out:st={max(0.0, life - go):.3f}:d={go:.3f},adelay={round(t['start'] * 1000)}:all=1[a{n}]")
         names.append(f"[a{n}]")
     graph.append(f"{''.join(names)}amix=inputs={len(names)}:duration=first:normalize=0,alimiter=limit=0.97:level=0[out]")
     out = f"{video}.sound.mp4"

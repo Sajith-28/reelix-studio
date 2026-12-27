@@ -92,6 +92,10 @@ assert.deepEqual(t.blocksOf([[50, 70], [60, 80], [90, 500]], 100), [[50, 80], [9
 assert.deepEqual(t.place(null, 100, 60, 80, { before: 20 }), [[0, 20], [60, 80], [20, 60], [80, 100]]);
 assert.deepEqual(t.place(null, 100, 0, 20), [[20, 100], [0, 20]]);
 
+// an added recording that was undone is known, but not on the main line: nothing brings it back by accident
+const undone = { ...two, order: [[0, 300]], segments: [[0, 100], [150, 300]], auto: [[0, 100], [150, 300]] };
+assert.deepEqual([t.absentOf(undone), t.pendingOf(undone).dirty, t.arranged({ ...undone, order: t.moveClip(undone, t.piecesOf(undone), 1, 0) })], [[[300, 400]], false, [[150, 300], [0, 100]]]);
+
 // sound
 const one = { a: 0, b: 100 };
 let sound = t.setLevel([], one, 0.4);

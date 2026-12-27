@@ -25,7 +25,7 @@ import uuid
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from services import host
+from services import host, stop
 from services.audio import get_ffmpeg_bin
 
 # ───────────────────────────── Shared constants ─────────────────────────────
@@ -1034,6 +1034,9 @@ def render_negative_text_video(video_path, captions, style_config, output_dir, r
         for r in renderers:
             if r.covers(frame_idx):
                 r.render(frame, frame_idx)
+        if frame_idx % 10 == 0 and stop.stopped():
+            with stop.tidy(proc, temp_raw_mp4):
+                stop.check()
         proc.stdin.write(frame.tobytes())
         frame_idx += 1
 

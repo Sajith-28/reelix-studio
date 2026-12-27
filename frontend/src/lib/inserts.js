@@ -38,7 +38,7 @@ export const pictureUrl = (project, file) => resolveMediaUrl(project.client ? `/
 export function soundsOf(project, clips = []) {
   const url = (name) => resolveMediaUrl(`/uploads/media_${project.job_id}/sound/${encodeURIComponent(name)}`);
   return [...(project.audio || []).map((a) => ({ ...a, from: a.from || 0 })), ...clips.filter((c) => c.sound).map((c) => ({ ...c, from: c.c0 || 0, end: Math.min(c.end, c.start + (c.seconds || 1e6) - (c.c0 || 0)) }))]
-    .filter((s) => s.end > s.start).map((s) => ({ id: s.id, sound: s.sound, url: url(s.sound), start: s.start, end: s.end, from: s.from, vol: s.vol ?? 1, main: s.main ?? 1 }));
+    .filter((s) => s.end > s.start).map((s) => ({ id: s.id, sound: s.sound, url: url(s.sound), start: s.start, end: s.end, from: s.from, vol: s.vol ?? 1, main: s.main ?? 1, fadeIn: s.fadeIn || 0, fadeOut: s.fadeOut || 0 }));
 }
 
 async function send(path, file, fields, onProgress, signal) {

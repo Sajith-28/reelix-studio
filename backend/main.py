@@ -218,6 +218,15 @@ def discard_project(job_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.post("/api/projects/{job_id}/delete")
+def delete_project(job_id: str):
+    """Removes a project and its files for good. The page asks before it calls this."""
+    try:
+        return {"removed": pipeline.delete(job_id)}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mts", ".3gp"}
 
 
@@ -331,7 +340,7 @@ class RecutRequest(BaseModel):
     exact: bool = False  # the captions and times belong to the wanted cut already: a step back
 
     def edits(self):
-        return self.model_dump(exclude={"job_id", "captions", "files", "at"})
+        return self.model_dump(exclude={"job_id", "captions", "files", "at", "first", "last", "how"})
 
 
 @app.post("/api/recut")
@@ -367,6 +376,34 @@ def add_to_line(req: LineRequest):
     if not files:
         raise HTTPException(status_code=400, detail="Choose a video or a photo first.")
     return {"job": jobs.start(pipeline.add_to_line, req.job_id, files, req.at, req.captions, req.edits())}
+
+
+class TreatRequest(RecutRequest):
+    first: int
+    last: int
+    how: dict = {}  # speed, zoom, x, y, colour, fade_in, fade_out
+
+
+@app.post("/api/line/treat")
+def treat_clip(req: TreatRequest):
+    """Another speed, zoom, colour or fade for a clip of the main line. Returns {"job"}; its result is the project."""
+    return {"job": jobs.start(pipeline.treat, req.job_id, req.first, req.last, req.how, req.captions, req.edits())}
+
+
+class CoverRequest(BaseModel):
+    job_id: str
+    t: float
+    captions: list = []
+    style: dict = {}
+    plan: list | None = None
+    options: dict | None = None
+    pictures: list | None = None
+
+
+@app.post("/api/cover")
+def cover(req: CoverRequest):
+    """The picture at one moment, finished and in full size. Returns {"job"}; its result is {"url"}."""
+    return {"job": jobs.start(pipeline.cover, req.job_id, req.t, EXPORTS_DIR, req.captions, req.style, req.plan, req.options, req.pictures)}
 
 
 class LiftRequest(BaseModel):

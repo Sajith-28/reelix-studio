@@ -205,9 +205,9 @@ export function piecesOf(project) {
 }
 
 /** The order as blocks [first, last) that hold every frame once. */
-export function blocksOf(order, total) {
+export function blocksOf(order, total, without = []) {
   const out = [];
-  let free = [[0, total]];
+  let free = minus([[0, total]], without);
   for (const [a, b] of order || []) {
     for (const r of within(free, a, b)) out.push(r);
     free = minus(free, [[a, b]]);
@@ -220,10 +220,13 @@ const joinedUp = (list) => list.reduce((out, [a, b]) => {
   return out;
 }, []);
 
+/** Recordings the order does not know: they were taken off the main line by going back. */
+export const absentOf = (project) => (!project.order ? [] : (project.recordings || []).filter((m) => m.id !== 'main' && !project.order.some(([a, b]) => a < m.first + m.frames && b > m.first)).map((m) => [m.first, m.first + m.frames]));
+
 /** The order with frames [first, last) moved right before frame `before`, or right after frame `after`; to the end without either. */
-export function place(order, total, first, last, { before = null, after = null } = {}) {
+export function place(order, total, first, last, { before = null, after = null, without = [] } = {}) {
   const at = before ?? (after === null ? null : after + 1);
-  const rest = blocksOf(order, total).flatMap(([a, b]) => [[a, Math.min(b, first)], [Math.max(a, last), b]].filter(([x, y]) => y > x));
+  const rest = blocksOf(order, total, without).flatMap(([a, b]) => [[a, Math.min(b, first)], [Math.max(a, last), b]].filter(([x, y]) => y > x));
   const out = [];
   let done = false;
   for (const [a, b] of rest) {
@@ -232,14 +235,14 @@ export function place(order, total, first, last, { before = null, after = null }
       done = true;
     } else out.push([a, b]);
   }
-  return blocksOf(done ? out : [...out, [first, last]], total);
+  return blocksOf(done ? out : [...out, [first, last]], total, without);
 }
 
 /** The frames that will be played, in their order. */
 export function arranged(project) {
   const want = wanted(project.auto || project.segments, project.clips);
   const total = project.total_frames || Math.max(0, ...want.map((r) => r[1]));
-  return joinedUp(blocksOf(project.order, total).flatMap(([a, b]) => within(want, a, b)));
+  return joinedUp(blocksOf(project.order, total, absentOf(project)).flatMap(([a, b]) => within(want, a, b)));
 }
 
 /** The order with clip `from` moved in front of clip `to` (as many as there are clips: to the end). */
@@ -247,7 +250,7 @@ export function moveClip(project, pieces, from, to) {
   if (to === from || to === from + 1) return null;
   const p = pieces[from];
   const total = project.total_frames;
-  return to >= pieces.length ? place(project.order, total, p.a, p.b, { after: pieces.at(-1).b - 1 }) : place(project.order, total, p.a, p.b, { before: pieces[to].a });
+  return to >= pieces.length ? place(project.order, total, p.a, p.b, { after: pieces.at(-1).b - 1, without: absentOf(project) }) : place(project.order, total, p.a, p.b, { before: pieces[to].a, without: absentOf(project) });
 }
 
 /** The recording a frame belongs to. */
@@ -321,14 +324,14 @@ export function trimClip(project, pieces, index, side, frame) {
     const f = clamp(Math.round(frame), lo, p.to - CLIP_MIN);
     const now = p.before ? p.a - p.before : p.from;
     if (f < now) clips = choose(clips, auto, f, now, true);
-    if (f < p.a && order) order = place(order, project.total_frames, f, p.a, { before: p.a }); // what comes back stays with its clip
+    if (f < p.a && order) order = place(order, project.total_frames, f, p.a, { before: p.a, without: absentOf(project) }); // what comes back stays with its clip
     clips = choose(clips, auto, lo, f, false);
   } else {
     const hi = Math.min(m ? m.first + m.frames : project.total_frames ?? p.b, ...pieces.filter((x) => x.a >= p.b).map((x) => x.a));
     const f = clamp(Math.round(frame), p.from + CLIP_MIN, hi);
     const now = p.after ? p.b + p.after : p.to;
     if (f > now) clips = choose(clips, auto, now, f, true);
-    if (f > p.b && order) order = place(order, project.total_frames, p.b, f, { after: p.b - 1 });
+    if (f > p.b && order) order = place(order, project.total_frames, p.b, f, { after: p.b - 1, without: absentOf(project) });
     clips = choose(clips, auto, f, hi, false);
   }
   return order ? { clips, order } : { clips };

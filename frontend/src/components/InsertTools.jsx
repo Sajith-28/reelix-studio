@@ -10,13 +10,14 @@ const Slide = ({ name, value, min = 0, max = 100, onChange }) => (
 );
 
 /** The same row for a clip of the main video. */
-export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit }) {
+export function ClipTools({ piece, index, count, recording, silent, level, client, busy, seconds, onCaptions, onMove, onLevel, onDelete, onSplit, onEffects, effects }) {
   const added = recording && recording.id !== 'main';
   const talks = !recording?.silent && !recording?.photo;
   return (
     <div data-clip-tools className="px-2 sm:px-3 py-1.5 border-b border-slate-800 bg-slate-900 flex items-center gap-1.5 overflow-x-auto">
       <span className="text-xs font-bold text-slate-100 whitespace-nowrap pr-1">{added && recording.name ? recording.name.slice(0, 22) : 'Clip'}<span className="font-medium text-slate-400"> {index + 1} of {count}, {seconds.toFixed(1)}s</span></span>
-      {talks && (added || !client) && <button type="button" onClick={onCaptions} disabled={busy} title="Listens to this clip and writes what is said, in your template" className="btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50">{client ? 'Generate titles' : added && !recording.heard ? 'Generate captions' : 'Make its captions again'}</button>}
+      {talks && (added || !client) && <button type="button" onClick={onCaptions} disabled={busy} title="Listens to this clip and writes what is said, in your template" className={added && !recording.heard ? 'btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50' : chip(false)}>{client ? 'Generate titles' : added && !recording.heard ? 'Generate captions' : 'Make its captions again'}</button>}
+      <button type="button" onClick={onEffects} aria-expanded={effects} disabled={piece.gone} className={`${chip(effects)} disabled:opacity-35`}>Speed, zoom, colour</button>
       <span className="w-px h-5 bg-slate-700 mx-1 shrink-0" />
       <button type="button" onClick={() => onMove(-1)} disabled={index === 0} className={`${chip(false)} disabled:opacity-35`}>← Move earlier</button>
       <button type="button" onClick={() => onMove(1)} disabled={index === count - 1} className={`${chip(false)} disabled:opacity-35`}>Move later →</button>
@@ -55,6 +56,8 @@ export default function InsertTools({ kind, e, client, busy, onChange, onReplace
               <option value="1">Normal</option><option value="0.25">Quiet</option><option value="0">Silent</option>
             </select>
           </label>
+          <button type="button" aria-pressed={e.fadeIn > 0} onClick={() => onChange({ fadeIn: e.fadeIn ? 0 : 1.5 })} title="Gets louder slowly at its start" className={chip(e.fadeIn > 0)}>Fade in</button>
+          <button type="button" aria-pressed={e.fadeOut > 0} onClick={() => onChange({ fadeOut: e.fadeOut ? 0 : 1.5 })} title="Gets quieter slowly at its end" className={chip(e.fadeOut > 0)}>Fade out</button>
           <button type="button" onClick={onCaptions} disabled={busy} title="Listens to it and writes what is said" className="btn-film btn-film-sm h-7 px-3 rounded-lg text-xs font-black whitespace-nowrap disabled:opacity-50">{client ? 'Make titles from its speech' : 'Make captions from its speech'}</button>
         </>
       )}

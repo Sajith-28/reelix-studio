@@ -1064,14 +1064,13 @@ def grade_filter(pack, options):
     return ",lut3d=file='" + cube.replace("\\", "/").replace(":", "\\:") + "':interp=trilinear"
 
 
-def still(p, video, tmap, t):
+def still(p, video, tmap, t, W=540):
     """
     One finished frame at time t of the edited video as JPEG bytes, with the boxes of everything movable in it.
     It is drawn by the same code as the export, so a drag in the editor shows its true result at once.
     """
     pack = clients.load(p["client"])
     info = get_video_info(video)
-    W = 540
     H = round(W * info["height"] / info["width"] / 2) * 2
     st = Studio(pack, p.get("options"), W, H, info["fps"], tmap.duration)
     if t >= tmap.duration - 0.02 and st.card is not None:

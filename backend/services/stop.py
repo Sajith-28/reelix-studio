@@ -6,7 +6,10 @@ still wanted. Work without a flag, as in tests and tools, runs as if none of thi
 """
 
 import contextvars
+import contextlib
+import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 _flag = contextvars.ContextVar("reelix_stop", default=None)
@@ -38,6 +41,11 @@ def use(flag):
     _flag.set(flag)
 
 
+def stopped() -> bool:
+    f = _flag.get()
+    return f is not None and f.event.is_set()
+
+
 def check():
     f = _flag.get()
     if f is not None and f.event.is_set():
@@ -51,6 +59,28 @@ def sleep(seconds):
     else:
         f.event.wait(seconds)
         check()
+
+
+@contextlib.contextmanager
+def tidy(process, *leftovers):
+    """Whatever happens inside, a cancelled job leaves no encoder running and no half-written file."""
+    watch(process)
+    try:
+        yield process
+        check()
+    except BaseException:
+        process.kill()
+        process.wait()
+        for path in leftovers:
+            for _ in range(20):
+                try:
+                    os.remove(path)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:  # Windows lets go of it a moment later
+                    time.sleep(0.1)
+        raise
 
 
 def watch(process):

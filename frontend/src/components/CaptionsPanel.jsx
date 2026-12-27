@@ -3,7 +3,7 @@
  * Left panel displaying numbered subtitle list, word keyword chips, inline text editor, and segment controls
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cleanWord as toCleanWord } from '../lib/captionText';
 
 export default function CaptionsPanel({
@@ -25,8 +25,13 @@ export default function CaptionsPanel({
   onToggleBehind,
   onRegroup,
   regrouping = false,
+  onReplace,
+  onJoin,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [other, setOther] = useState('');
+  // What is chosen on the timeline or on the video is brought into view here
+  useEffect(() => { if (selectedCaptionId) document.getElementById(`caption-${selectedCaptionId}`)?.scrollIntoView({ block: 'nearest' }); }, [selectedCaptionId]);
 
   const safeCaptions = Array.isArray(captions) ? captions : [];
 
@@ -79,7 +84,7 @@ export default function CaptionsPanel({
         <div className="relative">
           <input
             type="text"
-            placeholder="Search captions..."
+            placeholder="Find a word" aria-label="Find a word in the captions"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-slate-800/70 border border-slate-700/60 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
@@ -88,6 +93,12 @@ export default function CaptionsPanel({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
         </div>
+        {searchTerm.trim() && (
+          <form onSubmit={(e) => { e.preventDefault(); onReplace(searchTerm.trim(), other.trim()); setSearchTerm(other.trim()); setOther(''); }} className="mt-1.5 flex gap-1.5">
+            <input value={other} onChange={(e) => setOther(e.target.value)} placeholder="Write instead" aria-label="Write this instead" className="flex-1 min-w-0 bg-slate-800/70 border border-slate-700/60 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500" />
+            <button type="submit" disabled={!other.trim() || !filteredCaptions.length} className="px-2.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-40">Replace all</button>
+          </form>
+        )}
       </div>
 
       {/* Caption List */}
@@ -99,6 +110,7 @@ export default function CaptionsPanel({
           return (
             <div
               key={cap.id}
+              id={`caption-${cap.id}`}
               onClick={() => onSelectCaption(cap.id, cap.start)}
               className={`p-3 rounded-xl border transition-all cursor-pointer ${
                 isCurrentlyActive
@@ -109,7 +121,7 @@ export default function CaptionsPanel({
               }`}
             >
               {/* Top metadata row with precise timing nudge controls */}
-              <div className="flex items-center justify-between mb-2 text-[11px] text-slate-400 font-mono">
+              <div className="flex flex-wrap items-center justify-between gap-y-1 mb-2 text-[11px] text-slate-400 font-mono">
                 <div className="flex items-center gap-1.5">
                   <span
                     className={`w-5 h-5 rounded-md font-bold flex items-center justify-center text-[10px] ${
@@ -175,6 +187,7 @@ export default function CaptionsPanel({
                 </div>
 
                 <div className="flex items-center gap-1">
+                  <button onClick={(e) => { e.stopPropagation(); onJoin(cap.id); }} title="Join with the next caption" className="px-1.5 py-0.5 rounded font-sans font-semibold cursor-pointer text-slate-400 hover:text-slate-100">Join</button>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

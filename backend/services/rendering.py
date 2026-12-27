@@ -17,7 +17,7 @@ from functools import partial
 
 from PIL import Image, ImageDraw, ImageFont
 
-from services import host
+from services import host, stop
 from services.audio import get_ffmpeg_bin, get_video_info
 from services import kinetic, lanes
 from services.fonts import read_face, resolve_face
@@ -687,6 +687,9 @@ def render_difference_blend_video(
             composite_difference(frame, rgb, alpha,
                                  pos_x - tw // 2, seg["y"] - th // 2 + offset_y, opacity)
 
+        if frame_idx % 10 == 0 and stop.stopped():
+            with stop.tidy(proc, temp_raw_mp4):
+                stop.check()
         proc.stdin.write(frame.tobytes())
         frame_idx += 1
 
@@ -807,6 +810,13 @@ def _render_captions(
         finally:
             if os.path.exists(under):
                 os.remove(under)
+    own = [c for c in captions if isinstance(c.get("style"), dict)]
+    if own and (style_config.get("renderer") == "negative" or style_config.get("mixBlendMode") == "difference"):
+        under = _render_captions(video_path, [c for c in captions if c not in own], style_config, output_dir, crf=14, progress=progress and (lambda f: progress(f / 2)))
+        try:
+            return _render_captions(under, own, {**style_config, "renderer": "dom", "mixBlendMode": "normal"}, output_dir, resolution, crf, progress and (lambda f: progress(0.5 + f / 2)))
+        finally:
+            os.remove(under)
     if style_config.get("renderer") == "negative":
         from services.negative_text import render_negative_text_video
         return render_negative_text_video(
@@ -826,12 +836,25 @@ def _render_captions(
     v_info = get_video_info(video_path)
     vid_w = int(v_info.get("width", 1080))
     vid_h = int(v_info.get("height", 1920))
-    draw = kinetic.ass_script if kinetic.is_kinetic(style_config) else partial(_ass_script, fps=float(v_info.get("fps", 30) or 30))
     script = None
-    for line, own in lanes.by_line(captions) or [(0, captions)]:
-        part = draw(own, lanes.lifted(style_config, line), vid_w, vid_h)
-        script = part if script is None else script.rstrip("\n") + "\n" + "\n".join(x for x in part.splitlines() if x.startswith("Dialogue:"))
+    for n, (look, own) in enumerate(lanes.by_line(captions, style_config) or [(style_config, captions)]):
+        look = look if look is style_config else tamil_safe_style(look, own)
+        draw = kinetic.ass_script if kinetic.is_kinetic(look) else partial(_ass_script, fps=float(v_info.get("fps", 30) or 30))
+        script = _joined(script, draw(own, look, vid_w, vid_h), n)
     return _burn(video_path, script, v_info, output_dir, resolution, crf, progress, placed, matte)
+
+
+def _joined(script, part, n):
+    """Two subtitle files as one. The styles of the second get names of their own, for they can look different."""
+    if script is None:
+        return part
+    part = re.sub(r"^Style: (\w+)", rf"Style: \g<1>x{n}", part, flags=re.M)
+    part = re.sub(r"^(Dialogue: [^,]*,[^,]*,[^,]*,)(\w+)", rf"\g<1>\g<2>x{n}", part, flags=re.M)
+    part = re.sub(r"\\r(HiBox|Default|ShadowSoft|GlowOuter|GlowInner|K)\b", rf"\\r\g<1>x{n}", part)
+    head, events = script.split("[Events]", 1)
+    styles = "\n".join(x for x in part.splitlines() if x.startswith("Style:"))
+    lines = "\n".join(x for x in part.splitlines() if x.startswith("Dialogue:"))
+    return f"{head.rstrip()}\n{styles}\n\n[Events]{events.rstrip()}\n{lines}"
 
 
 def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
@@ -1338,10 +1361,11 @@ def _burn(video_path, script, v_info, output_dir, resolution, crf, progress, pla
     def encode(vf):
         with open(ass_path + ".log", "w+", encoding="utf-8", errors="ignore") as log:
             proc = subprocess.Popen(build_cmd(vf), stdout=subprocess.PIPE, stderr=log, text=True)
-            for line in proc.stdout:
-                if progress and line.startswith("out_time_us=") and line[12:].strip().isdigit():
-                    progress(min(1.0, int(line[12:]) / 1e6 / max(0.1, v_info.get("duration") or 0.1)))
-            code = proc.wait()
+            with stop.tidy(proc, output_mp4_path):
+                for line in proc.stdout:
+                    if progress and line.startswith("out_time_us=") and line[12:].strip().isdigit():
+                        progress(min(1.0, int(line[12:]) / 1e6 / max(0.1, v_info.get("duration") or 0.1)))
+                code = proc.wait()
             log.seek(0)
             detail = log.read()[-800:]
         os.remove(ass_path + ".log")
