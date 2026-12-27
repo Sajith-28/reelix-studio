@@ -446,11 +446,15 @@ def _process(report, job_id, source, filename, spoken, target, settings, keyterm
     p["segments"] = _segments(p)
     tmap = roughcut.TimeMap(p["segments"], float(fps))
     report("Writing captions", 0.7)
-    cards, warn2 = cap.build(words, tmap, target, p["language"])
+    cards, warn2 = cap.build(words, tmap, target, p["language"], asked=not client)  # a client edit shows titles instead
     p["captions"] = cap.finish(cards, tmap.duration)
     if client:
+        from services import title_looks
         report("Planning the titles", 0.72)
         p["plan"], p["options"], plan_note = studio.make_plan(p, tmap)
+        look = (settings or {}).get("title_look")
+        if look in title_looks.LOOKS:
+            p["options"]["look"] = look
         warn2 = " ".join(x for x in (warn2, plan_note) if x) or None
     _render(p, report, 0.75, 1.0)
     save(p)
@@ -464,6 +468,13 @@ def _detect(p):
     p["cuts"] = roughcut.finalize_cuts(
         roughcut.silence_cuts(db, p["words"], fps, duration, p["settings"])
         + roughcut.mistake_cuts(p["mistakes"], p["words"], db, duration, p["settings"]), p["cuts"])
+
+
+def regroup(report, job_id, cards):
+    """The editor's captions grouped by meaning. Nothing is saved here: the editor shows them and can take them back."""
+    report("Reading the talk", 0.3)
+    p = load(job_id)
+    return {"captions": cap.regroup(cards, p["words"])}
 
 
 def recut(report, job_id, cards, enabled, overrides, settings):

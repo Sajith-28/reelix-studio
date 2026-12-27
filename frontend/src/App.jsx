@@ -847,6 +847,23 @@ export default function App() {
     setProject({ ...project, captions: updated });
   };
 
+  // Captions of whole thoughts instead of a fixed number of words. Ctrl + Z brings the old ones back.
+  const [regrouping, setRegrouping] = useState(false);
+  const handleRegroup = async () => {
+    if (!project || regrouping) return;
+    setRegrouping(true);
+    try {
+      const { captions } = await runJob('/api/regroup', { job_id: project.job_id, captions: project.captions }, () => {});
+      setProject((p) => (p?.job_id === project.job_id ? { ...p, captions } : p));
+      setSelectedCaptionId(null);
+      setSaid({ text: 'Captions grouped by meaning' });
+    } catch (err) {
+      setCutError(err.message);
+    } finally {
+      setRegrouping(false);
+    }
+  };
+
   // AI Magic: Auto-Split Long Lines (> 3 words) into snappy Reels
   const handleAutoSplitLong = () => {
     if (!project) return;
@@ -1026,6 +1043,8 @@ export default function App() {
           />
         ) : (
         <CaptionsPanel
+          onRegroup={handleRegroup}
+          regrouping={regrouping}
           captions={project.captions}
           selectedCaptionId={selectedCaptionId}
           selectedWord={selectedWord}
@@ -1134,6 +1153,8 @@ export default function App() {
           onApplyTemplate={(tpl) => setStyleConfig((prev) => ({ ...prev, ...tpl }))}
           onAutoHighlightAll={handleAutoHighlightAll}
           onAutoSplitLong={handleAutoSplitLong}
+          onRegroup={handleRegroup}
+          regrouping={regrouping}
           onUppercaseAll={handleUppercaseAll}
           roto={{
             count: project.captions.filter((c) => c.behind).length,

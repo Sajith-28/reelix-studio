@@ -316,6 +316,17 @@ def recut(req: RecutRequest):
     return {"job": jobs.start(pipeline.recut, req.job_id, req.captions, req.enabled, req.overrides, req.settings)}
 
 
+class RegroupRequest(BaseModel):
+    job_id: str
+    captions: list
+
+
+@app.post("/api/regroup")
+def regroup(req: RegroupRequest):
+    """Groups existing captions by meaning. Returns {"job"}; its result is {"captions"}."""
+    return {"job": jobs.start(pipeline.regroup, req.job_id, req.captions)}
+
+
 @app.get("/api/clients")
 def list_clients():
     return clients.all_clients()
@@ -333,6 +344,30 @@ def client_render(req: ClientRender):
     """Saves the title plan and renders the client edit: a quick draft for the editor, or the full export."""
     full = req.quality in ("full", "4k")
     return {"job": jobs.start(pipeline.client_render, req.job_id, req.plan, req.options, full, EXPORTS_DIR if full else UPLOADS_DIR, req.quality)}
+
+
+@app.get("/api/clients/{client}/looks")
+def client_looks(client: str):
+    """The looks a client's titles can wear; the first one is the client's own."""
+    from services import title_looks
+    try:
+        clients.load(client)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return title_looks.names()
+
+
+@app.get("/api/clients/{client}/looks/{name}.png")
+def client_look(client: str, name: str):
+    """What a look looks like, drawn by the exporter itself."""
+    from services import compositor, title_looks
+    if name not in title_looks.LOOKS:
+        raise HTTPException(status_code=404, detail="Unknown look.")
+    try:
+        data = compositor.look_card(client, name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return Response(data, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
 
 
 @app.get("/api/clients/{client}/fonts")

@@ -23,6 +23,8 @@ export default function CaptionsPanel({
   onTrimStart,
   onTrimEnd,
   onToggleBehind,
+  onRegroup,
+  regrouping = false,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -63,6 +65,13 @@ export default function CaptionsPanel({
             <span>+</span> Add Line
           </button>
         </div>
+      </div>
+
+      <div className="px-3 pt-2.5">
+        <button type="button" onClick={onRegroup} disabled={regrouping || !safeCaptions.length} title="Puts every complete thought on the screen as one caption. Ctrl + Z takes it back."
+          className="w-full py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 cursor-pointer disabled:opacity-60 disabled:cursor-wait">
+          {regrouping ? 'Reading the sentences...' : 'Group captions by meaning'}
+        </button>
       </div>
 
       {/* Search Input */}

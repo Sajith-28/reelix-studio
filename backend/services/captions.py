@@ -3,8 +3,20 @@
 import json
 import re
 
-from services.llm import ask_json
+from services.llm import _ask_groq, ask_json
 from services.tanglish import has_tamil, romanize
+
+MOST_WORDS, MOST_CHARS, ROOM = 7, 44, 60  # ROOM: the most letters when the thought needs them; what one frame may hold; the player lays it out in two or three rows
+# Words that lean on the next one: a caption must not end with them …
+LEANS_ON = set("""oru intha indha antha andha entha endha enga engal enna en un unga avanga romba konjam niraiya nalla nallaa ellaa ella ovvoru innum adhe athe athae
+    first second third old new best more very most so and or but the a an of to in on at for with from by my your our his her their this that these those is are was were be
+    can will would should not no if when because than then as ஒரு இந்த அந்த எந்த ரொம்ப கொஞ்சம் நிறைய எல்லா நல்ல என் உன் எங்க உங்க அதே ஒவ்வொரு""".split())
+# … nor may the next one begin with these, which complete the word before them.
+COMPLETES = re.compile(r"^(iruk|irukk|irund|irunth|irunt|illa|pann|pand|panr|pannr|maath|maadh|madhi|mathi|vanthu|vandhu|thaan|dhaan|than$|dhan$|kooda|koodaa|mattum|maari|aagum|aaguthu|aachu|"
+                       r"poguthu|pogudhu|pochu|solr|sonn|mudiy|venum|vendum|kuduk|kudut|pottiru|vachi|kitta|oda$|kaaga|varaikkum|la$|ku$|kku$|nu$|gb$|tb$|rs$|rupees$|percent$|இரு|இல்ல|பண்|மாதிரி|வந்து|தான்|கூட|மட்டும்|முடி|வேணும்|குடு)", re.I)
+# Finite verbs and closing words: a thought ends here
+CLOSES = re.compile(r"(irukku|iruku|irukkum|irukkaanga|irukanga|irunthathu|irundhuchu|irundhadhu|irunthuchu|aanga|raanga|kkom|kirom|rom|nom|ttom|ttaanga|chu|poguthu|pogudhu|illa|illai|vanthu|vandhu|mudiyum|venum|vendum|"
+                    r"இருக்கு|இருக்காங்க|இருந்தது|றாங்க|ட்டோம்|ச்சு|க்கோம்|இல்ல)$", re.I)
 
 LOOSE_ENDINGS = {"oda", "ode", "kku", "ku", "la", "nnu", "nu"}  # Tamil endings the recogniser sometimes splits off
 
@@ -46,6 +58,7 @@ def timed_words(words, tmap, target):
         for k, p in enumerate(pieces):
             d = (e - s) * len(p) / total
             out.append({"word": p, "start": s, "end": s + d, "wid": i, "key": bool(w.get("key")),
+                        "soft": k == len(pieces) - 1 and bool(re.search(r"[,;:–—]$", w["text"].strip())),
                         "stop": k == len(pieces) - 1 and bool(re.search(r"[.?!।]$", w["text"].strip()) or re.search(r"[.?!]$", shown.strip()))})
             s += d
     return out
@@ -68,19 +81,34 @@ def phrases(timed, words, pause=0.55):
     return out
 
 
-def balanced(words, max_words=3, max_chars=24):
+def balanced(words, max_words=MOST_WORDS, max_chars=MOST_CHARS):
     """
-    Splits a phrase into cards that read at a glance: at most `max_words`, about `max_chars` wide, evenly
-    filled, and without a lone short word left over ("work / aagum" becomes "important-aa / work aagum").
+    Splits a phrase into cards that each say something, without asking anyone: a card ends where a verb or a comma closes a
+    thought, never between words that belong together, and nothing is left standing alone.
     """
     n = len(words)
-    best = [0.0] + [None] * n  # cheapest layout of the first k words, and where its last card starts
-    start = [0] * (n + 1)
+
+    def ending(k):
+        """What it costs to end a card after word k."""
+        if k >= n:
+            return 0.0
+        last, nxt = words[k - 1], words[k]
+        cost = 2.4
+        if last.get("soft"):
+            cost -= 2.2
+        if CLOSES.search(last["word"]):
+            cost -= 1.8
+        if last["word"].lower().strip("-") in LEANS_ON or re.fullmatch(r"\d+", last["word"]):
+            cost += 3.0
+        if COMPLETES.match(nxt["word"]):
+            cost += 3.0
+        return cost
+    best, start = [0.0] + [None] * n, [0] * (n + 1)  # cheapest layout of the first k words, and where its last card starts
     for k in range(1, n + 1):
         for a in range(max(0, k - max_words), k):
-            chars = sum(len(w["word"]) + 1 for w in words[a:k]) - 1
-            cost = best[a] + 2.0 + 0.6 * (max_words - (k - a))
-            cost += 1.5 * max(0, chars - max_chars) if k - a > 1 else (3.0 if chars < 9 and n > 1 else 0.6)
+            size, chars = k - a, sum(len(w["word"]) + 1 for w in words[a:k]) - 1
+            cost = best[a] + ending(k) + {1: 2.6 if chars < 12 else 1.4, 2: 0.7, 7: 0.8}.get(size, 0.0)
+            cost += 1.5 * max(0, chars - max_chars) if size > 1 else 0
             if best[k] is None or cost < best[k]:
                 best[k], start[k] = cost, a
     cards, k = [], n
@@ -88,6 +116,124 @@ def balanced(words, max_words=3, max_chars=24):
         cards.append(words[start[k]:k])
         k = start[k]
     return cards[::-1]
+
+
+ASK = """Cut this talk from an Instagram Reel into on-screen captions. It is Tamil written in English letters, mixed with English. Each caption is shown alone on the screen, so each one must carry a complete little thought.
+
+Rules
+1. Every caption has 2 to 7 words. Count them. A sentence of up to 7 words stays whole.
+2. A longer sentence is cut into several captions where a speaker would breathe: after a clause, after "who/where/when", after an item of a list.
+3. Words that belong together stay together: adjective + noun (old age people-kkum), noun + verb (jump panrathu, enjoy pannittu irukkaanga), number + unit, names, "first day maathiri".
+4. Never end a caption on a word that points to the next one (intha, oru, romba, ellaa, enga, adult ...), and never start one with the leftover of the previous thought.
+5. Copy every word exactly, in order. Add nothing, leave nothing out, correct nothing.
+
+Example
+Talk: naanga innaikku new shop ku vanthirukkom inga ellaa models um kammi vilaiyila kidaikkuthu neenga oru vaatti vanthu paarunga.
+{"captions": ["naanga innaikku new shop ku vanthirukkom", "inga ellaa models um", "kammi vilaiyila kidaikkuthu", "neenga oru vaatti vanthu paarunga"]}
+
+Return only JSON like the example.
+
+Talk: """
+
+
+def _asked(words):
+    """Numbers of the words that end a thought, from an AI that reads the talk; None when no answer can be trusted."""
+    bare = lambda t: re.sub(r"[^\w\u0B80-\u0BFF]", "", t).lower()  # noqa: E731
+    prompt = ASK + " ".join(w["word"] + ("." if w["stop"] else "," if w.get("soft") else "") for w in words)
+    # Groq answers in seconds and leaves the few daily Gemini requests for finding mistakes in the recording.
+    for ask in (lambda: _ask_groq(prompt, []), lambda: ask_json(prompt, patience=10.0, quick=True)[0]):
+        got = (ask() or {}).get("captions")
+        if not isinstance(got, list):
+            continue
+        ends, seen = [], []
+        for line in got:
+            seen += [t for t in str(line).split() if bare(t)]
+            ends.append(len(seen) - 1)
+        # Its words only show where to cut. One word more or less and all the places after it would be wrong.
+        if len(seen) == len(words) and sum(bare(a) == bare(b["word"]) for a, b in zip(seen, words)) >= 0.95 * len(words):
+            return set(ends)
+    return None
+
+
+def by_meaning(timed, words, asked=True):
+    """
+    Cards of whole thoughts, the way a person would caption a reel: "old age people-kkum pudikkira maathiri irunthathu" stays
+    together instead of being cut after every third word. Without an answer from the AI the splitter above does it.
+    """
+    cards, groups, at = [], phrases(timed, words, 1.1), 0
+    while at < len(groups):
+        part, n = [], 0
+        while at < len(groups) and (not part or n + len(groups[at]) <= 240):  # a long talk is asked for in parts
+            part.append(groups[at])
+            n += len(groups[at])
+            at += 1
+        ends = _asked([w for g in part for w in g]) if asked and n > 3 else None
+        i = 0
+        for g in part:
+            card = []
+            for w in g:
+                card.append(w)
+                if ends is not None and i in ends and w is not g[-1]:
+                    cards.append(card)
+                    card = []
+                i += 1
+            cards.append(card)
+    out = []
+    for c in cards:
+        fits = len(c) <= MOST_WORDS and sum(len(w["word"]) + 1 for w in c) <= ROOM + 1
+        out += [c] if fits and (asked and len(c) > 1 or len(c) < 4) else balanced(c)
+    return _together(out)
+
+
+def _together(cards):
+    """A single small word joins its neighbour when both are part of one sentence and there is room."""
+    out = []
+    for c in cards:
+        if out and not out[-1][-1]["stop"] and (len(c) == 1 or len(out[-1]) == 1) and len(out[-1]) + len(c) <= MOST_WORDS and \
+                sum(len(w["word"]) + 1 for w in (*out[-1], *c)) <= MOST_CHARS and c[0]["start"] - out[-1][-1]["end"] < 0.5:
+            out[-1] = [*out[-1], *c]
+        else:
+            out.append(c)
+    return out
+
+
+def regroup(cards, words=None):
+    """Existing cards grouped again by meaning. Every word keeps its text, time and look; cards behind the person stay as they are."""
+    fixed = [c for c in cards if c.get("behind")]
+    timed = []
+    for c in cards:
+        if c.get("behind"):
+            continue
+        toks, own = (c.get("translated_text") or "").split(), c.get("words") or []
+        if len(own) != len(toks):  # retyped by hand: spread the words over the card
+            span = (c["end"] - c["start"]) / max(1, len(toks))
+            own = [{"start": c["start"] + i * span, "end": c["start"] + (i + 1) * span} for i in range(len(toks))]
+        keys = {k.lower() for k in c.get("keywords") or []}
+        for t, w in zip(toks, own):
+            spoken = words[w["wid"]]["text"].strip() if words and isinstance(w.get("wid"), int) and 0 <= w["wid"] < len(words) else t
+            timed.append({**w, "word": t, "key": re.sub(r"[^\w\u0B80-\u0BFF]", "", t).lower() in keys, "soft": spoken[-1:] in ",;:", "stop": spoken[-1:] in ".?!।"})
+    if not timed:
+        return cards
+    timed.sort(key=lambda w: w["start"])
+    for a, b in zip(timed, timed[1:]):
+        if a.get("wid") is not None and a.get("wid") == b.get("wid"):  # "thank you" can be one spoken word: only its last part ends anything
+            a["stop"] = a["soft"] = False
+    clock = [{"start": w["start"], "end": w["end"], "text": w["word"]} for w in timed]
+    own = [w.get("wid") for w in timed]
+    for i, w in enumerate(timed):
+        w["wid"] = i
+    out = []
+    for card in by_meaning(timed, clock):
+        made = _card(card, " ".join(w["word"] for w in card))
+        made["keywords"] = [re.sub(r"[^\w\u0B80-\u0BFF]", "", w["word"]) for w in card if w["key"]]  # every highlight stays
+        for w, full in zip(made["words"], card):
+            w.pop("wid", None)
+            if own[full["wid"]] is not None:
+                w["wid"] = own[full["wid"]]
+            if full.get("look"):
+                w["look"] = full["look"]
+        out.append(made)
+    return finish([*out, *({**c, "words": c.get("words") or []} for c in fixed)], max(c["end"] for c in cards))
 
 
 def _card(words, source):
@@ -112,22 +258,17 @@ def finish(cards, duration, hold=0.25):
     return cards
 
 
-def build(words, tmap, target, language, only=None, max_words=3):
-    """Cards for all kept words, or just the word indices in `only`. Returns (cards, warning)."""
+def build(words, tmap, target, language, only=None, asked=True):
+    """Cards for all kept words, or just the word indices in `only`. `asked`: let the AI find the thoughts. Returns (cards, warning)."""
     timed = timed_words(words, tmap, target if is_direct(target, language) else "Tamil")
     if only is not None:
         timed = [w for w in timed if w["wid"] in only]
-    groups = phrases(timed, words)
     if is_direct(target, language):
         return [_card(c, " ".join(words[i]["text"] for i in dict.fromkeys(w["wid"] for w in c)))
-                for g in groups for c in balanced(g, max_words)], None
+                for c in by_meaning(timed, words, asked and only is None)], None
 
     # Translation: keep phrases short enough that the subtitle stays in step with the voice.
-    units = []
-    for g in groups:
-        parts = -(-len(g) // 9)
-        size = -(-len(g) // parts)
-        units += [g[i:i + size] for i in range(0, len(g), size)]
+    units = by_meaning(timed, words, asked and only is None)
     lines = {str(i): " ".join(w["word"] for w in u) for i, u in enumerate(units)}
     result, failed = {}, None
     keys = list(lines)
@@ -159,7 +300,7 @@ def build(words, tmap, target, language, only=None, max_words=3):
             timed_u.append({"word": t, "start": pos, "end": pos + d, "key": t.lower() == _tidy(key).lower()})
             pos += d
         source = " ".join(words[k]["text"] for k in dict.fromkeys(w["wid"] for w in u))
-        cards += [_card(c, source) for c in balanced(timed_u, max_words, 24)]
+        cards += [_card(c, source) for c in balanced(timed_u)]
     warning = f"{missing} line(s) could not be translated and are shown in Tanglish. {failed or ''}".strip() if missing else None
     return cards, warning
 

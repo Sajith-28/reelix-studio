@@ -123,10 +123,16 @@ def test_everything_cut_still_leaves_a_video():
 
 # ───────────── captions ─────────────
 
-def test_cards_are_balanced_and_split_on_pauses():
+@pytest.fixture(autouse=True)
+def no_ai_for_captions(monkeypatch):
+    monkeypatch.setattr(captions, "_ask_groq", lambda *a, **k: None)
+    monkeypatch.setattr(captions, "ask_json", lambda *a, **k: (None, "off"))
+
+
+def test_a_short_sentence_stays_whole_and_pauses_split():
     ws = said("one two three four") + W(("five", 3, 3.3))
     cards, _ = captions.build(ws, rc.TimeMap([(0, 150)], FPS), "English", "en")
-    assert [c["translated_text"] for c in cards] == ["one two", "three four", "five"]
+    assert [c["translated_text"] for c in cards] == ["one two three four", "five"]
 
 
 def test_tanglish_never_leaks_tamil_script():
@@ -138,7 +144,7 @@ def test_tanglish_never_leaks_tamil_script():
 
 
 def test_carry_over_keeps_edits_and_drops_cut_words():
-    ws = said("one two three four five six")
+    ws = said("one two three. four five six")
     old = rc.TimeMap([(0, 60)], FPS)
     cards = captions.finish(captions.build(ws, old, "English", "en")[0], old.duration)
     cards[0]["translated_text"] = "ONE 2 three"

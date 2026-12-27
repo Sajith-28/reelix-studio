@@ -10,6 +10,7 @@ import SavedProjects from './SavedProjects';
 import DropStage from './DropStage';
 import Logo from './Logo';
 import StyleChoice from './StyleChoice';
+import LookChoice from './LookChoice';
 import StudioCode from './StudioCode';
 import { apiFetch, connect, serverInfo } from '../lib/api';
 
@@ -39,6 +40,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
   const [keyterms, setKeyterms] = useState('');
   const [engines, setEngines] = useState(null);
   const [clients, setClients] = useState([]);
+  const [look, setLook] = useState(''); // of the client's titles; always starts with the client's own
   const [client, setClient] = useState(() => localStorage.getItem('reelix_client') || '');
   const [dragActive, setDragActive] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -90,7 +92,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
 
   const handleSubmit = () => {
     if (selectedFile) {
-      onUploadStart(selectedFile, spokenLang, targetLang, options, keyterms, clients.some((c) => c.id === client) ? client : '');
+      onUploadStart(selectedFile, spokenLang, targetLang, chosen && look ? { ...options, title_look: look } : options, keyterms, clients.some((c) => c.id === client) ? client : '');
     }
   };
 
@@ -139,6 +141,12 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
 
             {clients.length > 0 && (
               <StyleChoice clients={clients} value={chosen ? client : ''} onChange={(id) => { setClient(id); localStorage.setItem('reelix_client', id); }} />
+            )}
+            {chosen && (
+              <details className="mt-3 rounded-2xl border border-slate-700 bg-slate-950/40">
+                <summary className="px-4 py-3 text-sm font-bold text-slate-200 cursor-pointer">Title style <span className="font-medium text-slate-400">for {chosen.name}. The usual one is chosen; open to pick another.</span></summary>
+                <div className="px-3 pb-3"><LookChoice client={client} value={look} onChange={setLook} label="Title style" wide /></div>
+              </details>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.25fr] gap-3 mt-4">

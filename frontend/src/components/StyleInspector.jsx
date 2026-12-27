@@ -101,6 +101,8 @@ export default function StyleInspector({
   onApplyTemplate,
   onAutoHighlightAll,
   onAutoSplitLong,
+  onRegroup,
+  regrouping = false,
   onUppercaseAll,
   roto,
 }) {
@@ -726,13 +728,21 @@ export default function StyleInspector({
               </div>
             </div>
 
+            <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-xl">
+              <div className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-1">Captions by meaning</div>
+              <p className="text-xs text-slate-300 leading-relaxed">Shows each complete thought as one caption, up to 7 words, instead of cutting after every third word.</p>
+              <button type="button" onClick={onRegroup} disabled={regrouping} className="mt-2 w-full py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs cursor-pointer disabled:opacity-60 disabled:cursor-wait">
+                {regrouping ? 'Reading the sentences...' : 'Group captions by meaning'}
+              </button>
+            </div>
+
             <div className="bg-slate-800/60 border border-slate-700/60 p-3.5 rounded-xl space-y-3">
               <div>
                 <div className="text-xs font-bold text-amber-400 uppercase tracking-wider mb-1">
                   ✂️ Auto-Split Long Lines
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Splits any sentence with more than 3 words into fast 1-2 word Instagram Reels cards.
+                  For very fast videos: cuts captions of more than 3 words in half, without looking at the meaning.
                 </p>
                 <button
                   onClick={() => {

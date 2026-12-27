@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
-from services import clients, roto, stop, studio
+from services import clients, roto, stop, studio, title_looks
 from services.audio import get_ffmpeg_bin, get_video_info
 
 WHITE, LIME, RED, YELLOW, BLACK = (255, 255, 255), (182, 255, 72), (255, 34, 24), (252, 240, 0), (0, 0, 0)
@@ -65,8 +65,8 @@ class Line:
     With `only` = (first, last) just those letters are drawn, at the very place they have in the whole line.
     """
 
-    def __init__(self, font_path, text, size, fill, scale, *, shadow="soft", shear=0.0, tracking=0.0, only=None):
-        self.text, self.shadow, s = text, shadow, size * scale
+    def __init__(self, font_path, text, size, fill, scale, *, shadow="soft", shear=0.0, tracking=0.0, only=None, glow=None):
+        self.text, self.shadow, self.glow, s = text, shadow, glow, size * scale
         self.size = s
         font = ImageFont.truetype(font_path, max(6, int(round(s))))
         # Impact stands in for the client's Helvetica Inserat, which sets its letters closer and its words further apart.
@@ -112,7 +112,16 @@ class Line:
             self.col = np.stack([np.interp(t, steps, [c[i] for c in fill]) for i in range(3)], axis=1).astype(np.float32)[:, None, :]
         else:
             self.col = np.full((1, 1, 3), fill, np.float32)
-        self.ink, self.alpha = self._dress(m)
+        # Only the part around the letters is worked on: a single word of a long line needs a fraction of the line's sheet.
+        room = int(s * 0.5) + 6
+        xs = [(x, x + g.shape[1]) for _, x, _, g in self.letters] or [(0, 1)]
+        ys = [(y, y + g.shape[0]) for _, _, y, g in self.letters] or [(0, 1)]
+        self.view = (max(0, min(a for a, _ in xs) - room), max(0, min(a for a, _ in ys) - room), min(w, max(b for _, b in xs) + room), min(h, max(b for _, b in ys) + room))
+        x0, y0, x1, y1 = self.view
+        part = self._dress(m[y0:y1, x0:x1])
+        self.ink, self.alpha = np.zeros((h, w, 3), np.float32), np.zeros((h, w), np.float32)
+        self.ink[y0:y1, x0:x1], self.alpha[y0:y1, x0:x1] = part
+        self.part = (*part, x0, y0)
 
     @staticmethod
     def _drop(sheet, g, x, y):
@@ -140,8 +149,9 @@ class Line:
     def _dress(self, m):
         """Colour, edges and shadow for a coverage map, so letters on the move carry a true shadow of their own."""
         s, shadow = self.size, self.shadow
+        col = self.col if self.col.shape[0] == 1 else self.col[self.view[1]:self.view[3]]
         if shadow == "none":
-            return self.col * m[..., None], m
+            return col * m[..., None], m
         solid = None
         if shadow == "block":  # solid extrusion: outline plus a stack of offsets to the lower right
             n = max(2, int(round(s * 0.055)))
@@ -151,9 +161,12 @@ class Line:
         elif shadow == "hard":
             n, solid, dark = max(2, int(round(s * 0.04))), m, (74, 6, 8)
         if solid is not None:
-            body = solid.copy()
-            for k in range(1, n + 1):
-                np.maximum(body, np.roll(np.roll(solid, k, 0), k, 1), out=body)
+            body, reach = solid, 1
+            while reach < n + 1:  # twice as far with every step
+                step = min(reach, n + 1 - reach)
+                further = body.copy()
+                np.maximum(further[step:, step:], body[:-step, :-step], out=further[step:, step:])
+                body, reach = further, reach + step
         else:
             body, dark = m, BLACK
         # A crisp dark edge, a soft shadow close by and a wide shade: readable on a white shirt and calm on a dark one.
@@ -163,26 +176,34 @@ class Line:
         shade = 1 - (1 - near * 0.6) * (1 - soft * 0.42) * (1 - wide * 0.4)
         # Light from above: a bright upper edge and a darker lower one, inside the letters so that their shape stays the same.
         e = max(0.5, s * 0.012)
-        up, down = np.clip(m - self._moved(m, 0, e), 0, 1)[..., None], np.clip(m - self._moved(m, 0, -e), 0, 1)[..., None]
-        ink = self.col * m[..., None]
-        ink += (255 * m[..., None] - ink) * up * 0.7
-        ink *= 1 - 0.34 * down
+        up, down = cv2.subtract(m, self._moved(m, 0, e)), cv2.subtract(m, self._moved(m, 0, -e))
+        np.maximum(up, 0, out=up)
+        np.maximum(down, 0, out=down)
+        lit, deep = m * up * np.float32(0.7), 1 - np.float32(0.34) * down
+        ink = col * ((m - lit) * deep)[..., None]
+        ink += (np.float32(255) * lit * deep)[..., None]
         alpha = m
         if solid is not None:
             under = body * (1 - m)
-            ink, alpha = ink + np.array(dark, np.float32) * under[..., None], m + under
-        return ink.astype(np.float32), (alpha + shade * (1 - alpha)).astype(np.float32)
+            ink += np.array(dark, np.float32) * under[..., None]
+            alpha = m + under
+        if self.glow:  # coloured light around the letters, on top of their shade
+            light = (1 - (1 - self._haze(m, s * 0.045) * 0.7) * (1 - self._haze(m, s * 0.11) * 0.5)) * (1 - alpha)
+            ink += np.array(self.glow, np.float32) * light[..., None]
+            alpha = alpha + light
+        return ink.astype(np.float32, copy=False), (alpha + shade * (1 - alpha)).astype(np.float32, copy=False)
 
     def moment(self, t, left, pace=1.0):
         """
-        (ink, alpha) t seconds after the first letter sets off and `left` seconds before the line is gone. Letters follow
+        (ink, alpha, x, y) t seconds after the first letter sets off and `left` seconds before the line is gone. Letters follow
         each other: each one rises into place out of a slight blur, and lifts away again the same way at the end.
         """
         t, left, last = t / pace, left / pace, max(1, len(self.text) - 1)
         enter, leave = min(0.034, 0.32 / last), min(0.014, 0.14 / last)
         if t >= IN + enter * last and left >= OUT + leave * last:
-            return self.ink, self.alpha
-        m = np.zeros((self.h, self.w), np.float32)
+            return self.part
+        x0, y0, x1, y1 = self.view
+        m = np.zeros((y1 - y0, x1 - x0), np.float32)
         for i, x, y, g in self.letters:
             u, v = min(1.0, (t - enter * i) / IN), min(1.0, (left - leave * (last - i)) / OUT)
             if u <= 0 or v <= 0:
@@ -196,8 +217,8 @@ class Line:
             whole = math.floor(top)
             if top - whole > 0.02:  # between two pixels: without this slow motion would tremble
                 g = cv2.warpAffine(g, np.float32([[1, 0, 0], [0, 1, top - whole]]), (g.shape[1], g.shape[0] + 1), flags=cv2.INTER_LINEAR)
-            self._drop(m, g * np.float32(smooth(u / 0.5) * smooth(v / 0.85)), x, whole)
-        return self._dress(m)
+            self._drop(m, g * np.float32(smooth(u / 0.5) * smooth(v / 0.85)), x - x0, whole - y0)
+        return (*self._dress(m), x0, y0)
 
 
 class Layer:
@@ -276,6 +297,12 @@ def is_back(e):
     return bool(e.get("behind")) and e["type"] in studio.FRONT
 
 
+@lru_cache(maxsize=512)
+def _long(path, text):
+    """Width of a text at size 200."""
+    return ImageFont.truetype(path, 200).getlength(text)
+
+
 @lru_cache(maxsize=256)
 def _cap(path):
     """Height of a capital letter at size 200."""
@@ -289,8 +316,8 @@ def slot_of(e, key):
 
 
 @lru_cache(maxsize=64)
-def _lettering(font, text, size, fill, k, shadow, shear, tracking, only):
-    return Line(font, text, size, fill, k, shadow=shadow, shear=shear, tracking=tracking, only=only)
+def _lettering(font, text, size, fill, k, shadow, shear, tracking, only, glow=None):
+    return Line(font, text, size, fill, k, shadow=shadow, shear=shear, tracking=tracking, only=only, glow=glow)
 
 
 def parts_of(e):
@@ -440,8 +467,8 @@ class Studio:
         return _file(path, os.path.getmtime(path), int(self.W * width))
 
     # ── text blocks ──
-    def line(self, role, text, size, fill, shadow="soft", shear=0.0, tracking=0.0, only=None):
-        return _lettering(self.font[role], text, size, fill, self.k, shadow, shear, tracking, only)
+    def line(self, role, text, size, fill, shadow="soft", shear=0.0, tracking=0.0, only=None, glow=None):
+        return _lettering(self.font[role], text, size, fill, self.k, shadow, shear, tracking, only, glow)
 
     @lru_cache(maxsize=256)
     def fit(self, role, text, size, max_width):
@@ -464,15 +491,23 @@ class Studio:
 
     def lettering(self, e, key, name, role, text, size, fill, only, grow=1.0, **kw):
         """The line in the font the editor picked for it, else the one saved for this client, else the client's own style."""
-        parts = e.get("parts") or {}
-        pick = (parts.get(name) or {}).get("font") or (parts.get(key) or {}).get("font") or (self.pack.get("title_fonts") or {}).get(slot_of(e, key))
+        parts, look = e.get("parts") or {}, title_looks.LOOKS[title_looks.chosen(e, self.o)]
+        pick = (parts.get(name) or {}).get("font") or (parts.get(key) or {}).get("font") or (
+            look[title_looks.KIND[role]] if look else (self.pack.get("title_fonts") or {}).get(slot_of(e, key)))
         path = clients.font_file(self.pack, pick)
+        if look:
+            fill = look["fills"].get({SNOW: "lead", LEAF: "accent", FLAME: "alert", SUN: "tech", PALE: "spec", GOLD: "spec"}.get(fill), fill)
+            kw = {**kw, "shadow": look["shadow"] or ("soft" if kw.get("shadow") == "block" else kw.get("shadow", "soft")), "glow": look["glow"] if fill in (look["fills"]["accent"], look["fills"]["tech"]) else None}
+            if title_looks.KIND[role] != "lead":
+                size *= min(look["big"], 1.08) if key.startswith("line") else look["big"]  # narrow letters may be taller, unless lines stand close
+            if title_looks.KIND[role] in look["caps"]:
+                text = text.upper()
         if not path:
             return self.make(role, text, size * grow, fill, only=only, **kw)
         # Same height of capitals as the font it replaces, and never wider than the picture allows.
         size *= _cap(self.font[role]) / _cap(path)
-        size = min(size, 200 * 940 / max(1.0, ImageFont.truetype(path, 200).getlength(text)))
-        return _lettering(path, text, round(size * grow * self.grow, 1), fill, self.k, kw.get("shadow", "soft"), 0.0, 0.0, only)
+        size = min(size, 200 * 940 / max(1.0, _long(path, text)))
+        return _lettering(path, text, round(size * grow * self.grow, 1), fill, self.k, kw.get("shadow", "soft"), 0.0, 0.0, only, kw.get("glow"))
 
     def put(self, frame, e, key, role, text, size, fill, base=0.0, cx=0.5, at=None, wait=0.0, climb=False, **kw):
         """
@@ -507,8 +542,8 @@ class Studio:
             if climb:
                 self.turned(frame, float(q.get("rot") or 0), mx, my, lambda f, ln=ln, px=px, py=py: self.climb(f, ln, px, py, t, left))
             else:
-                ink, alpha = ln.moment(t, left, self.pace)
-                self.turned(frame, float(q.get("rot") or 0), mx, my, lambda f, a=ink, b=alpha, px=px, py=py: paint(f, a, b, px, py))
+                ink, alpha, ox, oy = ln.moment(t, left, self.pace)
+                self.turned(frame, float(q.get("rot") or 0), mx, my, lambda f, a=ink, b=alpha, px=px + ox, py=py + oy: paint(f, a, b, px, py))
 
     def climb(self, frame, line, x, y, t, left):
         """Climbs out from behind an invisible edge; leaves with a soft wipe to the right."""
@@ -532,7 +567,8 @@ class Studio:
             top, bottom, red, rise = e.get("top") or "", e.get("bottom") or "", e.get("red"), bool(e.get("rise"))
             role = "ThinSerif" if e.get("thin") else "Italic"
             size = self.fit(role, bottom, 184 if e.get("thin") else 162, 890)
-            lead = 0.55 * size * self.k
+            look = title_looks.LOOKS[title_looks.chosen(e, self.o)]
+            lead = (0.55 + (look["apart"] if look else 0)) * size * self.k  # upright letters do not tuck under the line above
             low = 0.755 * H + lead * 0.5 + size * self.k * 0.2
             self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead, shadow="hard" if red else "soft", climb=rise)
             self.put(frame, e, "bottom", role, bottom, size, LEAF, low, wait=(0.07 if rise else 0.14) * self.pace, climb=rise)
@@ -1164,6 +1200,18 @@ def _animate(st, e, part, first, last, fps, resting_only=False):
                               "cells": [[sx, sy, a.shape[1], a.shape[0], cx, cy] for (_, a, cx, cy), (sx, sy) in zip(cells, spots)]}
 
 
+@lru_cache(maxsize=64)
+def look_card(client, name):
+    """A small picture of a look for the buttons that choose it: a two-line title on nothing."""
+    pack = clients.load(client)
+    st = Studio(pack, {"look": name}, 540, 960, 30.0, 3.0)
+    layer = Layer(st.W, st.H)
+    st.title(layer, {"id": "x", "type": "pair", "top": "Namma Store", "bottom": "Super Offer", "start": 0.0, "end": 2.4}, 1.4)
+    ink, alpha, *_ = layer.cut()
+    rows, cols = np.flatnonzero(alpha.max(axis=1) > 0.03), np.flatnonzero(alpha.max(axis=0) > 0.03)
+    return _png(ink[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1], alpha[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1])
+
+
 def _name(*parts):
     return hashlib.md5(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
@@ -1201,6 +1249,7 @@ def layers(p, video, tmap, quick=False):
             item["spoken"] = e.get("spoken")
         else:
             look = {k: e.get(k) for k in ("type", "top", "bottom", "text", "thin", "red", "rise", "size", "split")}
+            look["style"] = title_looks.chosen(e, st.o)
             look["place"] = st.anchor(e)  # the only thing "behind" changes about the lettering itself
             lines = [(ln["text"], round(ln["at"] - e["start"], 3)) for ln in e.get("lines") or []]
             item["parts"] = []

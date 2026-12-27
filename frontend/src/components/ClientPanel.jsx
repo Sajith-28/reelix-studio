@@ -9,6 +9,7 @@ import { canSplit, linesOf, piecesOf, splitLine, textOf, retype } from '../lib/c
 import { slotName, slotOf, withFont } from './ClientStage';
 import ClipTrimmer from './ClipTrimmer';
 import FontMenu from './FontMenu';
+import LookChoice, { OWN_LOOK } from './LookChoice';
 
 const KINDS = {
   pair: 'Two-line title', accent: 'Lime title', price: 'Price jump', model: 'Model name', specs: 'Specs', best: 'Gold title',
@@ -96,6 +97,12 @@ export default function ClientPanel({ project, plan, options, times, selected, o
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <details className="rounded-xl border border-slate-700 bg-slate-950/40" open>
+          <summary className="px-3 py-2.5 text-sm font-bold text-slate-100 cursor-pointer">Title style for all titles</summary>
+          <div className="px-2.5 pb-2.5 max-h-72 overflow-y-auto">
+            <LookChoice client={project.client} value={options.look} onChange={(look) => onOptions({ ...options, look: look || OWN_LOOK })} label="Title style for all titles" />
+          </div>
+        </details>
         {error && <p role="alert" className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">{error}</p>}
         {missing > 0 && <p className="text-xs text-amber-200">{missing} picture{missing > 1 ? 's' : ''} still empty. Empty pictures are left out.</p>}
         {sorted.map((e) => {
@@ -165,6 +172,15 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                   })}
                   {e.type !== 'media' && e.type !== 'follow' && linesOf(e).some((l) => canSplit(e, l)) && (
                     <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word. Shift + click on the video picks more words.</p>
+                  )}
+                  {e.type !== 'media' && e.type !== 'follow' && (
+                    <details className="rounded-xl border border-slate-700 bg-slate-950/40">
+                      <summary className="px-3 py-2 text-xs font-bold text-slate-200 cursor-pointer">Style of only this title</summary>
+                      <div className="px-2 pb-2 max-h-64 overflow-y-auto">
+                        <LookChoice client={project.client} value={e.look} inherit label="Style of only this title"
+                          onChange={(look) => change(e.id, { look: look || null, ...(e.parts ? { parts: Object.fromEntries(Object.entries(e.parts).map(([k, q]) => [k, { ...q, font: null }])) } : {}) })} />
+                      </div>
+                    </details>
                   )}
                   {(e.type === 'media' ? e.layout === 'card' : e.type !== 'follow') && (
                     <label className="flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
