@@ -17,6 +17,7 @@ import ClientStage from './components/ClientStage';
 import ClientPanel from './components/ClientPanel';
 import RoughCutPanel from './components/RoughCutPanel';
 import { apiFetch, discardProject, resolveMediaUrl, runJob, stayAwake } from './lib/api';
+import { askToNotify, notify } from './lib/notify';
 import { cleanWord, splitCaption, splitWords, withText } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { isBlank, layersKey, onlyPart, retype } from './lib/clientStage';
@@ -458,6 +459,7 @@ export default function App() {
   const handleUploadStart = async (file, spokenLang, targetLang, settings, keyterms, client = '') => {
     const { signal } = cancelling.current = new AbortController();
     let made = null;
+    askToNotify(); // asked here, because browsers only allow it right after a click
     setIsProcessingUpload(true);
     setUploadError(null);
     setUploadJob({ stage: 'Uploading', progress: 0 });
@@ -478,12 +480,17 @@ export default function App() {
       }
       if (signal.aborted) throw new DOMException('Cancelled.', 'AbortError');
       openProject(data);
-      setProjectName(file.name.replace(/\.[^/.]+$/, ''));
+      const title = file.name.replace(/\.[^/.]+$/, '');
+      setProjectName(title);
+      notify('Your video is ready', `${title} is cut and open in the editor. Click to check it.`);
       setCurrentTime(0);
       setLeftTab('cuts');
       setSelectedCaptionId(data.captions[0]?.id ?? null);
     } catch (err) {
-      if (err.name !== 'AbortError') setUploadError(err.message || 'Video processing failed.');
+      if (err.name !== 'AbortError') {
+        setUploadError(err.message || 'Video processing failed.');
+        notify('Your video could not be finished', err.message || 'Click to see what happened.');
+      }
       else if (made) discardProject(made);
     } finally {
       setIsProcessingUpload(false);
@@ -890,12 +897,14 @@ export default function App() {
       if (isClient) {
         const out = await runJob('/api/client-render', { job_id: project.job_id, plan: project.plan, options: project.options, quality: resolution === '4k' ? '4k' : 'full' }, setExportJob);
         setExportedVideoUrl(resolveMediaUrl(out.url));
+        notify('Your export is ready', `${projectName} is finished. Click to download it.`);
         return;
       }
       const data = await runJob('/api/export-video', {
         video_url: project.server_video_url || project.video_url, captions: project.captions, style: styleConfig, resolution,
       }, setExportJob);
       setExportedVideoUrl(resolveMediaUrl(data.export_url));
+      notify('Your export is ready', `${projectName} is finished. Click to download it.`);
     } catch (err) {
       alert(err.message || 'Video export failed.');
     } finally {

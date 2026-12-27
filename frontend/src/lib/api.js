@@ -1,3 +1,5 @@
+import { steadyWait } from './notify';
+
 export const cleanUrl = (url) => {
   if (!url) return '';
   return url.trim().replace(/[)\]};:,'"\s]+$/, '').replace(/\/$/, '');
@@ -268,7 +270,7 @@ export async function runJob(path, body, onProgress, signal) {
   const began = Date.now();
   for (;;) {
     // Quick answers for quick jobs; on long ones the server needs its strength for the video.
-    await unless(signal, wait(Date.now() - began > 15000 ? 1500 : 400));
+    await unless(signal, steadyWait(Date.now() - began > 15000 ? 1500 : 400));
     let job;
     if (studio && Date.now() - kept > 4 * 60000) {
       kept = Date.now();

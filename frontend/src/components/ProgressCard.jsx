@@ -1,5 +1,6 @@
 /** Real progress of a backend job: stage text, bar and elapsed time. */
 import { useEffect, useState } from 'react';
+import NotifyHint from './NotifyHint';
 
 export default function ProgressCard({ title, stage, progress = 0, onCancel }) {
   const [seconds, setSeconds] = useState(0);
@@ -30,6 +31,7 @@ export default function ProgressCard({ title, stage, progress = 0, onCancel }) {
           </button>
         )}
       </div>
+      {onCancel && <NotifyHint />}
     </div>
   );
 }
