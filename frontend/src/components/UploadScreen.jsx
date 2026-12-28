@@ -3,7 +3,7 @@
  * Polished studio dropzone with target language selection, stage indicators, and backend connectivity manager
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import ProgressCard from './ProgressCard';
 import BackendSettingsModal from './BackendSettingsModal';
 import SavedProjects from './SavedProjects';
@@ -14,7 +14,7 @@ import LookChoice from './LookChoice';
 import StudioCode from './StudioCode';
 import VideosLeft from './VideosLeft';
 import { goHome } from '../lib/route';
-import { apiFetch, connect, serverInfo, signedIn, signOut, whoAmI } from '../lib/api';
+import { apiFetch, connect, serverInfo, signedIn, signOut, stayAwake, studioAgain, whoAmI } from '../lib/api';
 
 const SPOKEN_LANGUAGES = ['Tamil', 'English', 'Hindi', 'Malayalam', 'Telugu', 'Kannada', 'Bengali'];
 const TARGET_LANGUAGES = [
@@ -61,6 +61,17 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
   useEffect(() => {
     refreshBackendHealth();
   }, []);
+
+  // Awake while somebody is here, and woken at once when they come back to this page
+  const atWork = useRef(isProcessing);
+  useEffect(() => { atWork.current = isProcessing; });
+  useEffect(() => stayAwake(() => { if (!atWork.current) refreshBackendHealth(); }), []); // a running job looks after itself
+  // On the backup server only because the studio did not wake in time: change over as soon as it does
+  useEffect(() => {
+    if (backendStatus !== 'online' || isProcessing || serverInfo().private || !serverInfo().hasPass) return undefined;
+    const timer = setInterval(async () => { if (!document.hidden && await studioAgain()) refreshBackendHealth(); }, 30000);
+    return () => clearInterval(timer);
+  }, [backendStatus, isProcessing]);
 
   // Never stay "offline": keep looking until the server is back.
   useEffect(() => {
@@ -122,7 +133,7 @@ export default function UploadScreen({ onUploadStart, onOpenSaved, onCancel, tit
           <span className="truncate">
             {backendStatus === 'online'
               ? serverInfo().private ? 'Online (private studio)' : 'Online'
-              : backendStatus === 'checking' ? 'Connecting, can take a minute' : 'Offline, tap to set up'}
+              : backendStatus === 'checking' ? serverInfo().hasPass ? 'Waking your studio…' : 'Connecting, can take a minute' : 'Offline, tap to set up'}
           </span>
         </button>
         </div>

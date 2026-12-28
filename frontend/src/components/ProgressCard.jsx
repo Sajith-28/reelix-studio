@@ -4,7 +4,7 @@ import FilmScene from './FilmScene';
 import NotifyHint from './NotifyHint';
 
 export function moodOf(stage = '') {
-  if (/upload/i.test(stage)) return 'upload';
+  if (/upload|waking/i.test(stage)) return 'upload';
   if (/title|caption|spelling/i.test(stage) && !/burn/i.test(stage)) return 'titles';
   if (/preview|person|draw|burn|behind|roto|open/i.test(stage)) return 'preview';
   if (/cut|silence|clip/i.test(stage)) return 'cut';

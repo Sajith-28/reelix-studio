@@ -26,19 +26,36 @@ async function ask(url) {
   }
 }
 
+const usedUp = (e) => /quota|limit|paused|exceed|402|429/i.test(`${e?.message} ${JSON.stringify(e?.json || '')}`);
+
+/** The machine, running. While it is still falling asleep (it saves its files then) it cannot be woken: that takes a moment and is waited for. */
+async function getUp(until) {
+  for (let odd = 0; ;) {
+    try {
+      return await Sandbox.get({ name: NAME, resume: true });
+    } catch (e) {
+      if (!/stopping|snapshotting/.test(`${e?.message} ${JSON.stringify(e?.json || '')}`)) odd += 1; // anything else is not cured by waiting long
+      if (usedUp(e) || odd > 2 || Date.now() > until) throw e;
+      console.warn('studio is not ready to wake yet:', e?.message);
+      await wait(2000);
+    }
+  }
+}
+
 async function wake(pass, fresh) {
-  let box = await Sandbox.get({ name: NAME, resume: true });
+  const latest = Date.now() + 108000; // the website waits two minutes at most
+  let box = await getUp(latest - 30000);
   let url = box.domain(PORT);
   const age = () => Date.now() - new Date(box.currentSession().startedAt || box.currentSession().createdAt).getTime();
   // A session ends after 45 minutes. Before a long job starts, an old one with nothing to do is renewed; files stay.
   if (fresh && age() > 25 * MINUTE && (await ask(`${url}/api/jobs?k=${pass}`))?.running === 0) {
     await box.stop();
-    box = await Sandbox.get({ name: NAME, resume: true });
+    box = await getUp(latest - 30000);
     url = box.domain(PORT);
   }
   if (!(await ask(`${url}/api/door?k=${pass}`))?.open) {
     await box.runCommand({ cmd: 'bash', args: [START], detached: true });
-    const until = Date.now() + 100000;
+    const until = latest;
     while (!(await ask(`${url}/api/door?k=${pass}`))?.open) {
       if (Date.now() > until) throw new Error('The studio did not start.');
       await wait(700);
@@ -87,7 +104,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ ...(await wake(now, Boolean(fresh))), pass: now, ...who });
   } catch (e) {
     console.error('studio', e);
-    const used = /quota|limit|paused|exceed|402|429/i.test(`${e?.message} ${JSON.stringify(e?.json || '')}`);
+    const used = usedUp(e);
     return res.status(503).json({ detail: used ? 'The free hours of the studio are used up for this month.' : 'The studio could not be started. Try again in a minute.', used, pass: now, ...who });
   }
 }

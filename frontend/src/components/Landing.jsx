@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TEMPLATE_PRESETS } from '../lib/captionStyle';
 import KineticThumb from './KineticThumb';
 import Logo from './Logo';
+import { wakeEarly } from '../lib/api';
 
 const STEP = 1.5; // heights of the window from one scene to the next
 const SCENES = ['Start', 'The problem', 'The cut', 'The words', 'Your style', 'Go'];
@@ -89,6 +90,7 @@ export default function Landing({ onEnter }) {
   const [plain, setPlain] = useState(false);
   const leaving = useRef(0); // when the way into the studio was taken
 
+  useEffect(() => { wakeEarly(); }, []); // for whoever works here: ready by the time the button is pressed
   const position = useCallback(() => { const el = page.current; return el ? el.scrollTop / (el.clientHeight * STEP) : 0; }, []);
   const goTo = (n) => page.current.scrollTo({ top: n * page.current.clientHeight * STEP, behavior: calm() ? 'auto' : 'smooth' });
 

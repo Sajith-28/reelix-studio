@@ -144,7 +144,7 @@ async function openStudio(ask) {
     if (said.session) keepSession(said.session);
     if (!res.ok || !said.url) {
       studioNote = said.detail || 'The studio does not answer.';
-      return 'down';
+      return said.used ? 'used' : 'down';
     }
     studio = { url: said.url, pass: said.pass };
     working = said.url;
@@ -167,8 +167,10 @@ export async function enterCode(code) {
 async function findBackend(fresh = false) {
   if (hosted && (session() || savedPass()) && (home !== 'open' || !ticket)) {
     for (let tries = 0; tries < 2; tries += 1) {
+      if (tries) await wait(3000);
       const said = await openStudio(session() ? { session: session(), fresh } : { pass: savedPass(), fresh });
       if (said === 'ok') return true;
+      if (said === 'used') break; // no use in asking again
       if (said === 'wrong') { if (session()) { signOut(); return false; } keepPass(''); break; }
     }
     if (home === 'studio') return false;
@@ -202,11 +204,35 @@ export const connect = ({ anew = false, fresh = false } = {}) => {
   return connecting;
 };
 
-/** The free server sleeps after 15 quiet minutes and forgets the videos: call it now and then while somebody is editing. */
-export const stayAwake = () => {
+// ── staying awake, but only for somebody who is there ── The studio has a limited number of free hours a month.
+const QUIET = 12 * 60000; // it falls asleep 15 minutes after the last call
+let lastSeen = Date.now(); // the last sign of the person at this page
+let lastCall = Date.now(); // the last time the studio was asked to stay
+const returned = new Set();
+if (typeof window !== 'undefined') {
+  const here = () => {
+    const now = Date.now();
+    const away = now - Math.max(lastSeen, lastCall);
+    lastSeen = now;
+    if (away > QUIET && !document.hidden) { lastCall = now; returned.forEach((f) => f()); } // back after a while: woken before anything is clicked
+  };
+  ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'].forEach((k) => window.addEventListener(k, here, { passive: true, capture: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) here(); });
+}
+/** Keeps the server awake while somebody works on this page, and wakes it when they come back. `onReturn` hears of that. */
+export const stayAwake = (onReturn) => {
   if (!hosted) return () => {};
-  const timer = setInterval(() => { if (studio) connect(); else checkBackendHealth(); }, 4 * 60000);
-  return () => clearInterval(timer);
+  const back = onReturn || (() => { connect(); });
+  returned.add(back);
+  const timer = setInterval(() => { if (Date.now() - lastSeen > QUIET) return; lastCall = Date.now(); if (studio) connect(); else checkBackendHealth(); }, 4 * 60000);
+  return () => { clearInterval(timer); returned.delete(back); };
+};
+/** For a page that comes before the studio: a device that may go in finds it awake. */
+export const wakeEarly = () => { if (hosted && (session() || savedPass())) connect().catch(() => {}); };
+/** On the backup server although this device may use the studio: asks once more, quietly. True when the studio is there now. */
+export const studioAgain = async () => {
+  if (!hosted || studio || home || connecting || !(session() || savedPass())) return false;
+  return (await openStudio(session() ? { session: session() } : { pass: savedPass() })) === 'ok';
 };
 
 const PART = 8 * 1024 * 1024;
@@ -281,6 +307,7 @@ export async function runJob(path, body, onProgress, signal) {
   const starting = path === '/api/process-video';
   if (starting) home = null;
   if (hosted) {
+    if (starting) onProgress?.({ stage: 'Waking the studio', progress: 0 });
     // The studio is renewed before long work; a sleeping server is woken before a big upload.
     const ready = await unless(signal, studio ? connect({ fresh: true }) : checkBackendHealth(null, 10000).then((r) => r.online || connect()));
     if (!ready) throw new Error(studioNote || 'The server does not answer. Check the internet connection and try again.');
