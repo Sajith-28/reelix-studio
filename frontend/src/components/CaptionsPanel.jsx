@@ -4,7 +4,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { cleanWord as toCleanWord, lookOf } from '../lib/captionText';
+import { cleanWord as toCleanWord } from '../lib/captionText';
+import { keysOf } from '../lib/captionStyle';
+import { specialNow } from '../lib/kinetic';
 
 export default function CaptionsPanel({
   captions = [],
@@ -19,6 +21,7 @@ export default function CaptionsPanel({
   onAddCaptionLine,
   onDeleteCaptionLine,
   onEmphasize,
+  styleConfig,
   onSplitCaption,
   onTrimStart,
   onTrimEnd,
@@ -256,55 +259,15 @@ export default function CaptionsPanel({
                 {/* Highlighted Keyword Chips & Word Navigation Controls */}
               <div className="mt-2.5 flex flex-wrap gap-1.5 items-center">
                 <span className="text-[10px] uppercase font-bold text-slate-500 mr-1">Words:</span>
-                {(cap?.translated_text || '').split(/\s+/).filter(Boolean).map((word, wIdx) => {
+                {(cap?.translated_text || '').split(/\s+/).filter(Boolean).map((word, wIdx, all) => {
+                  const special = wIdx ? all.special : (all.special = specialNow(cap, cap.style || styleConfig, keysOf(cap)));
                   const cleanWord = toCleanWord(word);
                   if (!cleanWord) return null;
-                  const isKeyword = Array.isArray(cap?.keywords) && cap.keywords.includes(cleanWord);
-                  const strong = Boolean(lookOf(cap.words?.[wIdx])?.em);
+                  const strong = special.includes(wIdx);
                   const isWordSelected = selectedWord?.captionId === cap.id && selectedWord?.wordIndex === wIdx;
-                  const capIndex = safeCaptions.findIndex((c) => c.id === cap.id);
-                  const isFirstCaption = capIndex === 0;
-                  const isLastCaption = capIndex === safeCaptions.length - 1;
 
                   return (
                     <div key={wIdx} className="relative inline-flex flex-col items-center">
-                      {/* Contextual Floating Control Bar for Selected Word */}
-                      {isWordSelected && (
-                        <div className="absolute bottom-full mb-1 flex items-center gap-1 bg-slate-950 border border-emerald-500/80 rounded-lg p-1 shadow-2xl z-30 text-[10px] animate-scale-up whitespace-nowrap">
-                          <button
-                            disabled={isFirstCaption}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMoveWord(cap.id, wIdx, 'previous');
-                            }}
-                            title={isFirstCaption ? 'First caption line' : 'Move word to previous caption'}
-                            className="px-2 py-0.5 bg-slate-800 hover:bg-emerald-500/20 disabled:opacity-30 disabled:hover:bg-slate-800 text-emerald-400 font-bold rounded flex items-center gap-0.5 transition-all cursor-pointer disabled:cursor-not-allowed border border-slate-700/60"
-                          >
-                            <span>←</span> Previous
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={strong}
-                            onClick={(e) => { e.stopPropagation(); onEmphasize(cap.id, [wIdx], !strong); }}
-                            title="Makes this word stand out in the way of your template: colour, glow or box"
-                            className={`px-2.5 py-1 text-xs font-black rounded cursor-pointer border ${strong ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/50 hover:bg-marigold/20'}`}
-                          >
-                            ✦ Emphasize
-                          </button>
-                          <button
-                            disabled={isLastCaption}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMoveWord(cap.id, wIdx, 'forward');
-                            }}
-                            title={isLastCaption ? 'Last caption line' : 'Move word to next caption'}
-                            className="px-2 py-0.5 bg-slate-800 hover:bg-emerald-500/20 disabled:opacity-30 disabled:hover:bg-slate-800 text-emerald-400 font-bold rounded flex items-center gap-0.5 transition-all cursor-pointer disabled:cursor-not-allowed border border-slate-700/60"
-                          >
-                            Forward <span>→</span>
-                          </button>
-                        </div>
-                      )}
-
                       {/* Word Chip */}
                       <button
                         onClick={(e) => {
@@ -320,8 +283,6 @@ export default function CaptionsPanel({
                             ? 'bg-emerald-400 text-slate-950 border-emerald-300 ring-2 ring-emerald-400/50 shadow-md scale-105 z-10'
                             : strong
                             ? 'bg-marigold text-slate-950 border-marigold'
-                            : isKeyword
-                            ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40 shadow-sm hover:border-amber-300'
                             : 'bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/50 hover:border-slate-600'
                         }`}
                       >
@@ -330,6 +291,19 @@ export default function CaptionsPanel({
                     </div>
                   );
                 })}
+                {selectedWord?.captionId === cap.id && (() => { // under the words, so it never hides one
+                  const at = selectedWord.wordIndex;
+                  const place = safeCaptions.findIndex((c) => c.id === cap.id);
+                  const on = specialNow(cap, cap.style || styleConfig, keysOf(cap)).includes(at);
+                  const move = 'h-8 px-1 whitespace-nowrap rounded-lg bg-slate-800 border border-slate-600 text-xs font-bold text-slate-100 enabled:hover:bg-slate-700 enabled:cursor-pointer disabled:opacity-35';
+                  return (
+                    <div data-word-menu role="toolbar" aria-label={`The word ${selectedWord.wordText}`} onClick={(e) => e.stopPropagation()} className="basis-full mt-1 grid grid-cols-[1fr_auto_1fr] gap-1 p-1 rounded-xl bg-slate-950 border border-emerald-500/80">
+                      <button type="button" disabled={place === 0} onClick={() => onMoveWord(cap.id, at, 'previous')} title={place === 0 ? 'This is the first caption' : 'Move the word to the caption before'} className={move}>← Previous</button>
+                      <button type="button" aria-pressed={on} onClick={() => onEmphasize(cap.id, [at], !on)} title={on ? 'Back to the normal style of the template' : 'Gives this word the special style of your template'} className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
+                      <button type="button" disabled={place === safeCaptions.length - 1} onClick={() => onMoveWord(cap.id, at, 'forward')} title={place === safeCaptions.length - 1 ? 'This is the last caption' : 'Move the word to the next caption'} className={move}>Forward →</button>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           );

@@ -53,9 +53,9 @@ def bare(text):
     return re.sub(NON_WORD, "", str(text or "")).lower()
 
 
-def is_key(text, keywords):
-    clean = bare(text)
-    return bool(clean) and any(isinstance(k, str) and bare(k) == clean for k in keywords or [])
+def is_key(word, keywords):
+    from services.rendering import is_special
+    return is_special(word, keywords)
 
 
 def hero_index(words, keywords):
@@ -64,7 +64,26 @@ def hero_index(words, keywords):
     for i, w in enumerate(words):
         if len(bare(w["text"])) >= len(bare(words[best]["text"])):
             best = i
-    return next((i for i in range(len(words) - 1, -1, -1) if is_key(words[i]["text"], keywords)), best)
+    return next((i for i in range(len(words) - 1, -1, -1) if is_key(words[i], keywords)), best)
+
+
+def tail_of(words, per):
+    """Where the marked words begin when they are the last ones and the only ones, or -1. Mirrors tailOf()."""
+    at = next((i for i, w in enumerate(words) if w.get("em")), -1)
+    return at if at > 0 and len(words) - at <= per and all(w.get("em") for w in words[at:]) else -1
+
+
+def loose_duo(words, style, keywords):
+    return style.get("kineticLayout") == "duo" and keywords == "own" and tail_of(words, max(1, int(number(style.get("maxWordsPerLine"), 3) or 3))) < 0
+
+
+def picks_of(words, style, keywords):
+    """The words inside a line that wear the second font of their template. Mirrors picksOf()."""
+    if style.get("kineticLayout") != "mix" and not loose_duo(words, style, keywords):
+        return set()
+    if keywords != "own":
+        return {hero_index(words, keywords)} if words else set()
+    return {i for i, w in enumerate(words) if w.get("em")}
 
 
 def face_of(style, role):
@@ -143,16 +162,16 @@ def layout(words, style, limit, keywords=None):
     spacing = number(style.get("letterSpacing"), 0) / (number(style.get("fontSize"), 28) or 28)
 
     kind, space = style.get("kineticLayout"), number(style.get("wordGap"), GAP)
-    picked = hero_index(words, keywords) if kind == "mix" and words else -1
+    picked = picks_of(words, style, keywords)
 
     def measured(part, first, role, scale):
-        other = [role == "small" or first + i == picked for i in range(len(part))]
+        other = [role == "small" or first + i in picked for i in range(len(part))]
         faces = [face_of(style, "small" if o else role) for o in other]
-        sizes = [(number(style.get("accentScale"), 1) or 1) if first + i == picked else 1.0 for i in range(len(part))]
+        sizes = [(number(style.get("accentScale"), 1) or 1) if first + i in picked else 1.0 for i in range(len(part))]
         texts = [shown(w, style, "small" if o else role) for w, o in zip(part, other)]
         widths = [(em_width(t, f["path"]) + (0 if o else spacing) * len(t)) * s for t, f, o, s in zip(texts, faces, other, sizes)]
         stands = [(line / 2 + _middle(f["path"])) * s for f, s in zip(faces, sizes)]
-        base = max([s for i, s in enumerate(stands) if first + i != picked] or stands, default=0)  # a larger word does not push its line down
+        base = max([s for i, s in enumerate(stands) if first + i not in picked] or stands, default=0)  # a larger word does not push its line down
         inks = [ink(t, f["path"]) for t, f in zip(texts, faces)]
         return {"words": part, "texts": texts, "first": first, "role": role, "scale": scale, "faces": faces, "sizes": sizes, "widths": widths, "small": other,
                 "base": base, "tops": [base - s for s in stands], "up": max((i[0] * s for i, s in zip(inks, sizes)), default=0), "down": max((i[1] * s for i, s in zip(inks, sizes)), default=0),
@@ -179,9 +198,9 @@ def layout(words, style, limit, keywords=None):
         return [], 0.0, 0.0
     if kind == "one":
         rows = fit(chunk(0, len(words), "one", 1.0))
-    elif kind == "duo":  # the last words on a line of their own in the accent font, tucked under the rest
+    elif kind == "duo" and not loose_duo(words, style, keywords):  # the last words on a line of their own in the accent font, tucked under the rest
         from services.rendering import caption_rows
-        cut = next(at for _, at, lower in caption_rows(words, {**style, "captionLayout": "duo", "renderer": "dom", "mixBlendMode": "normal"}, keywords) if lower)
+        cut = tail_of(words, per) if keywords == "own" else next(at for _, at, lower in caption_rows(words, {**style, "captionLayout": "duo", "renderer": "dom", "mixBlendMode": "normal"}, keywords) if lower)
         upper, lower = fit(chunk(0, cut, "base", 1.0)), fit([measured(words[cut:], cut, "small", number(style.get("accentScale"), 1) or 1)])[0]
         for i, r in enumerate(upper):
             r["y"] = i * r["h"]
@@ -313,7 +332,7 @@ def clock(cs):
 
 def ass_script(captions, style, vid_w, vid_h):
     """The whole subtitle file for captions drawn in a kinetic style."""
-    from services.rendering import TAMIL_FONTS, caption_words, emphasis_of, max_width, transition_plan
+    from services.rendering import OWN, TAMIL_FONTS, caption_words, keys_of, max_width, plain_emphasis, transition_plan
 
     k = (vid_h / 520.0) if vid_h >= vid_w else (vid_w / 640.0)  # one design pixel, in pixels of the video
     em = number(style.get("fontSize"), 28) * k
@@ -352,7 +371,7 @@ def ass_script(captions, style, vid_w, vid_h):
             w["text"] = re.sub(r"[{}\\]", "", w["text"])
         cap_start = float(c.get("start") or 0)
         cap_end = max(float(c.get("end") or 0), cap_start + 0.04)
-        keywords = c.get("keywords") or []
+        keywords = keys_of(c)
         rows, high, wide = layout(words, style, vid_w * max_width(style) / em, keywords)
         times = word_times(words, cap_start, cap_end)
         back, back_alpha = rgba(style.get("backgroundColor"))
@@ -383,12 +402,11 @@ def ass_script(captions, style, vid_w, vid_h):
             for j, word in enumerate(r["words"]):
                 i, text, face = r["first"] + j, r["texts"][j], r["faces"][j]
                 size, small = row_size * r["sizes"][j], r["small"][j]
-                info = {"start": times[i][0], "next": times[i][1], "row": row_times, "hero": r["role"] == "hero", "pick": small, "key": is_key(word["text"], keywords), "last": i == len(words) - 1}
+                info = {"start": times[i][0], "next": times[i][1], "row": row_times, "hero": r["role"] == "hero", "pick": small, "key": is_key(word, keywords), "last": i == len(words) - 1}
                 wide_px = r["widths"][j] * row_size
-                look = word.get("look") or {"dx": 0.0, "dy": 0.0, "size": 1.0, "rot": 0.0, "font": None, "em": False}
-                stress = emphasis_of(style, (style.get("accentColor") if small else None) or style.get("color") or "#ffffff") if look["em"] else None
-                if stress and r["role"] != "hero" and not (style.get("kineticLayout") == "mix" and small):
-                    look = {**look, "size": look["size"] * stress["grow"]}
+                look = word.get("look") or {"dx": 0.0, "dy": 0.0, "size": 1.0, "rot": 0.0, "font": None}
+                # Emphasised, in a template without a second font or a huge word: the colour, light or box it lights words up with, all the time
+                chosen = keywords == OWN and is_key(word, keywords) and not small and r["role"] != "hero"
                 f, own_w = face, wide_px
                 if look["font"] and (look["font"] in TAMIL_FONTS or not TAMIL.search(text)):
                     f = resolve_face(look["font"], style.get("fontWeight"), False)
@@ -404,8 +422,8 @@ def ass_script(captions, style, vid_w, vid_h):
                 spans = []
                 for a, b in zip(cuts, cuts[1:]):
                     ends = [{**word_state(style, info, cap_start, cap_end, t), "block": block_state(t, cap_start)} for t in (a / 100 + 1e-4, b / 100 - 1e-4)]
-                    if stress:
-                        ends = [{**e, "strong": True, **({"boxed": True, "lit": 1} if stress["box"] else {})} for e in ends]
+                    if chosen:
+                        ends = [{**e, "strong": True, **({"boxed": True, "lit": 1} if style.get("highlightMode") == "box" else {})} for e in ends]
                     if max(e["opacity"] for e in ends) < 0.004:
                         continue
                     rest = {n: (round(v, 3) if isinstance(v, float) else v) for n, v in ends[0].items()} == {n: (round(v, 3) if isinstance(v, float) else v) for n, v in ends[1].items()}
@@ -458,13 +476,12 @@ def ass_script(captions, style, vid_w, vid_h):
                     edge = 0.0 if now["boxed"] else stroke
                     for n, (dx, dy, blur, strength) in enumerate(shadows):
                         put(base + n, ass_colour(sh_col), dx, dy, blur, strength, edge)
-                    light = stress["glow_size"] * k if stress else glow_size
-                    if now["strong"] and light and not now["boxed"]:
-                        tint = ass_colour(rgba(stress["glow"] if stress else style.get("glowColor") or style.get("highlightColor") or "#facc15")[0])
+                    if now["strong"] and glow_size and not now["boxed"]:
+                        tint = ass_colour(rgba(style.get("glowColor") or style.get("highlightColor") or "#facc15")[0])
                         for dx, dy, blur, strength in shadows[-1:]:  # on the page the light itself casts the wide shade too
-                            put(base + 1, ass_colour(sh_col), dx, dy, math.hypot(light * 1.5, blur * 0.5), strength * 1.3)
-                        put(base + 2, tint, 0, 0, light * 2, 0.55)
-                        put(base + 3, tint, 0, 0, light, 0.9)
+                            put(base + 1, ass_colour(sh_col), dx, dy, math.hypot(glow_size * 1.5, blur * 0.5), strength * 1.3)
+                        put(base + 2, tint, 0, 0, glow_size * 2, 0.55)
+                        put(base + 3, tint, 0, 0, glow_size, 0.9)
                     if now["boxed"]:
                         box = rounded(own_w + 0.34 * size, (line + 0.06) * size, number(style.get("bgRadius"), 8) * k)
                         for n, (dx, dy, blur, strength) in enumerate(shadows):
@@ -495,7 +512,8 @@ def ass_script(captions, style, vid_w, vid_h):
                         put(base + 6, ass_colour(rgba(style.get("strokeColor") or "#000000", (0, 0, 0))[0]), border=edge)
 
                     if now["strong"]:
-                        steps = highlight_steps(style) if not stress or stress["colour"] == (style.get("highlightColor") or "#facc15") else [stress["colour"]]
+                        hot = plain_emphasis(style) if chosen else None
+                        steps = highlight_steps(style) if not chosen or hot == (style.get("highlightColor") or "#facc15") else [hot]
                     else:
                         first = style["futureColor"] if not now["said"] and style.get("futureColor") else style["pastColor"] if now["past"] and style.get("pastColor") else (style.get("accentColor") if small else None) or style.get("color") or white
                         steps = [first, *([style["color2"]] if style.get("color2") and not small else [])]

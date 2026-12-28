@@ -241,7 +241,7 @@ def regroup(cards, words=None):
         keys = {k.lower() for k in c.get("keywords") or []}
         for t, w in zip(toks, own):
             spoken = words[w["wid"]]["text"].strip() if words and isinstance(w.get("wid"), int) and 0 <= w["wid"] < len(words) else t
-            timed.append({**w, "word": t, "key": re.sub(r"[^\w\u0B80-\u0BFF]", "", t).lower() in keys, "soft": spoken[-1:] in ",;:", "stop": spoken[-1:] in ".?!।"})
+            timed.append({**w, "word": t, "key": re.sub(r"[^\w\u0B80-\u0BFF]", "", t).lower() in keys, "picked": bool(c.get("chosen")), "soft": spoken[-1:] in ",;:", "stop": spoken[-1:] in ".?!।"})
     if not timed:
         return cards
     timed.sort(key=lambda w: w["start"])
@@ -255,6 +255,8 @@ def regroup(cards, words=None):
     out = []
     for card in by_meaning(timed, clock):
         made = _card(card, " ".join(w["word"] for w in card))
+        if any(w["picked"] for w in card):  # the editor chose the special words of one of them
+            made["chosen"] = True
         made["keywords"] = [re.sub(r"[^\w\u0B80-\u0BFF]", "", w["word"]) for w in card if w["key"]]  # every highlight stays
         for w, full in zip(made["words"], card):
             w.pop("wid", None)
@@ -262,6 +264,8 @@ def regroup(cards, words=None):
                 w["wid"] = own[full["wid"]]
             if full.get("look"):
                 w["look"] = full["look"]
+            if full.get("em") or (made.get("chosen") and full["key"] and not full["picked"]):
+                w["em"] = True
         out.append(made)
     return finish([*out, *({**c, "words": c.get("words") or []} for c in fixed)], max(c["end"] for c in cards))
 

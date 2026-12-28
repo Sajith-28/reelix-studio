@@ -1,8 +1,7 @@
 /** One kinetic caption at one moment (see lib/kinetic.js). Used on the video and, in small, on the template cards. */
 import { useEffect, useMemo, useState } from 'react';
-import { lookOf } from '../lib/captionText';
-import { TAMIL_FONTS, buildShadowFilter, emphasisGlow, emphasisOf, hexToRgba, nearestFontWeight } from '../lib/captionStyle';
-import { BLOCK_STEPS, GAP, faceOf, heroIndex, highlightSteps, isKey, kineticLayout, mix, shown, studioShadow, wordState, wordTimes } from '../lib/kinetic';
+import { OWN, TAMIL_FONTS, buildShadowFilter, hexToRgba, nearestFontWeight, plainEmphasis } from '../lib/captionStyle';
+import { BLOCK_STEPS, GAP, faceOf, highlightSteps, isKey, kineticLayout, mix, picksOf, shown, studioShadow, wordState, wordTimes } from '../lib/kinetic';
 
 const INNER = { fontSize: '1em', marginTop: 0, marginBottom: 0 };
 const CLIP = 0.28; // em below the baseline where a word that slides up comes into sight
@@ -36,7 +35,7 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
     ? studioShadow(style).map(([down, blur, opacity]) => `drop-shadow(0 ${down}px ${blur}px ${hexToRgba(style.shadowColor || '#000000', opacity)})`).join(' ')
     : buildShadowFilter(style);
   const bevel = Number(style.bevel) || 0;
-  const pickedAt = style.kineticLayout === 'mix' ? heroIndex(words, keywords) : -1;
+  const picked = picksOf(words, style, keywords);
   const stroke = Number(style.strokeWidth) || 0;
   const block = style.shadowType === 'block' ? Number(style.shadowDistance) || 0 : 0;
   const side = style.textAlign === 'left' ? 'start' : style.textAlign === 'right' ? 'end' : 'center';
@@ -57,25 +56,24 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
             {r.words.map((w, j) => {
               const i = r.first + j;
               const off = single && i !== Math.max(0, nowAt);
-              const pick = i === pickedAt;
+              const pick = picked.has(i);
               const small = r.role === 'small' || pick;
               const face = r.faces[j];
               const size = r.sizes[j];
               const base = (r.base - r.tops[j]) / size; // from the top of the word's box to its baseline, in its own em
               const s = wordState(style, { ...times[i], row: rowTimes, hero: r.role === 'hero', pick: small, key: isKey(w, keywords), last: i === words.length - 1 }, start, end, time);
-              const look = lookAt ? lookAt(i) : lookOf(w);
-              const calm = small && style.accentColor ? style.accentColor : style.color || '#ffffff'; // what it would be without
-              const em = look?.em ? emphasisOf(style, calm) : null;
-              if (em) Object.assign(s, { strong: true, ...(em.box && { boxed: true, lit: 1 }) });
-              const grow = em && r.role !== 'hero' && !pick ? em.grow : 1;
+              // Emphasised, in a template without a second font or a huge word: the colour, light or box it lights words up with, all the time
+              const em = keywords === OWN && isKey(w, keywords) && !small && r.role !== 'hero';
+              if (em) Object.assign(s, { strong: true, ...(style.highlightMode === 'box' && { boxed: true, lit: 1 }) });
+              const hot = em ? plainEmphasis(style) : null;
               const text = shown(w, style, small ? 'small' : r.role);
               const colours = s.boxed ? [style.highlightTextColor || '#0b0b0b']
-                : em ? (em.colour === (style.highlightColor || '#facc15') ? highlightSteps(style) : [em.colour])
+                : em && hot !== (style.highlightColor || '#facc15') ? [hot]
                 : s.strong ? highlightSteps(style)
                 : [!s.said && style.futureColor ? style.futureColor : s.past && style.pastColor ? style.pastColor : small && style.accentColor ? style.accentColor : style.color || '#ffffff', small ? null : style.color2].filter(Boolean);
               const ink = [base - (r.role === 'hero' ? r.up : 0.74), base + (r.role === 'hero' ? Math.min(r.down, 0.1) : 0.02)]; // a gradient runs over the letters, not over the empty space around them
-              const glow = !em && s.strong && style.glowSize ? style.glowColor || style.highlightColor : null;
-              const filter = [s.blur > 0.001 && `blur(${s.blur}em)`, em?.glowSize && emphasisGlow(em), glow && `drop-shadow(0 0 ${style.glowSize}px ${hexToRgba(glow, 0.9)}) drop-shadow(0 0 ${style.glowSize * 2}px ${hexToRgba(glow, 0.55)})`].filter(Boolean).join(' ');
+              const glow = s.strong && style.glowSize ? style.glowColor || style.highlightColor : null;
+              const filter = [s.blur > 0.001 && `blur(${s.blur}em)`, glow && `drop-shadow(0 0 ${style.glowSize}px ${hexToRgba(glow, 0.9)}) drop-shadow(0 0 ${style.glowSize * 2}px ${hexToRgba(glow, 0.55)})`].filter(Boolean).join(' ');
               const motion = `translateY(${s.drop}em) rotate(${s.turn}deg) scale(${s.scale})`;
               const opacity = ghost && !off ? Math.max(0.35, s.opacity) : s.opacity;
               const padded = { display: 'inline-block', padding: `${PAD}em`, margin: `${-PAD}em` };
@@ -99,6 +97,7 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
               const apart = pick ? { fontSize: `${size}em`, ...fontCss(face), letterSpacing: 0, marginTop: `${Math.min(0, r.tops[j]) / size}em`, marginBottom: '-0.5em' } : {};
               const word = { ...apart, position: 'relative', display: 'inline-block', opacity, filter: filter || 'none', visibility: off ? 'hidden' : 'visible', isolation: 'isolate' };
               const mark = lookAt ? { 'data-word': i, ...(off && { 'data-off': '' }) } : {}; // only the caption on the video can be edited
+              const look = lookAt?.(i);
               if (!look) {
                 const clipped = style.motion === 'reveal';
                 const plain = <span key={i} {...mark} style={{ ...word, ...(pick && clipped && INNER), transform: motion }}>{inside}</span>;
@@ -112,7 +111,7 @@ export default function KineticCaption({ words, style, keywords, start, end, tim
                 <span key={i} style={{ position: 'relative', display: 'inline-block', ...apart }}>
                   <span style={{ visibility: 'hidden' }}>{text}</span>
                   <span {...mark} style={{ ...word, ...(pick && INNER), ...own, position: 'absolute', left: '50%', top: '50%', pointerEvents: 'auto',
-                    transform: `translate(-50%, -50%) translate(${look.dx * width}px, ${look.dy * height}px) rotate(${look.rot}deg) scale(${look.size * grow}) ${motion}` }}>
+                    transform: `translate(-50%, -50%) translate(${look.dx * width}px, ${look.dy * height}px) rotate(${look.rot}deg) scale(${look.size}) ${motion}` }}>
                     {inside}
                   </span>
                 </span>

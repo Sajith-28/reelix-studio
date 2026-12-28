@@ -6,7 +6,7 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import { TAMIL_FONTS,
   buildShadowFilter,
-  buildWordStyle, emphasisGlow, emphasisOf,
+  OWN, buildWordStyle, isSpecial, keysOf,
   applyTextTransform,
   captionRows,
   isDuo,
@@ -22,7 +22,7 @@ import RotoCanvas from './RotoCanvas';
 import { heroStyle, toRotoUpdates } from '../lib/roto';
 import { cleanWord as toCleanWord } from '../lib/captionText';
 import { refScale } from '../lib/negativeText';
-import { isKinetic } from '../lib/kinetic';
+import { isKinetic, specialNow } from '../lib/kinetic';
 import KineticCaption from './KineticCaption';
 import { lifted, wordsOf } from '../lib/timeline';
 import { useSounds } from '../lib/useSounds';
@@ -220,6 +220,7 @@ export default function VideoPreview({
   const canWords = !isNegative && (styleConfig.mixBlendMode || 'normal') === 'normal';
   const words = canWords && level === 'word' && picked && picked.id === currentCaption?.id ? picked.list : [];
   const word = words.length ? words[0] : null;
+  const special = word === null ? [] : specialNow(currentCaption, styleConfig, keysOf(currentCaption));
 
   useEffect(() => {
     setNegativeFallback(false);
@@ -369,7 +370,7 @@ export default function VideoPreview({
   const itemsOf = (list, rect) => list.map((i) => ({ i, box: spanOf(i)?.getBoundingClientRect(), look: lookFor(i) })).filter((w) => w.box)
     .map(({ i, box, look }) => ({ i, look, at: [box.left + box.width / 2 - rect.left, box.top + box.height / 2 - rect.top] }));
   const centerOf = (list, rect) => { const b = boxOf(list); return { center: b ? [b.left + b.width / 2 - rect.left, b.top + b.height / 2 - rect.top] : [0, 0] }; };
-  const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { em: q.em === true, font: q.font } : {}) });
+  const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { font: q.font } : {}) });
   const tidyLooks = (looks) => Object.fromEntries(Object.entries(looks).map(([i, q]) => [i, tidyLook(q)]));
   const mirror = styleConfig.flipH ? -1 : 1;
   /** Moves, scales or turns the chosen words as one. */
@@ -605,7 +606,7 @@ export default function VideoPreview({
     // CSS px, since the box is scaled by k afterwards).
     const kinetic = isKinetic(styleConfig) && !effectiveNegative;
     const fittedSize = displaySize.width && !kinetic
-      ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, currentCaption.keywords)
+      ? fitFontSize(wordsList, styleConfig, ((styleConfig.maxWidth || 0.85) * displaySize.width) / k, keysOf(currentCaption))
       : styleConfig.fontSize || 28;
     // A fitted caption scales as a whole — letter spacing shrinks with the size.
     const fitScale = fittedSize / (styleConfig.fontSize || 28);
@@ -652,12 +653,12 @@ export default function VideoPreview({
       {/* Subtitle Words Content */}
       {kinetic ? (
         <div className="pointer-events-none">
-          <KineticCaption words={wordsList} style={styleConfig} keywords={currentCaption.keywords} start={currentCaption.start} end={currentCaption.end} time={currentTime}
+          <KineticCaption words={wordsList} style={styleConfig} keywords={keysOf(currentCaption)} start={currentCaption.start} end={currentCaption.end} time={currentTime}
             limit={displaySize.width ? ((styleConfig.maxWidth || 0.85) * displaySize.width) / k / (styleConfig.fontSize || 28) : undefined}
             lookAt={(i) => lookOf(live?.[i] ? { look: live[i] } : wordsList[i])} width={displaySize.width / k} height={displaySize.height / k} ghost={main && isSelected && !isPlaying} />
         </div>
       ) : (() => {
-        const rows = captionRows(wordsList, styleConfig, currentCaption?.keywords);
+        const rows = captionRows(wordsList, styleConfig, keysOf(currentCaption));
 
         return (
           <div
@@ -687,7 +688,6 @@ export default function VideoPreview({
                 {line.map((wObj, i) => {
                   const rawWord = (typeof wObj === 'string' ? wObj : wObj?.word) || '';
                   if (!rawWord) return null;
-                  const cleanWord = toCleanWord(rawWord);
 
                   const isActive =
                     wObj?.start != null &&
@@ -695,17 +695,11 @@ export default function VideoPreview({
                     currentTime >= wObj.start &&
                     currentTime <= wObj.end;
 
-                  const isKeyword =
-                    Array.isArray(currentCaption?.keywords) &&
-                    cleanWord.length > 0 &&
-                    currentCaption.keywords.some(
-                      (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
-                    );
+                  const isOwn = keysOf(currentCaption) === OWN && isSpecial(wObj, OWN);
+                  const isKeyword = isSpecial(wObj, keysOf(currentCaption));
 
                   const look = canWords ? lookOf(live?.[first + i] ? { look: live[first + i] } : wObj) : null;
-                  const em = look?.em ? emphasisOf(styleConfig) : null;
-                  const css = buildWordStyle(fitStyle, { isActive, isKeyword: isKeyword || Boolean(em), isLower: lower });
-                  if (em) Object.assign(css, em.box ? {} : { color: em.colour, filter: emphasisGlow(em) });
+                  const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower, isOwn });
                   const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
                   if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
                   // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
@@ -715,7 +709,7 @@ export default function VideoPreview({
                     <span key={first + i} style={{ ...css, transform: 'none', visibility: 'hidden', position: 'relative' }}>
                       {shownText}
                       <span data-word={first + i} style={{ ...css, ...own, fontSize: '1em', position: 'absolute', left: '50%', top: '50%', visibility: effectiveNegative ? 'hidden' : 'visible', whiteSpace: 'nowrap', pointerEvents: 'auto', transition: 'none',
-                        transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size * (em?.grow || 1)}) ${css.transform || ''}` }}>
+                        transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size}) ${css.transform || ''}` }}>
                         {shownText}
                       </span>
                     </span>
@@ -821,7 +815,7 @@ export default function VideoPreview({
             onWordSize={(by) => changeWords({ scale: words.length === 1 ? Math.max(0.2, Math.min(5, lookFor(word).size + by)) / lookFor(word).size : 1 + by })}
             onWordFont={(font) => giveLooks((items) => tidyLooks(Object.fromEntries(items.map(({ i, look }) => [i, { ...look, font }]))))}
             onWordText={(text) => onWord?.(currentCaption.id, { index: word, text })} onWordCenter={centerWords}
-            em={words.length > 0 && words.every((i) => lookFor(i).em)} onEmphasize={() => onEmphasize?.(currentCaption.id, words, !words.every((i) => lookFor(i).em))}
+            em={words.length > 0 && words.every((i) => special.includes(i))} onEmphasize={() => onEmphasize?.(currentCaption.id, words, !words.every((i) => special.includes(i)))}
             onWordReset={() => onWord?.(currentCaption.id, { looks: Object.fromEntries(words.map((i) => [i, null])) })} onTurnStart={handleTurn}
             moving={turning && live ? `${turnRef.current?.shown ?? 0}°` : isDragging && moved && word !== null ? (words.length > 1 ? `Moving ${words.length} words` : 'Moving this word') : isResizing && live ? (words.length > 1 ? `Sizing ${words.length} words` : `${Math.round(live[word].size * 100)}%`)
               : isDragging && moved ? `${Math.round(xPercent)}% across, ${Math.round(yPercent)}% down${snapGuides.x != null || snapGuides.y != null ? ', on the guide' : ''}`

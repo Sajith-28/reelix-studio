@@ -3,7 +3,7 @@
  * across it, a line or a word lit up while it is said.
  * backend/services/kinetic.py draws the same thing into the exported video: change both together.
  */
-import { applyTextTransform, captionFontString, captionRows } from './captionStyle';
+import { OWN, applyTextTransform, captionFontString, captionRows, isSpecial } from './captionStyle';
 
 /** How a word arrives: [milliseconds, scale, drop in em, turn in degrees, opacity, blur in em]. Straight lines in between. */
 export const MOTIONS = {
@@ -32,10 +32,7 @@ export const isKinetic = (style) => Boolean(style?.kinetic) && style.renderer !=
 const bare = (w) => String((typeof w === 'string' ? w : w?.word) || '').toLowerCase().replace(/[^\p{L}\p{N}\u0B80-\u0BFF]/gu, '');
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
-export const isKey = (word, keywords) => {
-  const text = bare(word);
-  return Boolean(text) && (keywords || []).some((k) => typeof k === 'string' && bare(k) === text);
-};
+export const isKey = isSpecial;
 
 /** The huge word: the last highlighted one, else the longest (the later one of equals). */
 export function heroIndex(words, keywords) {
@@ -44,6 +41,33 @@ export function heroIndex(words, keywords) {
   words.forEach((w, i) => { if (isKey(w, keywords)) best = i; });
   return best;
 }
+
+/** The marked words at the end of a caption, when they are the only ones: they fill the lower line of a 'duo' template. Where that line starts, or -1. */
+function tailOf(words, per) {
+  const at = words.findIndex((w) => w?.em);
+  return at > 0 && words.length - at <= per && words.slice(at).every((w) => w?.em) ? at : -1;
+}
+const looseDuo = (words, style, keywords) => style.kineticLayout === 'duo' && keywords === OWN && tailOf(words, Math.max(1, Number(style.maxWordsPerLine) || 3)) < 0;
+
+/** The words inside a line that wear the second font of their template. Mirrors picks_of() in kinetic.py. */
+export function picksOf(words, style, keywords) {
+  if (style.kineticLayout !== 'mix' && !looseDuo(words, style, keywords)) return new Set();
+  if (keywords !== OWN) return new Set(words.length ? [heroIndex(words, keywords)] : []);
+  return new Set(words.flatMap((w, i) => (w?.em ? [i] : [])));
+}
+
+/** The words that look special right now: what "Emphasize" shows as pressed. */
+export function specialNow(caption, style, keywords) {
+  const words = wordList(caption);
+  const named = words.flatMap((w, i) => (isKey(w, keywords) ? [i] : []));
+  if (!words.length) return [];
+  if (isKinetic(style) && style.kineticLayout === 'hero') return [heroIndex(words, keywords)];
+  if (isKinetic(style) && style.kineticLayout === 'mix') return [...picksOf(words, style, keywords)];
+  const duo = isKinetic(style) ? style.kineticLayout === 'duo' : style.captionLayout === 'duo';
+  if (duo && keywords !== OWN) { const low = captionRows(words, { ...style, captionLayout: 'duo' }, keywords).find((r) => r.lower); return low ? low.words.map((_, k) => low.first + k) : named; }
+  return named;
+}
+const wordList = (caption) => { const text = String(caption?.translated_text || '').split(/\s+/).filter(Boolean); return caption?.words?.length === text.length ? caption.words : text.map((word) => ({ word })); };
 
 /** The font of a row: the small line across a huge word has its own. */
 export function faceOf(style, role) {
@@ -94,13 +118,13 @@ export function kineticLayout(words, style, limit = Infinity, keywords = []) {
   const line = Number(style.lineHeight) || 1.05;
   const space = style.wordGap ?? GAP;
   const spacing = (Number(style.letterSpacing) || 0) / (Number(style.fontSize) || 28);
-  const picked = style.kineticLayout === 'mix' ? heroIndex(words, keywords) : -1;
+  const picked = picksOf(words, style, keywords);
   const measured = (list, first, role, scale) => {
     const inks = [];
-    const faces = list.map((_, i) => faceOf(style, first + i === picked ? 'small' : role));
-    const sizes = list.map((_, i) => (first + i === picked ? Number(style.accentScale) || 1 : 1));
+    const faces = list.map((_, i) => faceOf(style, picked.has(first + i) ? 'small' : role));
+    const sizes = list.map((_, i) => (picked.has(first + i) ? Number(style.accentScale) || 1 : 1));
     const widths = list.map((w, i) => {
-      const other = role === 'small' || first + i === picked;
+      const other = role === 'small' || picked.has(first + i);
       const t = shown(w, style, other ? 'small' : role);
       const m = measure(t, faces[i]);
       inks.push(m);
@@ -109,7 +133,7 @@ export function kineticLayout(words, style, limit = Infinity, keywords = []) {
     const lefts = widths.map((_, i) => widths.slice(0, i).reduce((a, b) => a + b, 0) + space * i);
     // Words of different size stand on one baseline
     const stands = inks.map((m, i) => (line / 2 + m.mid) * sizes[i]);
-    const plain = stands.filter((_, i) => first + i !== picked);
+    const plain = stands.filter((_, i) => !picked.has(first + i));
     const base = Math.max(...(plain.length ? plain : stands)); // a larger word does not push its line down
     return { words: list, first, role, scale, lefts, widths, faces, sizes, tops: stands.map((v) => base - v), base,
       up: Math.max(0, ...inks.map((m, i) => m.up * sizes[i])), down: Math.max(0, ...inks.map((m, i) => m.down * sizes[i])),
@@ -131,8 +155,8 @@ export function kineticLayout(words, style, limit = Infinity, keywords = []) {
   if (!words.length) return { rows: [], height: 0, width: 0 };
 
   if (style.kineticLayout === 'one') return done(fit(chunk(0, words.length, 'one', 1)));
-  if (style.kineticLayout === 'duo') { // the last words on a line of their own in the accent font, tucked under the rest
-    const cut = captionRows(words, { ...style, captionLayout: 'duo' }, keywords).find((r) => r.lower).first;
+  if (style.kineticLayout === 'duo' && !looseDuo(words, style, keywords)) { // the last words on a line of their own in the accent font, tucked under the rest
+    const cut = keywords === OWN ? tailOf(words, per) : captionRows(words, { ...style, captionLayout: 'duo' }, keywords).find((r) => r.lower).first;
     const upper = fit(chunk(0, cut, 'base', 1));
     const [lower] = fit([measured(words.slice(cut), cut, 'small', Number(style.accentScale) || 1)]);
     upper.forEach((r, i) => { r.y = i * r.h; });

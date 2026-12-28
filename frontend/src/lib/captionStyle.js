@@ -1743,19 +1743,22 @@ const apart = (a, b) => { const [p, q] = [tones(a), tones(b)]; return Math.hypot
 /** A colour that stands out from `text`: the template's own when it does, else a warm yellow or a mint. */
 const standsOut = (hot, text) => [hot, '#ffc53d', '#2ee6c9'].find((c) => c && apart(c, text) > 95) || '#ff3d7f';
 
-/**
- * How a word that the editor emphasised looks in this template: { box, under, colour, glow, glowSize: design px, grow }. It is the
- * template's own highlight, made to be seen in every template. emphasis_of() in backend/services/rendering.py does the same.
- */
-export function emphasisOf(style, text = style.color || '#ffffff') {
-  const box = style.highlightMode === 'box' && !isDuo(style);
-  const colour = standsOut(style.highlightColor || '#facc15', text);
-  return { box, under: style.highlightMode === 'underline', colour, glow: style.glowSize ? style.glowColor || colour : colour, glowSize: box ? 0 : Math.max(Number(style.glowSize) || 0, 9), grow: box ? 1.06 : 1.12 };
-}
-/** The light around it, as CSS. */
-export const emphasisGlow = (em) => (em.glowSize ? `drop-shadow(0 0 ${em.glowSize}px ${hexToRgba(em.glow, 0.9)}) drop-shadow(0 0 ${em.glowSize * 2}px ${hexToRgba(em.glow, 0.55)})` : 'none');
+/** The colour of an emphasised word in a template whose highlight cannot be told from its other words. Mirrors plain_emphasis() in rendering.py. */
+export const plainEmphasis = (style, text = style.color || '#ffffff') => standsOut(style.highlightColor || '#facc15', text);
 
-export function buildWordStyle(style, { isActive = false, isKeyword = false, isLower = false } = {}) {
+/**
+ * Which words are the special ones of a caption: its highlighted words by name, or, once the editor has pressed "Emphasize" in it, exactly
+ * the words that are marked (`em`). That is passed on in place of the list of names.
+ */
+export const OWN = 'own';
+export const keysOf = (caption) => (caption?.chosen || caption?.words?.some((w) => w?.em) ? OWN : caption?.keywords || []);
+export const isSpecial = (word, keywords) => {
+  if (keywords === OWN) return word?.em === true;
+  const text = bare(word);
+  return Boolean(text) && (keywords || []).some((k) => typeof k === 'string' && bare(k) === text);
+};
+
+export function buildWordStyle(style, { isActive = false, isKeyword = false, isLower = false, isOwn = false } = {}) { // isOwn: the editor emphasised it
   const duo = isDuo(style);
   const mode = duo ? 'color' : style.highlightMode || 'color';
   const emphasised = (isActive && style.karaoke !== false) || (isKeyword && !duo);
@@ -1788,6 +1791,11 @@ export function buildWordStyle(style, { isActive = false, isKeyword = false, isL
     css.letterSpacing = '0px';
   }
 
+  if (isOwn && !duo && (mode === 'none' || (mode !== 'box' && plainEmphasis(style) !== (style.highlightColor || '#facc15')))) {
+    css.color = plainEmphasis(style);
+    if (mode === 'none') return css;
+    style = { ...style, highlightColor: css.color };
+  }
   if (!emphasised || mode === 'none') return css;
 
   if (mode === 'box') {
@@ -1862,9 +1870,8 @@ export function captionRows(words, style, keywords = []) {
   const size = (from) => words.slice(from).reduce((sum, w) => sum + bare(w).length, 0);
   let cut = n - 1;
   if (per > 1 && cut > 1 && size(cut) < 4) cut -= 1;
-  const keys = (keywords || []).map(bare).filter(Boolean);
   for (let i = n - 1; i > 0; i -= 1) {
-    if (keys.includes(bare(words[i]))) {
+    if (isSpecial(words[i], keywords)) {
       if (n - i <= per && size(i) <= 16) cut = i;
       break;
     }

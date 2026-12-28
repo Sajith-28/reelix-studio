@@ -14,7 +14,7 @@ import VoiceRecorder from './components/VoiceRecorder';
 import Timeline from './components/Timeline';
 import StyleInspectorNow from './components/StyleInspector';
 import RenderingProgressModal from './components/RenderingProgressModal';
-import { TEMPLATE_PRESETS, templateToStyle } from './lib/captionStyle';
+import { keysOf, TEMPLATE_PRESETS, templateToStyle } from './lib/captionStyle';
 import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
 import ClientPanelNow from './components/ClientPanel';
@@ -24,7 +24,8 @@ import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
 import FilmScene from './components/FilmScene';
-import { cleanWord, lookOf, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
+import { isKinetic, specialNow } from './lib/kinetic';
+import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
 import { discarded, frameAt, lifted, marksAfterSplit, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
@@ -739,14 +740,19 @@ export default function App() {
     setProject({ ...project, captions: updated });
   };
 
-  /** Makes words stand out in the way of their template, or not any more. In a template with one huge word, that is the word. */
+  /**
+   * Gives words the special look of their template, or takes it away. From then on the editor's choice counts in this caption instead of
+   * the automatic highlight; the words that were special until now stay so. A template with one huge word can only have one.
+   */
   const handleEmphasize = (id, indexes, on) => {
     const captions = project.captions.map((c) => {
       if (c.id !== id) return c;
-      const next = indexes.reduce((x, i) => withLook(x, i, { dx: 0, dy: 0, size: 1, rot: 0, font: null, ...lookOf(x.words?.[i]), em: on }), c);
-      const names = indexes.map((i) => cleanWord(next.words[i].word)).filter(Boolean);
-      const others = (c.keywords || []).filter((k) => !names.some((n) => n.toLowerCase() === String(k).toLowerCase()));
-      return { ...next, keywords: on ? [...others, ...names] : others };
+      const style = c.style || styleConfig;
+      const now = new Set(specialNow(c, style, keysOf(c)));
+      if (on && isKinetic(style) && style.kineticLayout === 'hero') now.clear();
+      indexes.forEach((i) => (on ? now.add(i) : now.delete(i)));
+      const words = withLook(c, -1, null).words.map((w, i) => { const { em: _, ...rest } = w; return now.has(i) ? { ...rest, em: true } : rest; });
+      return { ...c, words, chosen: true, keywords: words.filter((w) => w.em).map((w) => cleanWord(w.word)).filter(Boolean) };
     });
     setProject({ ...project, captions });
   };
@@ -1303,22 +1309,6 @@ export default function App() {
     return true;
   };
 
-  // Toggle Keyword Highlight on Word Click
-  const handleToggleKeyword = (id, word) => {
-    if (!project) return;
-    const key = cleanWord(word);
-    const updatedCaptions = project.captions.map((c) => {
-      if (c.id !== id) return c;
-      const currentKeywords = c.keywords || [];
-      const hasKw = currentKeywords.includes(key);
-      const newKws = hasKw
-        ? currentKeywords.filter((k) => k !== key)
-        : [...currentKeywords, key];
-      return { ...c, keywords: newKws };
-    });
-    setProject({ ...project, captions: updatedCaptions });
-  };
-
   // Move selected word and its group (before/after) to previous or next caption line
   const handleMoveWord = (captionId, wordIndex, direction) => {
     if (!project || !project.captions.length) return;
@@ -1430,7 +1420,8 @@ export default function App() {
       const words = (c.translated_text || '').split(/\s+/).map(cleanWord).filter(Boolean);
       if (!words.length) return c;
       const longest = words.reduce((a, b) => (a.length >= b.length ? a : b), words[0]);
-      return { ...c, keywords: [longest] };
+      const { chosen: _, ...rest } = c;
+      return { ...rest, words: (c.words || []).map(({ em: _em, ...w }) => w), keywords: [longest] };
     });
     setProject({ ...project, captions: updated });
   };
@@ -1650,6 +1641,7 @@ export default function App() {
           onJoin={handleJoin}
           onRegroup={handleRegroup}
           regrouping={regrouping}
+          styleConfig={styleConfig}
           captions={project.captions}
           selectedCaptionId={selectedCaptionId}
           selectedWord={selectedWord}
