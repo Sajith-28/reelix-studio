@@ -13,7 +13,12 @@ const DETOUR = '/backend';
 
 let working = null; // the address that answered, for as long as this page is open
 let studio = null; // {url, pass} of the private studio while it is the one in use
-let home = null; // where the open project lives: 'studio' or 'open'. It cannot move, its video is there.
+// Where the open project lives: 'studio' or 'open'. It cannot move, its video is there. Remembered in this tab, also over a refresh.
+const HOME = 'reelix_home';
+let home = (() => { try { return sessionStorage.getItem(HOME) || null; } catch { return null; } })();
+const setHome = (where) => { home = where; try { if (where) sessionStorage.setItem(HOME, where); else sessionStorage.removeItem(HOME); } catch { /* private window */ } };
+/** A device that may use the studio and whose project is not on the backup server: nothing may go anywhere else. */
+const studioFirst = () => hosted && !studio && (home === 'studio' || (home === null && working === null)) && Boolean(session() || savedPass());
 let studioNote = '';
 
 const PASS = 'reelix_pass';
@@ -33,7 +38,8 @@ export const signedIn = () => Boolean(session());
 /** The address this device is signed in with, 'password', or ''. */
 export const whoAmI = () => { try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(session().split('.')[0].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))).email; } catch { return ''; } };
 export function signOut() {
-  [memory, ticket, studio, home] = ['', '', null, null];
+  [memory, ticket, studio] = ['', '', null];
+  setHome(null);
   keepSession('');
   keepPass('');
   try { ['reelix_project', 'reelix_projectName'].forEach((k) => sessionStorage.removeItem(k)); } catch { /* private window */ } // the next person does not see this one's video
@@ -51,7 +57,7 @@ export async function signIn(what) {
     keepSession(said.session);
     keepPass('');
     ticket = said.pass;
-    home = null;
+    setHome(null);
     return '';
   } catch {
     return 'The website does not answer. Check the internet connection and try again.';
@@ -96,6 +102,7 @@ export const apiFetch = async (path, options = {}) => {
     ...(options.headers || {}),
   };
   const send = () => fetch(apiUrl(path), { ...options, headers });
+  if (studioFirst() && !(await connect())) throw new Error(studioNote || 'The studio does not answer.'); // the first call after a refresh
   if (!studio) return send();
   // The studio's session ends after 45 minutes at most. It is woken again and nobody has to notice.
   const first = await send().catch((e) => { if (e.name === 'AbortError') throw e; return null; });
@@ -160,7 +167,7 @@ async function openStudio(ask) {
 /** Unlocks the private studio on this device. Returns an error text, or '' when it is open. */
 export async function enterCode(code) {
   const said = await openStudio({ code });
-  if (said === 'ok') home = null;
+  if (said === 'ok') setHome(null);
   return said === 'ok' ? '' : said === 'wrong' ? 'That password is not right. Capital letters matter.' : studioNote;
 }
 
@@ -199,7 +206,7 @@ async function findBackend(fresh = false) {
 
 /** Finds a server that answers and waits while a sleeping one wakes up. */
 export const connect = ({ anew = false, fresh = false } = {}) => {
-  if (anew) home = null;
+  if (anew) setHome(null);
   connecting ??= findBackend(fresh).finally(() => { connecting = null; });
   return connecting;
 };
@@ -227,6 +234,10 @@ export const stayAwake = (onReturn) => {
   const timer = setInterval(() => { if (Date.now() - lastSeen > QUIET) return; lastCall = Date.now(); if (studio) connect(); else checkBackendHealth(); }, 4 * 60000);
   return () => { clearInterval(timer); returned.delete(back); };
 };
+/** After a refresh in the editor: finds the server again on which the project lives. True when it answers. */
+export const backHome = () => (hosted ? connect() : Promise.resolve(true));
+/** Whether something sent right now would reach the project's own server. */
+export const atHome = () => !studioFirst();
 /** For a page that comes before the studio: a device that may go in finds it awake. */
 export const wakeEarly = () => { if (hosted && (session() || savedPass())) connect().catch(() => {}); };
 /** On the backup server although this device may use the studio: asks once more, quietly. True when the studio is there now. */
@@ -305,16 +316,16 @@ async function sendInParts(form, onProgress, signal) {
 export async function runJob(path, body, onProgress, signal) {
   const isForm = body instanceof FormData;
   const starting = path === '/api/process-video';
-  if (starting) home = null;
+  if (starting) setHome(null);
   if (hosted) {
     if (starting) onProgress?.({ stage: 'Waking the studio', progress: 0 });
     // The studio is renewed before long work; a sleeping server is woken before a big upload.
-    const ready = await unless(signal, studio ? connect({ fresh: true }) : checkBackendHealth(null, 10000).then((r) => r.online || connect()));
+    const ready = await unless(signal, studio ? connect({ fresh: true }) : studioFirst() ? connect() : checkBackendHealth(null, 10000).then((r) => r.online || connect()));
     if (!ready) throw new Error(studioNote || 'The server does not answer. Check the internet connection and try again.');
     if (starting && body.get('file') instanceof File) await sendInParts(body, onProgress, signal);
   }
   if (signal?.aborted) throw cancelled();
-  if (starting) home = studio ? 'studio' : 'open';
+  if (starting || /^\/api\/projects\/[^/]+\/open$/.test(path)) setHome(studio ? 'studio' : 'open');
   let over = false; // a job that has ended is not cancelled any more
   let res;
   const stopIt = (job) => apiFetch(`/api/jobs/${job}/cancel`, { method: 'POST' }).catch(() => {});

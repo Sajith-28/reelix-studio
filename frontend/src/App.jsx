@@ -19,7 +19,7 @@ import ProgressCard from './components/ProgressCard';
 import ClientStage from './components/ClientStage';
 import ClientPanelNow from './components/ClientPanel';
 import RoughCutPanelNow from './components/RoughCutPanel';
-import { apiFetch, discardProject, resolveMediaUrl, runJob, sendFile, stayAwake } from './lib/api';
+import { apiFetch, atHome, backHome, discardProject, resolveMediaUrl, runJob, sendFile, stayAwake } from './lib/api';
 import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
@@ -79,7 +79,7 @@ export default function App() {
   const [duration, setDuration] = useState(() => {
     try {
       const saved = sessionStorage.getItem('reelix_duration') || sessionStorage.getItem('sublyx_duration');
-      return saved ? parseFloat(saved) : 0;
+      return saved ? parseFloat(saved) : project?.duration || 0;
     } catch { return 0; }
   });
   const [isPlaying, setIsPlaying] = useState(false);
@@ -135,6 +135,13 @@ export default function App() {
   const [rotoJob, setRotoJob] = useState(null);
   const editing = Boolean(project);
   useEffect(() => (editing ? stayAwake() : undefined), [editing]);
+
+  // After a refresh the addresses kept in this tab can be of an earlier day: they are made anew once the server is found
+  useEffect(() => {
+    if (!project) return;
+    backHome().then((ok) => { if (ok) setProject((p) => { const url = p?.server_video_url && resolveMediaUrl(p.server_video_url); return !url || url === p.video_url ? p : { ...p, video_url: url }; }); }).catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Client edits play one clean video; titles, pictures and logo are drawn over it live, so nothing has to be re-rendered.
   const isClient = Boolean(project?.client);
@@ -471,9 +478,10 @@ export default function App() {
     if (!job || (kept.current.job === job && kept.current.state === state)) return;
     kept.current = { job, state };
     const path = `/api/projects/${job}/save`;
+    if (leaving && !atHome()) return; // it is still in this tab and is saved after the refresh
     if (leaving && navigator.sendBeacon?.(resolveMediaUrl(path), new Blob([state], { type: 'application/json' }))) return;
     apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: state })
-      .then((r) => { if (!r.ok && r.status !== 404) throw new Error('not saved'); setLastSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })); })
+      .then((r) => { if (!r.ok) throw new Error('not saved'); setLastSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })); })
       .catch(() => { if (kept.current.state === state) kept.current = { job: null, state: '' }; }); // tried again with the next change
   };
   useEffect(() => {

@@ -154,7 +154,8 @@ export default function VideoPreview({
   const backNow = pictures.some((e) => isBackPicture(e) && currentTime >= e.start && currentTime < e.end);
   const containerRef = useRef(null);
   const reportedRef = useRef(null);
-  const [videoDimensions, setVideoDimensions] = useState({ width: 0, height: 0, aspect: '' });
+  // The shape of the video is known from its project, so the box is right before the video itself has answered
+  const [videoDimensions, setVideoDimensions] = useState(() => { const [w, h] = String(project?.resolution || '').split('x').map(Number); return w && h ? { width: w, height: h, aspect: `${w} / ${h}` } : { width: 0, height: 0, aspect: '' }; });
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [isStretching, setIsStretching] = useState(false);
@@ -271,6 +272,26 @@ export default function VideoPreview({
       }
       onLoadedMetadata(videoRef.current.duration || 0);
     }
+  };
+
+  // A video from the cache can be ready before this page listens to it: then it is asked. One that cannot be loaded, because the studio
+  // is just waking up, is loaded again.
+  const tries = useRef(0);
+  const again = useRef(0);
+  useEffect(() => {
+    tries.current = 0;
+    if (videoRef.current?.readyState >= 1) handleLoadedMetadata();
+    return () => clearTimeout(again.current);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoUrl]);
+  const handleVideoError = (e) => {
+    if (!videoUrl) return;
+    const v = e.currentTarget;
+    if (tries.current >= 8) return;
+    tries.current += 1;
+    if (tries.current === 3) onVideoError?.(v.error?.code || 0); // by now it is not just a studio that is waking up
+    clearTimeout(again.current);
+    again.current = setTimeout(() => { if (videoRef.current === v && v.error) v.load(); }, Math.min(8000, 1000 * tries.current));
   };
 
   const handleSeekChange = (e) => {
@@ -744,7 +765,7 @@ export default function VideoPreview({
             onLoadedMetadata={handleLoadedMetadata}
             onClick={() => { if (!isSelected && performance.now() - settled.current > 250) onTogglePlay(); }} // with options open, a click beside the text only closes them
             onEnded={() => isPlaying && onTogglePlay()}
-            onError={(e) => videoUrl && onVideoError?.(e.currentTarget.error?.code || 0)}
+            onError={handleVideoError}
             playsInline
             className="w-full h-full object-contain cursor-pointer block"
             style={clipLook && currentTime >= clipLook.start - 0.02 && currentTime < clipLook.end ? treatPreview(clipLook) : undefined}
