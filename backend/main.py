@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from services import access, clients, host, inserts, jobs, pictures, pipeline, roto
+from services import access, clients, host, inserts, jobs, pictures, pieces, pipeline, roto
 from services.audio import get_video_info
 from services.keys import key_status
 from services.rendering import render_captioned_video
@@ -33,6 +33,7 @@ from services.srt import generate_srt_content
 
 app = FastAPI(title="REELIX API", version="2.0.0")
 
+app.add_middleware(pieces.Pieces)  # videos go out in small pieces, so little of the free data is wasted
 app.add_middleware(access.Door)  # inside CORS, so the website can read a refusal too
 
 # CORS setup — allow any origin for cross-device access
@@ -54,6 +55,15 @@ for d in (UPLOADS_DIR, TEMP_DIR, EXPORTS_DIR):
     os.makedirs(d, exist_ok=True)
 
 app.mount("/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
+
+
+@app.get("/api/strip/{name}")
+def film_strip(name: str, n: int = 40):
+    """The small pictures along the video's track, `n` of them side by side in one image, so that no page has to load the video for them."""
+    path = pieces.strip(os.path.join(UPLOADS_DIR, os.path.basename(name)), n)
+    if not path:
+        raise HTTPException(status_code=404, detail="No pictures for this video.")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 class Downloads(StaticFiles):

@@ -1,5 +1,10 @@
-/** REELIX — small pictures of the video along its track. Read once per video by a player of its own, after the editor has settled. */
+/**
+ * REELIX — small pictures of the video along its track. The server makes them as one image; only when it cannot, a player of its own
+ * reads them from the video, which loads all of it once more.
+ */
 import { memo, useEffect, useRef, useState } from 'react';
+import { resolveMediaUrl } from '../lib/api';
+import { loadImage } from '../lib/clientStage';
 
 const COUNT = 80;
 const TALL = 76;
@@ -18,7 +23,20 @@ export default memo(function FilmStrip({ url, duration, width, height }) {
       v.addEventListener(name, () => { clearTimeout(t); ok(); }, { once: true });
       v.addEventListener('error', () => { clearTimeout(t); no(new Error('broken')); }, { once: true });
     });
+    const n = Math.min(COUNT, Math.max(8, Math.ceil(duration)));
+    /** All pictures at once, from the server. */
+    const whole = async () => {
+      const name = url.match(/\/uploads\/([^/?#]+)/)?.[1];
+      if (!name) return false;
+      const im = await loadImage(resolveMediaUrl(`/api/strip/${name}?n=${n}`)).catch(() => null);
+      if (!im) return false;
+      const wide = im.naturalWidth / n;
+      const cut = Array.from({ length: n }, (_, i) => { const c = document.createElement('canvas'); [c.width, c.height] = [Math.round(wide), TALL]; c.getContext('2d').drawImage(im, i * wide, 0, wide, im.naturalHeight, 0, 0, c.width, TALL); return c; });
+      if (on) setShots({ url, list: cut, n });
+      return true;
+    };
     const run = async () => {
+      if (await whole() || !on) return;
       v.muted = true;
       v.crossOrigin = 'anonymous';
       v.preload = 'auto';
@@ -26,7 +44,6 @@ export default memo(function FilmStrip({ url, duration, width, height }) {
       v.src = url;
       await ready;
       const wide = Math.max(8, Math.round((TALL * v.videoWidth) / Math.max(1, v.videoHeight)));
-      const n = Math.min(COUNT, Math.max(8, Math.ceil(duration)));
       // Coarse first, then in between: the whole track fills at once and gets finer
       const order = [...Array(n).keys()].sort((a, b) => (a % 4 !== 0) - (b % 4 !== 0) || a - b);
       for (const i of order) {
