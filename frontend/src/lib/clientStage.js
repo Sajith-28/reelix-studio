@@ -26,7 +26,7 @@ export const isBack = (e) => (e.type === 'media'
 export const LIVE_KEYS = ['dx', 'dy', 'rot', 'px', 'py', 'pz', 'h', 'cx', 'cy', 'cw'];
 const LIVE_OPTIONS = ['logo_x', 'logo_y', 'logo_w', 'logo_rot', 'zoom', 'zooms', 'zoom_amount', 'keep_people', 'frame'];
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
-const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null]]).filter(([, [size, font]]) => size !== 1 || font));
+const still = (parts) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, [q.size || 1, q.font || null, q.em ?? null]]).filter(([, [size, font, em]]) => size !== 1 || font || em !== null));
 export const layersKey = (plan, options) => JSON.stringify([(plan || []).map((e) => ({ ...without(e, [...LIVE_KEYS, 'line', 'peaks', 'vol', 'main', 'name', 'ar', 'track']), parts: still(e.parts) })), without(options, LIVE_OPTIONS)]);
 
 // ───────────── where things are ─────────────
@@ -244,6 +244,206 @@ export const eachWordOf = (plan) => {
 
 /** The pieces a line consists of right now: its words, or the line itself. */
 export const piecesOf = (e, line) => (e.split?.includes(line) && canSplit(e, line) ? lineText(e, line).trim().split(/\s+/).map((_, i) => `${line}.${i}`) : [line]);
+
+// ───────────── emphasis ─────────────
+// A title has a normal style and a special one: white over lime, the red of a price, the gold of a spec. A word whose look differs
+// from its line carries `em`: true for the special style, false for the normal one. The export has the same rule (title_looks.special).
+
+const lineIsSpecial = (e, line, look) => (['pair', 'price'].includes(e.type) ? line === 'bottom' : line !== 'top' || (look || 'ameen') !== 'ameen');
+export const canEmphasize = (e) => Boolean(e) && !['media', 'follow', 'bye'].includes(e.type);
+export const lookOf = (e, options) => e.look || options?.look || 'ameen';
+
+/** The single pieces behind a list of keys: a line stands for its words, none at all for the whole title. */
+export const singles = (e, keys) => [...new Set((keys.length ? keys : linesOf(e)).flatMap((k) => (k.includes('.') ? [k] : piecesOf(e, k))))].filter((k) => textOf(e, k).trim());
+
+export const isEmphasized = (e, key, look) => (e.parts?.[key] ?? e.parts?.[key.split('.')[0]])?.em ?? lineIsSpecial(e, key.split('.')[0], look);
+
+/** The change that gives these words the special style of their title, or the normal one. A font of their own makes room for it. */
+export function emphasize(e, keys, on, look) {
+  let x = e;
+  keys.forEach((k) => { const line = k.split('.')[0]; if (k.includes('.') && !x.split?.includes(line) && canSplit(x, line)) x = { ...x, ...splitLine(x, line) }; });
+  const parts = { ...x.parts };
+  singles(x, keys).forEach((k) => {
+    const { em: _, font: __, ...q } = parts[k] || {};
+    parts[k] = on === lineIsSpecial(x, k.split('.')[0], look) ? q : { ...q, em: on };
+  });
+  return { ...(x.split ? { split: x.split } : {}), parts };
+}
+
+// ───────────── words that change lines ─────────────
+
+const wordsIn = (e, line) => lineText(e, line).split(/\s+/).filter(Boolean);
+const LONGEST = 40; // letters on one line; more would be too small to read
+
+/** Puts these words, [{ text, q }], on a line of a title. */
+function fillLine(e, line, list) {
+  const parts = Object.fromEntries(Object.entries(e.parts || {}).filter(([k]) => k !== line && !k.startsWith(`${line}.`)));
+  const several = list.length > 1;
+  list.forEach(({ q }, i) => { if (q && Object.keys(q).length) parts[several ? `${line}.${i}` : line] = q; });
+  return { ...e, ...setLine(e, line, list.map((w) => w.text).join(' ')), parts, split: [...(e.split || []).filter((l) => l !== line), ...(several ? [line] : [])] };
+}
+
+/** Where words of a line go: to the next line of their title, or to the title before or after it. `times`: when each title shows. */
+export function lineBeside(plan, times, id, line, direction) {
+  const back = direction === 'previous';
+  const e = plan.find((x) => x.id === id);
+  if (!e || !canEmphasize(e)) return null;
+  const lines = linesOf(e);
+  const beside = lines[lines.indexOf(line) + (back ? -1 : 1)];
+  if (beside) return { id, line: beside };
+  const when = new Map(times.map((t) => [t.id, t]));
+  const row = plan.filter((x) => canEmphasize(x) && x.enabled !== false && when.has(x.id) && !isBlank(x)).sort((a, b) => when.get(a.id).start - when.get(b.id).start);
+  const at = row.findIndex((x) => x.id === id);
+  const goal = at < 0 ? null : row[at + (back ? -1 : 1)];
+  if (!goal) return null;
+  const full = linesOf(goal).filter((l) => lineText(goal, l).trim());
+  return { id: goal.id, line: back ? full[full.length - 1] : full[0] };
+}
+
+/** Every word of a title in the order it is read: { line, text, q: its settings, key: what it is called when chosen }. */
+export const wordsOfTitle = (e) => linesOf(e).flatMap((line) => {
+  const all = wordsIn(e, line);
+  const open = all.length > 1 && e.split?.includes(line);
+  return all.map((text, i) => ({ line, text, q: e.parts?.[open ? `${line}.${i}` : line], key: all.length > 1 ? `${line}.${i}` : line }));
+});
+
+/** The title with only these of its words, each on its own line still. */
+const refill = (e, words) => linesOf(e).reduce((x, line) => fillLine(x, line, words.filter((w) => w.line === line)), e);
+
+/** The title with the lines of these words taken apart, so that each word can be chosen. */
+export const opened = (e, keys) => keys.reduce((x, k) => { const line = k.split('.')[0]; return k.includes('.') && !x.split?.includes(line) ? { ...x, ...splitLine(x, line) } : x; }, e);
+
+/** Hands words over from `from` (which becomes `left`) to a line of the title `goal.id`. */
+function handOver(plan, times, from, left, moved, goal, back, options, join) {
+  const same = goal.id === from.id;
+  const to = same ? left : plan.find((x) => x.id === goal.id);
+  const special = lineIsSpecial(to, goal.line, lookOf(to, options));
+  const come = moved.map(({ text, q = {} }) => {
+    const { dx: _, dy: __, em, ...look } = q; // its place belonged to the old line
+    return { text, q: em === true && !special ? { ...look, em } : look };
+  });
+  const there = wordsOfTitle(to).filter((w) => w.line === goal.line);
+  const together = back ? [...there, ...come] : [...come, ...there];
+  if (together.map((w) => w.text).join(' ').length > LONGEST) return null;
+  let next = fillLine(to, goal.line, together);
+  let rest = left;
+  if (!same) { // titles that follow each other share a border in time, and it moves with the words
+    const [a, b] = [times.find((t) => t.id === from.id), times.find((t) => t.id === goal.id)];
+    const all = wordsOfTitle(from).length;
+    const gone = isBlank(left);
+    const r = (v) => Math.round(v * 1000) / 1000;
+    if (back && (join || a.start - b.end < 1) && a.start >= b.start) {
+      const border = gone ? a.end : Math.min(a.start + ((a.end - a.start) * moved.length) / all, a.end - 0.4);
+      if (border > a.start) { next = { ...next, t1: r(Math.max(b.end, gone ? border : border - 0.04)) }; if (!gone) rest = { ...left, t0: r(border), t1: left.t1 ?? r(a.end) }; }
+    } else if (!back && b.start - a.end < 1 && b.start >= a.start) {
+      const border = gone ? a.start : Math.max(a.end - ((a.end - a.start) * moved.length) / all, a.start + 0.4);
+      if (border < a.end) { next = { ...next, t0: r(Math.min(b.start, border)), t1: next.t1 ?? r(b.end) }; if (!gone) rest = { ...left, t1: r(border - 0.04) }; }
+    }
+  }
+  return { plan: plan.flatMap((x) => (x.id === goal.id ? [next] : x.id === from.id ? (isBlank(rest) ? [] : [rest]) : [x])), id: goal.id, first: back ? there.length : 0, count: together.length };
+}
+
+/**
+ * Moves words of one line to the line before or after, in the order they are spoken: what stands before them goes along backwards,
+ * what stands behind them forwards. They take the style of the line they come to; an emphasised word stays special.
+ * Returns { plan, id, picked: keys at the new place }, or null when there is no room.
+ */
+export function moveTitleWords(plan, times, id, keys, direction, options) {
+  const line = keys[0]?.split('.')[0];
+  const goal = line && lineBeside(plan, times, id, line, direction);
+  if (!goal || keys.some((k) => k.split('.')[0] !== line)) return null;
+  const back = direction === 'previous';
+  const from = plan.find((x) => x.id === id);
+  const list = wordsOfTitle(from).filter((w) => w.line === line);
+  const chosen = [...new Set(keys.flatMap((k) => (k.includes('.') ? [Number(k.split('.')[1])] : list.map((_, i) => i))))].sort((p, q) => p - q);
+  const cut = back ? Math.max(...chosen) + 1 : Math.min(...chosen);
+  const [moved, rest] = back ? [list.slice(0, cut), list.slice(cut)] : [list.slice(cut), list.slice(0, cut)];
+  if (!moved.length) return null;
+  const got = handOver(plan, times, from, fillLine(from, line, rest), moved, goal, back, options);
+  return got && { plan: got.plan, id: got.id, picked: chosen.map((i) => (got.count > 1 ? `${goal.line}.${got.first + (back ? i : i - cut)}` : goal.line)) };
+}
+
+// ───────────── titles as captions ─────────────
+// The Captions tab shows a client's titles like the captions of an ordinary video: one card per title, its lines under each other.
+
+/** [{ id, no, start, end, translated_text, special: numbers of its special words, behind }] in the order they appear. `times`: when each title shows. */
+export function titleCards(plan, times, options) {
+  const when = new Map(times.map((t) => [t.id, t]));
+  return plan.filter((e) => canEmphasize(e) && e.enabled !== false && when.has(e.id)).map((e) => ({ e, t: when.get(e.id) })).sort((a, b) => a.t.start - b.t.start)
+    .map(({ e, t }, i) => ({ id: e.id, no: i + 1, start: t.start, end: t.end, translated_text: linesOf(e).map((l) => lineText(e, l)).join('\n'), behind: Boolean(e.behind),
+      special: wordsOfTitle(e).flatMap((w, k) => (isEmphasized(e, w.key, lookOf(e, options)) ? [k] : [])) }));
+}
+
+/** Words of a card go to the card before or after, like the words of a caption do. `picked` are keys again. */
+export function moveCardWords(plan, times, id, chosen, direction, options, join = false) {
+  const cards = titleCards(plan, times, options);
+  const at = cards.findIndex((c) => c.id === id);
+  const back = direction === 'previous';
+  const goal = cards[at + (back ? -1 : 1)];
+  if (at < 0 || !goal || !chosen.length) return null;
+  const from = plan.find((e) => e.id === id);
+  const to = plan.find((e) => e.id === goal.id);
+  const list = wordsOfTitle(from);
+  const cut = back ? Math.max(...chosen) + 1 : Math.min(...chosen);
+  const [moved, rest] = back ? [list.slice(0, cut), list.slice(cut)] : [list.slice(cut), list.slice(0, cut)];
+  if (!moved.length) return null;
+  const lines = linesOf(to);
+  const full = lines.filter((l) => wordsIn(to, l).length);
+  const line = back ? lines[Math.min(full.length ? lines.indexOf(full[full.length - 1]) + 1 : 0, lines.length - 1)] : full[0] || lines[0]; // an empty line behind them is used first
+  const got = handOver(plan, times, from, refill(from, rest), moved, { id: goal.id, line }, back, options, join);
+  return got && { plan: got.plan, id: got.id, picked: [...chosen].sort((p, q) => p - q).map((i) => (got.count > 1 ? `${line}.${got.first + (back ? i : i - cut)}` : line)) };
+}
+
+/** What was typed on a card: one row per line of the title. Words that only change their row keep their looks. */
+export function typeCard(e, value) {
+  const lines = linesOf(e);
+  const rows = value.split('\n');
+  const text = lines.map((_, i) => (i < lines.length - 1 ? rows[i] ?? '' : rows.slice(i).join(' ')));
+  const count = (v) => v.split(/\s+/).filter(Boolean).length;
+  const old = wordsOfTitle(e);
+  if (text.some((v, i) => count(v) !== wordsIn(e, lines[i]).length) && text.join(' ').split(/\s+/).filter(Boolean).join(' ') === old.map((w) => w.text).join(' ')) {
+    let k = 0;
+    const words = lines.flatMap((line, i) => Array.from({ length: count(text[i]) }, () => { const { q, text: word, line: was } = old[k]; k += 1; const { dx: _, dy: __, ...look } = q || {}; return { line, text: word, q: was === line ? q : look }; }));
+    return refill(e, words);
+  }
+  return lines.reduce((x, line, i) => (text[i] === lineText(x, line) ? x : { ...x, ...retype(x, line, text[i]) }), e);
+}
+
+/** One title as two that follow each other: the words said before `time`, and the rest. */
+export function splitTitle(e, { start, end }, time, id) {
+  const words = wordsOfTitle(e);
+  if (words.length < 2 || time < start + 0.2 || time > end - 0.2) return null;
+  const n = clamp(Math.round((words.length * (time - start)) / (end - start)), 1, words.length - 1);
+  const by = e.lines ? { moved: e.moved || 0.001 } : {}; // the lines of a spec come in while the title is there, whatever their own time was
+  return [{ ...refill(e, words.slice(0, n)), ...by, t0: start, t1: time }, { ...refill(e, words.slice(n)), ...by, id, t0: time, t1: end }];
+}
+
+/** Other words for some that are written wrong: [title, how often]. `find` are cleaned words, `clean` cleans one. */
+export function replaceWords(e, find, put, clean) {
+  let n = 0;
+  const next = linesOf(e).reduce((x, line) => {
+    let list = wordsOfTitle(x).filter((w) => w.line === line);
+    const before = n;
+    for (let i = 0; i + find.length <= list.length; i += 1) {
+      if (!find.every((f, k) => clean(list[i + k].text).toLowerCase() === f)) continue;
+      list = [...list.slice(0, i), ...put.map((text, k) => ({ text, q: list[i + Math.min(k, find.length - 1)].q })), ...list.slice(i + find.length)];
+      i += put.length - 1;
+      n += 1;
+    }
+    return n === before ? x : fillLine(x, line, list);
+  }, e);
+  return [next, n];
+}
+
+// The model name and the price jump have two places of their own; switching between front and behind must not move them.
+const OWN_PLACE = { model: [0.695, 0.186], price: [0.71, 0.23] };
+
+/** The change that puts a title behind the person, or in front, at the place where it is. */
+export function flipped(e) {
+  const behind = !e.behind;
+  const place = OWN_PLACE[e.type];
+  return { behind, ...(place ? { dy: Math.round(((e.dy || 0) + (behind ? place[0] - place[1] : place[1] - place[0])) * 10000) / 10000 } : {}) };
+}
 
 /** Only this piece of a title left, for a copy of its own. */
 export function onlyPart(e, key) {

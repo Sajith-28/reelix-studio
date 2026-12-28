@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
-import { canSplit, clamp, drawStage, isBack, linesOf, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
+import { canEmphasize, canSplit, clamp, drawStage, emphasize, flipped, isBack, isEmphasized, linesOf, lookOf, singles, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
 import { around, clicked, follow, sharedScale } from '../lib/wordGroup';
 import FontMenu from './FontMenu';
 
@@ -17,13 +17,11 @@ const RAD = Math.PI / 180;
 const SNAP = 7; // screen pixels
 const HOME = { dx: 0, dy: 0, rot: 0, size: 1, px: 0, py: 0, pz: 1, h: null, cx: null, cy: null, cw: null };
 /** Lines keep their font when they go back to their place. */
-const homeParts = (parts, key) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, key === undefined || k === key || k.startsWith(`${key}.`) ? { font: q.font } : q]));
+const homeParts = (parts, key) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, key === undefined || k === key || k.startsWith(`${key}.`) ? { font: q.font, em: q.em } : q]));
 const LEVELS = [['word', 'Word'], ['line', 'Line'], ['title', 'Title']];
 const baseId = (id) => id?.split('/')[0] ?? null;
 const partKey = (id) => id?.split('/')[1];
 const LOGO_HOME = { logo_x: null, logo_y: null, logo_w: null, logo_rot: 0 };
-// The model name and the price jump have two places of their own; switching between front and behind must not move them.
-const OWN_PLACE = { model: [0.695, 0.186], price: [0.71, 0.23] };
 
 const inside = (p, x, y, slack = 0) => {
   const [c, s] = [Math.cos(-p.rot * RAD), Math.sin(-p.rot * RAD)];
@@ -35,7 +33,7 @@ const reach = (p) => { // half width and height of the upright box around a turn
   return [(p.w * c + p.h * s) / 2, (p.w * s + p.h * c) / 2];
 };
 
-export default function ClientStage({ videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, onElement, onOptions, onDuplicate, many, onDelete, onTogglePlay, onPause, onFontSaved }) {
+export default function ClientStage({ videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, also, onChoose, onElement, onOptions, onDuplicate, many, onDelete, onTogglePlay, onPause, onFontSaved }) {
   const canvas = useRef(null);
   const root = useRef(null);
   const scratch = useRef(null);
@@ -45,10 +43,8 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const media = useRef(new Map());
   const [level, setLevel] = useState('word'); // what a click takes hold of: a word, a line or the whole title
   const touched = useRef(null); // where the pointer went down last
-  const [also, setAlso] = useState([]); // chosen together with `selected`: Shift and click, or "Add word"
   const [adding, setAdding] = useState(false);
-  const joined = useRef(null); // the selection the list above belongs to
-  useEffect(() => { if (joined.current !== selected) { setAlso([]); if (!selected) setAdding(false); } }, [selected]);
+  useEffect(() => { if (!selected) setAdding(false); }, [selected]);
   const [ready, setReady] = useState(null); // { layers, images }: a new version is shown only once all of it has loaded
   const [moving, setMoving] = useState(null); // { mode, label, x, y }
   const [guides, setGuides] = useState([]);
@@ -246,7 +242,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     return next;
   };
   const putAll = (many) => Object.entries(many).forEach(([id, values]) => onElement(id, values));
-  const choose = (list) => { joined.current = list[0] ?? null; setAlso(list.slice(1)); if ((list[0] ?? null) !== selected) onSelect(list[0] ?? null); };
+  const choose = onChoose;
   const at = (ev) => { const r = root.current.getBoundingClientRect(); return [(ev.clientX - r.left) / k, (ev.clientY - r.top) / k]; };
   const hit = (x, y) => {
     if (chosen && chosen.pose.kind === 'free' && inside(chosen.pose, x, y, 4 / k)) return chosen;
@@ -492,12 +488,16 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     onSelect(`${e.id}/${part?.includes('.') ? part : near(keys) ?? keys[0]}`);
   };
 
-  const flip = (target) => {
-    const { e } = target;
-    const behind = !e.behind;
-    const place = OWN_PLACE[e.type];
-    put(target, { behind, ...(place ? { dy: Math.round(((e.dy || 0) + (behind ? place[0] - place[1] : place[1] - place[0])) * 10000) / 10000 } : {}) });
+  // ── the special style of the title, for everything chosen ──
+  const stressed = (several_) => {
+    const keysOf = new Map();
+    (several_ ? group : [chosen]).filter((o) => o && canEmphasize(o.e)).forEach((o) => { const key = partKey(o.id); keysOf.set(o.e, [...(keysOf.get(o.e) || []), ...(key === undefined ? linesOf(o.e) : [key])]); });
+    const list = [...keysOf];
+    const on = list.length > 0 && list.every(([e, keys_]) => singles(e, keys_).every((key) => isEmphasized(e, key, lookOf(e, options))));
+    return list.length ? { on, toggle: () => putAll(Object.fromEntries(list.map(([e, keys_]) => [e.id, emphasize(e, keys_, !on, lookOf(e, options))]))) } : null;
   };
+
+  const flip = (target) => put(target, flipped(target.e));
 
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const wide = Math.round(clamp(width * ratio, 540, 1080));
@@ -559,6 +559,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
               <div className="flex items-center gap-1">
                 <span className="px-2 text-xs font-bold text-emerald-200 whitespace-nowrap">{group.length} words chosen</span>
                 <Tool label={adding ? 'Stop adding' : 'Add another word (or hold Shift and click)'} on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />
+                <Emphasize {...stressed(true)} />
                 <Tool label="Change the font of all" on={editing === 'font'} onClick={() => setEditing(editing === 'font' ? false : 'font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />
                 <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => putAll(together(group, { dx: layers.W / 2 - pose.x }))} />
                 <Tool label="Back to the original place" path="M4 4v6h6M4.5 10a8 8 0 1 1-.4 5" onClick={() => { const next = {}; group.forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], ...(key === undefined ? { ...HOME, parts: homeParts(e.parts) } : { parts: homeParts(e.parts, key) }) }; }); putAll(next); }} />
@@ -598,6 +599,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
             <div className="flex items-center justify-center">
               {pose.kind === 'free' && chosen.id !== 'logo' && part !== 'hands' && <Tool label="Add another word (or hold Shift and click)" on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />}
               {canType(chosen.e) && part !== 'hands' && <Tool label="Edit text" onClick={() => setEditing('text')} path="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4" />}
+              {canType(chosen.e) && part !== 'hands' && <Emphasize {...stressed(false)} />}
               {canType(chosen.e) && part !== 'hands' && <Tool label="Change the font" onClick={() => setEditing('font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />}
               {pose.kind === 'free' && <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...pose, x: layers.W / 2 }, layers))} />}
               {(chosen.e?.type === 'media' ? chosen.e.layout === 'card' : chosen.e && chosen.e.type !== 'follow') && (
@@ -663,6 +665,13 @@ function Tools({ root, pose, k, beside, children }) {
       onPointerDown={(ev) => ev.stopPropagation()}>
       {children}
     </div>, document.body);
+}
+
+function Emphasize({ on, toggle }) {
+  return toggle ? (
+    <button type="button" aria-label="Emphasize" aria-pressed={on} title={on ? 'Emphasized: back to the normal style of the title' : 'Emphasize: the special style of this title'} onClick={toggle}
+      className={`w-7 h-8 rounded-md text-base font-black cursor-pointer ${on ? 'bg-marigold text-slate-950' : 'text-marigold hover:bg-slate-700'}`}>✦</button>
+  ) : null;
 }
 
 function Tool({ label, path, on, onClick }) {

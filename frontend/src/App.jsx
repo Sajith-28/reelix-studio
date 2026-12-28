@@ -27,7 +27,7 @@ import FilmScene from './components/FilmScene';
 import { isKinetic, specialNow } from './lib/kinetic';
 import { cleanWord, moveWords, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
-import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
+import { canEmphasize, eachWordOf, emphasize, flipped, isBlank, layersKey, linesOf, lookOf, moveCardWords, moveTitleWords, onlyPart, opened, replaceWords, retype, splitTitle, textOf, titleCards, typeCard, wordsOfTitle } from './lib/clientStage';
 import { discarded, frameAt, lifted, marksAfterSplit, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
 import { steady } from './lib/steady';
 import Shortcuts from './components/Shortcuts';
@@ -149,7 +149,10 @@ export default function App() {
   const [plate, setPlate] = useState(null); // { key, url }
   const [clientJob, setClientJob] = useState(null);
   const [layers, setLayers] = useState(null); // what the backend knows about the plan: timing, lettering, camera
-  const [selectedElement, setSelectedElement] = useState(null); // "e4", or "e4/line0" for one line of it, or "logo"
+  const [chosenElements, chooseElements] = useState([]); // of a client edit: "e4", "e4/line0" for one line of it, "e4/top.1" for a word, or "logo"; more than one with Shift + click
+  const selectedElement = chosenElements[0] ?? null;
+  const alsoElements = useMemo(() => chosenElements.slice(1), [chosenElements]);
+  const setSelectedElement = useCallback((id) => chooseElements(id ? [id] : []), []);
   const [fontsVersion, setFontsVersion] = useState(0);
   const [hand, setHand] = useState(false); // the picture itself is being moved, not the titles on it
   const plateKey = isClient ? plateKeyOf(project) : '';
@@ -1310,6 +1313,76 @@ export default function App() {
     return true;
   };
 
+  // ── a client's titles, edited in the same Captions tab as ordinary captions ──
+  const cards = useMemo(() => (isClient ? titleCards(project.plan || [], timelineItems, project.options) : NO_CAPTIONS), [isClient, project?.plan, project?.options, timelineItems]);
+  const cardsNow = cards.filter((c) => currentTime >= c.start && currentTime <= c.end).map((c) => c.id).join();
+  const cardTime = useMemo(() => currentTime, [cardsNow, cards]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cardWords = useMemo(() => {
+    const [id, first] = (chosenElements[0] || '').split('/');
+    const e = isClient && first !== undefined ? project.plan.find((x) => x.id === id) : null;
+    const keys = chosenElements.filter((k) => k.startsWith(`${id}/`)).map((k) => k.split('/')[1]);
+    const list = e && canEmphasize(e) ? wordsOfTitle(e).flatMap((w, k) => (keys.includes(w.key) || keys.includes(w.line) ? [k] : [])) : [];
+    return list.length ? { captionId: id, list } : null;
+  }, [isClient, chosenElements, project?.plan]);
+  const putTitle = (id, next) => setProject((p) => ({ ...p, plan: p.plan.map((e) => (e.id === id ? next : e)) }));
+  /** Goes to where a title can be seen, unless it is on screen already. */
+  const showTitle = (id, always = false) => {
+    const t = timelineItems.find((x) => x.id === id);
+    if (t && (always || currentTime < t.start || currentTime >= t.end)) { setIsPlaying(false); setCurrentTime(t.rest); }
+  };
+  const keysOfCard = (e, list) => { const words = wordsOfTitle(e); return list.map((k) => words[k]?.key).filter(Boolean); };
+  const handleCardWords = (sel) => {
+    if (!sel) { chooseElements(chosenElements[0] ? [chosenElements[0].split('/')[0]] : []); return; }
+    const e = project.plan.find((x) => x.id === sel.captionId);
+    const keys = keysOfCard(e, sel.list);
+    const open = opened(e, keys);
+    if (open !== e) putTitle(e.id, open);
+    chooseElements(keys.map((k) => `${e.id}/${k}`));
+    showTitle(e.id);
+  };
+  const putMoved = (got, id) => {
+    if (!got) { setSaid({ text: 'That title has no room for more words' }); return; }
+    setProject((p) => ({ ...p, plan: got.plan }));
+    chooseElements(got.picked.map((key) => `${got.id}/${key}`));
+    if (got.id !== id) showTitle(got.id);
+  };
+  const handleMoveTitleWords = (id, keys, direction) => putMoved(moveTitleWords(project.plan, timelineItems, id, keys, direction, project.options), id);
+  const handleMoveCardWords = (id, list, direction) => putMoved(moveCardWords(project.plan, timelineItems, id, list, direction, project.options), id);
+  const handleJoinTitles = (id) => {
+    const next = cards[cards.findIndex((c) => c.id === id) + 1];
+    if (!next) { setSaid({ text: 'There is no title after this one' }); return; }
+    const all = wordsOfTitle(project.plan.find((e) => e.id === next.id)).map((_, k) => k);
+    const got = moveCardWords(project.plan, timelineItems, next.id, all, 'previous', project.options, true);
+    if (!got) { setSaid({ text: 'These two are too long for one title' }); return; }
+    setProject((p) => ({ ...p, plan: got.plan }));
+    setSelectedElement(id);
+    setSaid({ text: 'Joined' });
+  };
+  const handleSplitTitle = () => {
+    const time = roundThree(nowAt());
+    const inside = (c) => c && time > c.start && time < c.end;
+    const card = [cards.find((c) => c.id === selectedElement?.split('/')[0])].find(inside) || cards.find(inside);
+    const halves = card && splitTitle(project.plan.find((e) => e.id === card.id), card, time, `n${Date.now()}`);
+    if (!halves) { setSaid({ text: 'Move the playhead into a title of two or more words first' }); return; }
+    setProject((p) => ({ ...p, plan: p.plan.flatMap((e) => (e.id === card.id ? halves : [e])) }));
+    setSelectedElement(halves[1].id);
+  };
+  const handleReplaceInTitles = (from, to) => {
+    const find = splitWords(from).map((w) => cleanWord(w).toLowerCase());
+    const put = splitWords(to);
+    if (!find.length || !put.length) return;
+    let n = 0;
+    const plan = project.plan.map((e) => { if (!canEmphasize(e)) return e; const [next, k] = replaceWords(e, find, put, cleanWord); n += k; return k ? next : e; });
+    if (n) setProject((p) => ({ ...p, plan }));
+    setSaid({ text: n ? `Replaced ${n} time${n > 1 ? 's' : ''}` : `“${from}” is not in the titles` });
+  };
+  const handleTitleTiming = (id, field, value) => {
+    const card = cards.find((c) => c.id === id);
+    if (!card || Number.isNaN(Number(value))) return;
+    const v = roundTwo(field === 'start' ? clampTo(value, 0, card.end - 0.3) : Math.max(value, card.start + 0.3));
+    updateElement(id, field === 'start' ? { t0: v } : { t1: v });
+  };
+
   /** The chosen words of a caption go over to the one before or after it, and stay chosen there. */
   const handleMoveWord = (captionId, indexes, direction) => {
     const got = moveWords(project.captions, project.captions.findIndex((c) => c.id === captionId), indexes, direction, (c) => specialNow(c, c.style || styleConfig, keysOf(c)));
@@ -1528,7 +1601,7 @@ export default function App() {
         <aside className={`w-full lg:w-80 2xl:w-96 max-lg:order-2 max-lg:flex-1 max-lg:min-h-0 bg-slate-900 lg:border-r border-slate-700 flex-col lg:shrink-0 overflow-hidden ${sheet === 'cut' ? 'flex' : 'hidden lg:flex'}`}>
         {project.cuts && (
           <div className="flex shrink-0 border-b border-slate-800 bg-slate-950/40" role="tablist">
-            {[['cuts', 'Rough cut'], ...(isClient ? [] : [['captions', 'Captions']])].map(([id, label]) => (
+            {[['cuts', 'Rough cut'], ['captions', 'Captions']].map(([id, label]) => (
               <button key={id} role="tab" aria-selected={leftTab === id} onClick={() => setLeftTab(id)}
                 className={`flex-1 py-2.5 text-sm font-bold cursor-pointer ${leftTab === id ? 'text-slate-950 bg-emerald-400' : 'text-slate-300 hover:bg-slate-800'}`}>
                 {label}
@@ -1543,7 +1616,7 @@ export default function App() {
               onClick={() => { setCutError(null); setProject({ ...project, warnings: [] }); }}>✕</button>
           </div>
         )}
-        {project.cuts && (leftTab === 'cuts' || isClient) ? (
+        {project.cuts && leftTab === 'cuts' ? (
           <RoughCutPanelStill
             project={project}
             draft={cutDraft}
@@ -1553,6 +1626,27 @@ export default function App() {
             onApply={handleApplyCuts}
             onAudition={handleAudition}
           />
+        ) : isClient ? (
+        <CaptionsPanelStill
+          key="titles"
+          titles
+          captions={cards}
+          selectedCaptionId={selectedElement?.split('/')[0] ?? null}
+          selectedWord={cardWords}
+          onSelectWord={handleCardWords}
+          onMoveWord={handleMoveCardWords}
+          currentTime={cardTime}
+          onSelectCaption={(id) => { setSelectedElement(id); showTitle(id, true); }}
+          onUpdateCaptionText={(id, value) => putTitle(id, typeCard(project.plan.find((e) => e.id === id), value))}
+          onUpdateCaptionTiming={handleTitleTiming}
+          onAddCaptionLine={handleAddCaptionLine}
+          onDeleteCaptionLine={deleteElement}
+          onEmphasize={(id, list, on) => { const e = project.plan.find((x) => x.id === id); updateElement(id, emphasize(e, keysOfCard(e, list), on, lookOf(e, project.options))); }}
+          onSplitCaption={handleSplitTitle}
+          onToggleBehind={(id) => updateElement(id, flipped(project.plan.find((e) => e.id === id)))}
+          onReplace={handleReplaceInTitles}
+          onJoin={handleJoinTitles}
+        />
         ) : (
         <CaptionsPanelStill
           onReplace={handleReplace}
@@ -1610,6 +1704,8 @@ export default function App() {
               options={project.options || {}}
               selected={selectedElement}
               onSelect={setSelectedElement}
+              also={alsoElements}
+              onChoose={chooseElements}
               onElement={updateElement}
               onOptions={updateOptions}
               onDuplicate={duplicateElement}
@@ -1675,6 +1771,9 @@ export default function App() {
             onHand={(on) => { setHand(on); if (on) { setSelectedElement(null); pause(); } }}
             selected={selectedElement}
             onSelect={setSelectedElement}
+            also={alsoElements}
+            onChoose={chooseElements}
+            onMoveWords={handleMoveTitleWords}
             onElement={updateElement}
             onFontSaved={() => setFontsVersion((v) => v + 1)}
             onAddMedia={() => { setIsPlaying(false); setAdding({ time: nowAt(), replace: null }); }}
@@ -1856,6 +1955,7 @@ function clientTrack(plan = [], elements = [], duration = 0) {
   });
 }
 
+const clampTo = (v, a, b) => Math.min(b, Math.max(a, v));
 const roundThree = (v) => Math.round(v * 1000) / 1000;
 
 function roundTwo(val) {

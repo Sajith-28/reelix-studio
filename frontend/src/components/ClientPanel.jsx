@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
-import { canSplit, linesOf, piecesOf, splitLine, textOf, retype } from '../lib/clientStage';
+import { canEmphasize, canSplit, emphasize, isEmphasized, lineBeside, linesOf, lookOf, piecesOf, singles, splitLine, textOf, retype } from '../lib/clientStage';
 import { slotName, slotOf, withFont } from './ClientStage';
 import ClipTrimmer from './ClipTrimmer';
 import FontMenu from './FontMenu';
@@ -20,7 +20,7 @@ const LAYOUTS = { behind: 'Top, behind', full: 'Full screen', card: 'Place freel
 const NEW_FILE = { unsure: false, enabled: true, px: 0, py: 0, pz: 1, c0: null, c1: null };
 const input = 'w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500';
 
-export default function ClientPanel({ project, plan, options, times, selected, onSelect, onElement, onFontSaved, onPlan, onOptions, onSeek, moments, hand, onHand, onAddMedia }) {
+export default function ClientPanel({ project, plan, options, times, selected, onSelect, also = [], onChoose, onMoveWords, onElement, onFontSaved, onPlan, onOptions, onSeek, moments, hand, onHand, onAddMedia }) {
   const [library, setLibrary] = useState([]);
   const [sources, setSources] = useState({});
   const [working, setWorking] = useState(null);
@@ -34,6 +34,17 @@ export default function ClientPanel({ project, plan, options, times, selected, o
     apiFetch('/api/pictures/sources').then((r) => (r.ok ? r.json() : {})).then(setSources).catch(() => setSources({}));
   }, []);
   const [open, part] = (selected || '').split('/');
+  const [more, setMore] = useState(false); // choosing more words without a Shift key
+  useEffect(() => { if (!selected) setMore(false); }, [selected]);
+  const chosen = [selected, ...also].filter((id) => id?.startsWith(`${open}/`)).map((id) => id.split('/')[1]); // words or lines of the open title
+  /** Shift + click adds a word of the same title, or takes it out again. */
+  const pickWord = (e, line, key, add) => {
+    const x = !e.split?.includes(line) && key.includes('.') ? { ...e, ...splitLine(e, line) } : e;
+    if (x !== e) onElement(e.id, { split: x.split, parts: x.parts });
+    const words = e.id === open && part !== undefined ? [...new Set(chosen.flatMap((k) => (k.includes('.') ? [k] : piecesOf(x, k))))] : [];
+    if (add && words.length) onChoose((words.includes(key) && words.length > 1 ? words.filter((k) => k !== key) : [...new Set([...words, key])]).map((k) => `${e.id}/${k}`));
+    else onSelect(`${e.id}/${!add && !also.length && part === key ? line : key}`);
+  };
   const setOpen = onSelect;
   const [fontFor, setFontFor] = useState(null); // "e4/top" while its font list is open
 
@@ -135,6 +146,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                   {e.type !== 'media' && linesOf(e).map((line, n) => {
                     const several = canSplit(e, line);
                     const keys = piecesOf(e, line);
+                    const look = lookOf(e, options);
                     const mine = part === line ? line : keys.includes(part) ? part : null; // the line or the word that is picked
                     const id = `${e.id}/${mine}`;
                     const q = e.parts?.[mine === line && keys.length > 1 ? keys[0] : mine] || {};
@@ -147,25 +159,29 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
                           {several && textOf(e, line).trim().split(/\s+/).map((word, i) => {
                             const key = `${line}.${i}`;
-                            const on = mine === key;
+                            const on = chosen.includes(key);
                             return (
-                              <button key={key} type="button" aria-pressed={on} title={`Change only "${word}"`}
-                                onClick={() => { if (!e.split?.includes(line)) change(e.id, splitLine(e, line)); onSelect(`${e.id}/${on ? line : key}`); }}
-                                className={`max-w-full truncate px-2.5 h-8 rounded-lg text-sm font-bold border cursor-pointer ${on ? 'bg-sky-400 border-sky-300 text-slate-950' : 'bg-slate-800 border-slate-600 text-slate-100 hover:border-sky-400'}`}>{word}</button>
+                              <button key={key} type="button" data-word={key} aria-pressed={on} title={`Change only "${word}". Shift + click chooses more words`}
+                                onClick={(ev) => pickWord(e, line, key, ev.shiftKey || ev.ctrlKey || ev.metaKey || more)}
+                                className={`max-w-full truncate px-2.5 h-8 rounded-lg text-sm font-bold border cursor-pointer ${on ? 'bg-sky-400 border-sky-300 text-slate-950' : 'bg-slate-800 border-slate-600 text-slate-100 hover:border-sky-400'}`}>{canEmphasize(e) && isEmphasized(e, key, look) ? <span className={on ? '' : 'text-marigold'}>✦ </span> : null}{word}</button>
                             );
                           })}
                           <button type="button" aria-expanded={Boolean(mine) && fontFor === id} onClick={() => { const at = mine || line; if (!mine) onSelect(`${e.id}/${at}`); setFontFor(fontFor === `${e.id}/${at}` ? null : `${e.id}/${at}`); }}
                             className={`ml-auto px-2.5 h-8 rounded-lg text-xs font-bold border cursor-pointer ${mine && fontFor === id ? 'border-sky-400 text-sky-200' : 'border-slate-600 text-slate-100 hover:border-slate-400'}`}>
-                            {mine && mine !== line ? 'Font of this word' : several ? 'Font of the line' : 'Font'}
+                            {mine && chosen.length > 1 ? 'Font of these words' : mine && mine !== line ? 'Font of this word' : several ? 'Font of the line' : 'Font'}
                           </button>
                         </div>
+                        {mine && canEmphasize(e) && textOf(e, line).trim() && (
+                          <WordMenu e={e} keys={chosen} line={line} look={look} more={more} onMore={() => setMore((v) => !v)} several={linesOf(e).some((l) => canSplit(e, l))}
+                            to={(way) => lineBeside(plan, times, e.id, line, way)} onEmphasize={(on) => change(e.id, emphasize(e, chosen, on, look))} onMove={(way) => onMoveWords(e.id, chosen, way)} />
+                        )}
                         {mine && fontFor === id && (
                           <div className="pt-2">
                             <FontMenu client={project.client} clientName={project.clientName} value={q.font || ''} slot={slotOf(e, mine)} slotName={slotName(e)} onSaved={onFontSaved}
-                              onPick={(font) => change(e.id, { parts: withFont(e, [mine], font) })} />
+                              onPick={(font) => change(e.id, { parts: withFont(e, chosen.length > 1 ? chosen : [mine], font) })} />
                           </div>
                         )}
-                        {mine && keys.includes(mine) && (
+                        {mine && chosen.length < 2 && keys.includes(mine) && (
                           <div className="pt-2 space-y-2">
                             {mine !== line && (
                               <label className="block text-xs text-slate-400">This word
@@ -180,7 +196,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                     );
                   })}
                   {e.type !== 'media' && e.type !== 'follow' && linesOf(e).some((l) => canSplit(e, l)) && (
-                    <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word. Shift + click on the video picks more words.</p>
+                    <p className="text-xs text-slate-400">Tap a word here or on the video. Drag it on the video to move only that word. Shift + click chooses several. ✦ marks the words in the special style.</p>
                   )}
                   {e.type !== 'media' && e.type !== 'follow' && (
                     <details className="rounded-xl border border-slate-700 bg-slate-950/40">
@@ -266,7 +282,7 @@ export default function ClientPanel({ project, plan, options, times, selected, o
                     <Slider label="Angle" value={Math.round(e.rot || 0)} min={-180} max={180} unit="°" onChange={(v) => change(e.id, { rot: v })} />
                   )}
                   {[e.dx, e.dy, e.px, e.py, e.cx, e.cy, e.rot, ...Object.values(e.parts || {}).flatMap((q) => [q.dx, q.dy, q.rot])].some((v) => v) && (
-                    <button onClick={() => change(e.id, { dx: 0, dy: 0, px: 0, py: 0, cx: null, cy: null, rot: 0, ...(e.parts ? { parts: Object.fromEntries(Object.entries(e.parts).map(([k, q]) => [k, { font: q.font, size: q.size }])) } : {}) })} className="mr-4 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">Original position</button>
+                    <button onClick={() => change(e.id, { dx: 0, dy: 0, px: 0, py: 0, cx: null, cy: null, rot: 0, ...(e.parts ? { parts: Object.fromEntries(Object.entries(e.parts).map(([k, q]) => [k, { font: q.font, size: q.size, em: q.em }])) } : {}) })} className="mr-4 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer">Original position</button>
                   )}
                   <button onClick={() => onPlan(plan.filter((x) => x.id !== e.id))} className="text-xs font-semibold text-rose-300 hover:text-rose-200 cursor-pointer">Delete</button>
                 </div>
@@ -309,6 +325,38 @@ export default function ClientPanel({ project, plan, options, times, selected, o
       </div>
 
     </aside>
+  );
+}
+
+/** For the chosen words of a title: over to the line before or after, and the special style. */
+function WordMenu({ e, keys, line, look, more, onMore, several, to, onEmphasize, onMove }) {
+  const words = singles(e, keys);
+  const on = words.length > 0 && words.every((k) => isEmphasized(e, k, look));
+  const oneLine = keys.every((k) => k.split('.')[0] === line);
+  const them = words.length > 1 ? 'these words' : 'this word';
+  const move = 'h-8 px-1 rounded-lg border border-slate-600 bg-slate-800 text-xs font-bold text-slate-100 hover:border-slate-400 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
+  const step = (way, name) => {
+    const goal = oneLine ? to(way) : null;
+    const where = goal?.id === e.id ? 'the other line' : way === 'previous' ? 'the title before' : 'the next title';
+    return (
+      <button type="button" disabled={!goal} onClick={() => onMove(way)} className={move} data-way={way}
+        title={!oneLine ? 'Choose words of one line to move them' : goal ? `Move ${them}, and what stands ${way === 'previous' ? 'before' : 'behind'}, to ${where}` : `There is no title ${way === 'previous' ? 'before' : 'after'} this one`}>{goal?.id === e.id ? (way === 'previous' ? '↑ Line above' : 'Line below ↓') : name}</button>
+    );
+  };
+  return (
+    <div data-word-menu role="toolbar" aria-label="The chosen words" className="mt-2 p-1 rounded-xl bg-slate-950 border border-emerald-500/80">
+      <div className="grid grid-cols-[1fr_auto_1fr] gap-1">
+        {step('previous', '← Previous')}
+        <button type="button" aria-pressed={on} onClick={() => onEmphasize(!on)} title={on ? 'Back to the normal style of this title' : `Gives ${them} the special style of this title`}
+          className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
+        {step('forward', 'Forward →')}
+      </div>
+      {several && (
+        <button type="button" aria-pressed={more} onClick={onMore} className={`w-full mt-1 py-1 rounded-md text-xs font-semibold cursor-pointer ${more ? 'bg-emerald-500/20 text-emerald-200' : 'text-slate-400 hover:text-slate-200'}`}>
+          {more ? 'Click more words, then press here' : words.length > 1 ? `${words.length} words chosen` : 'Shift + click for more words'}
+        </button>
+      )}
+    </div>
   );
 }
 

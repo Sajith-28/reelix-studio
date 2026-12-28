@@ -487,11 +487,31 @@ class Studio:
     def make(self, role, text, size, fill, **kw):
         return self.line(role, text, round(size * self.grow, 1), fill, **kw)
 
-    def lettering(self, e, key, name, role, text, size, fill, only, grow=1.0, **kw):
+    def worn(self, e, key, name, role, size, fill, kw):
+        """
+        (role, size, fill, kw, line it dresses like) of a word that was emphasised, or set back to normal, against the style of its
+        line; None for a word that looks like its line. The special style is the one this very title has: the lime italic of a
+        two-line title, the red of a price, the gold of "Best Laptop".
+        """
+        em, look = ((e.get("parts") or {}).get(name) or {}).get("em"), title_looks.chosen(e, self.o)
+        if em is None or bool(em) == title_looks.special(e, key, look):
+            return None
+        kind, big = e["type"], (title_looks.LOOKS[look] or {}).get("big", 1.0)
+        if em:
+            new, col, more = {"price": ("Heavy", FLAME, {"shadow": "hard"}), "best": ("Wide", GOLD, {"shear": 0.2})}.get(kind, ("ThinSerif" if e.get("thin") else "Italic", LEAF, {}))
+            like, scale = f"{kind}.bottom", 1.2 / (big if title_looks.KIND[new] != "lead" else 1.0)
+        else:
+            new, col, more = ("ThinRoman", SNOW, {}) if kind == "price" else ("ThinSerif", PALE, {}) if kind == "best" and look == title_looks.OWN else ("Heavy", SNOW, {})
+            like, scale = f"{kind}.top" if kind in ("price", "best") else "pair.top", 0.85 * (big if title_looks.KIND[role] != "lead" else 1.0)
+        return new, size * scale * _cap(self.font[role]) / _cap(self.font[new]), col, more, like
+
+    def lettering(self, e, key, name, role, text, size, fill, only, grow=1.0, like=None, **kw):
         """The line in the font the editor picked for it, else the one saved for this client, else the client's own style."""
         parts, look = e.get("parts") or {}, title_looks.LOOKS[title_looks.chosen(e, self.o)]
-        pick = (parts.get(name) or {}).get("font") or (parts.get(key) or {}).get("font") or (
-            look[title_looks.KIND[role]] if look else (self.pack.get("title_fonts") or {}).get(slot_of(e, key)))
+        twin = like.split(".")[1] if like and like.startswith(e["type"] + ".") else None  # a word dressed like the other line takes the font that line was given
+        others = (twin, f"{twin}.0") if like else (key,)
+        pick = next((f for f in ((parts.get(n) or {}).get("font") for n in (name, *others)) if f), None) or (
+            look[title_looks.KIND[role]] if look else (self.pack.get("title_fonts") or {}).get(like or slot_of(e, key)))
         path = clients.font_file(self.pack, pick)
         if look:
             fill = look["fills"].get({SNOW: "lead", LEAF: "accent", FLAME: "alert", SUN: "tech", PALE: "spec", GOLD: "spec"}.get(fill), fill)
@@ -524,15 +544,21 @@ class Studio:
             row = self.lettering(e, key, key, role, text, size, fill, None, **kw)
             x += (whole.left + whole.right - row.left - row.right) / 2
             y += (whole.top + whole.bottom - row.top - row.bottom) / 2
+        mixed = self.mixed(e, key, role, text, size, fill, pieces, whole, x, y, kw)
         for name, span in pieces:
             if self.only is not None and name != self.only:
                 continue
             q = (e.get("parts") or {}).get(name) or {}
             g = min(4.0, max(0.2, float(q.get("size") or 1)))
-            own = whole if span is None else self.lettering(e, key, key, role, text, size, fill, span, **kw)
-            ln = self.lettering(e, key, name, role, text, size, fill, span, g, **kw)
-            mx = x + (own.left + own.right) / 2 + float(q.get("dx") or 0) * self.W * self.grow
-            my = y + (own.top + own.bottom) / 2 + float(q.get("dy") or 0) * self.H * self.grow
+            if mixed:
+                (role_, size_, fill_, kw_), shrink, hx, hy = mixed[name]
+                ln = self.lettering(e, key, name, role_, text, size_, fill_, span, g * shrink, **kw_)
+            else:
+                own = whole if span is None else self.lettering(e, key, key, role, text, size, fill, span, **kw)
+                ln = self.lettering(e, key, name, role, text, size, fill, span, g, **kw)
+                hx, hy = x + (own.left + own.right) / 2, y + (own.top + own.bottom) / 2
+            mx = hx + float(q.get("dx") or 0) * self.W * self.grow
+            my = hy + float(q.get("dy") or 0) * self.H * self.grow
             px, py = mx - (ln.left + ln.right) / 2, my - (ln.top + ln.bottom) / 2
             for mark in (f"{e.get('id')}/{name}", e.get("id")):
                 self.mark(px + ln.left, py + ln.top, px + ln.right, py + ln.bottom, mark)
@@ -543,6 +569,33 @@ class Studio:
             else:
                 ink, alpha, ox, oy = ln.moment(t, left, self.pace)
                 self.turned(frame, float(q.get("rot") or 0), mx, my, lambda f, a=ink, b=alpha, px=px + ox, py=py + oy: paint(f, a, b, px, py))
+
+    def mixed(self, e, key, role, text, size, fill, pieces, whole, x, y, kw):
+        """
+        A line in which words wear another style than the line: {word: (its style, scale, middle x, middle y)}. The words are set
+        side by side on one baseline again, for they became wider or narrower. None when every word looks like its line.
+        """
+        worn = {name: self.worn(e, key, name, role, size, fill, kw) for name, _ in pieces}
+        if not any(worn.values()):
+            return None
+        style = {n: (w[0], w[1], w[2], {**w[3], "like": w[4]}) if w else (role, size, fill, kw) for n, w in worn.items()}
+        plain = whole if len(pieces) == 1 else self.lettering(e, key, key, role, text, size, fill, None, **kw)
+        base = [plain if span is None else self.lettering(e, key, key, role, text, size, fill, span, **kw) for _, span in pieces]
+        gaps = [max(0.12 * plain.size, b.left - a.right) for a, b in zip(base, base[1:])] + [0.0]
+
+        def row(scale):
+            return [self.lettering(e, key, n, style[n][0], text, style[n][1], style[n][2], span, scale, **style[n][3]) for n, span in pieces]
+        lines = row(1.0)
+        wide = sum(ln.right - ln.left for ln in lines) + sum(gaps)
+        shrink = round(min(1.0, 940 * self.k * self.grow / wide), 3)
+        if shrink < 1:
+            lines, gaps = row(shrink), [g * shrink for g in gaps]
+            wide = sum(ln.right - ln.left for ln in lines) + sum(gaps)
+        left, ground, out = x + (plain.left + plain.right - wide) / 2, y + plain.base, {}
+        for (name, _), ln, gap in zip(pieces, lines, gaps):
+            out[name] = (style[name], shrink, left + (ln.right - ln.left) / 2, ground - ln.base + (ln.top + ln.bottom) / 2)
+            left += ln.right - ln.left + gap
+        return out
 
     def climb(self, frame, line, x, y, t, left):
         """Climbs out from behind an invisible edge; leaves with a soft wipe to the right."""
@@ -569,7 +622,10 @@ class Studio:
             look = title_looks.LOOKS[title_looks.chosen(e, self.o)]
             lead = (0.55 + (look["apart"] if look else 0)) * size * self.k  # upright letters do not tuck under the line above
             low = 0.755 * H + lead * 0.5 + size * self.k * 0.2
-            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead, shadow="hard" if red else "soft", climb=rise)
+            # White may touch the coloured line; an emphasised word has its colour and would melt into it, so then the line stands clear.
+            stressed = bottom.strip() and any(q.get("em") for k, q in (e.get("parts") or {}).items() if k.split(".")[0] == "top")
+            clear = max(0.0, 0.84 * size * self.k - lead) if stressed else 0.0
+            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead - clear, shadow="hard" if red else "soft", climb=rise)
             self.put(frame, e, "bottom", role, bottom, size, LEAF, low, wait=(0.07 if rise else 0.14) * self.pace, climb=rise)
         elif kind == "accent":
             self.put(frame, e, "bottom", "Italic", e["bottom"], self.fit("Italic", e["bottom"], 171, 890), LEAF, 0.735 * H)
@@ -1131,7 +1187,7 @@ def _animate(st, e, part, first, last, fps, resting_only=False):
     """(PNG sheet, {"frames": index per video frame, "cells": [sx, sy, w, h, x, y], "box"}) of one part of a title at its original place."""
     st = copy.copy(st)  # several parts are drawn at the same time
     st.boxes, st.sheets, st.depth, st.only = {}, [], 0, part or None
-    sizes = {k: {"size": q.get("size"), "font": q.get("font")} for k, q in (e.get("parts") or {}).items()}
+    sizes = {k: {"size": q.get("size"), "font": q.get("font"), "em": q.get("em")} for k, q in (e.get("parts") or {}).items()}
     e = {**e, "dx": 0, "dy": 0, "rot": 0, "parts": sizes}
     life = e["end"] - e["start"]
     layer, cells, order, seen = Layer(st.W, st.H), [], [], {}
@@ -1242,6 +1298,9 @@ def layers(p, video, tmap, quick=False):
             lines = [(ln["text"], round(ln["at"] - e["start"], 3)) for ln in e.get("lines") or []]
             item["parts"] = []
             chosen_fonts = [{k: q.get("font") for k, q in (e.get("parts") or {}).items() if q.get("font")}, pack.get("title_fonts")]
+            stressed = {k: q["em"] for k, q in (e.get("parts") or {}).items() if q.get("em") is not None}
+            if stressed:
+                chosen_fonts.append(stressed)
             for part in parts_of(e):
                 own = float(((e.get("parts") or {}).get(part) or {}).get("size") or 1)
                 name = _name(p["client"], fonts, W, H, fps, st.o.get("spec_style"), look, lines, chosen_fonts, part, own, round(first / fps - e["start"], 4), round(e["end"] - e["start"], 4)) + ".png"

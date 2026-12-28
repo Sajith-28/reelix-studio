@@ -1,6 +1,7 @@
 /**
  * SUBLYX — Captions Panel Component
- * Left panel displaying numbered subtitle list, word keyword chips, inline text editor, and segment controls
+ * Left panel displaying numbered subtitle list, word keyword chips, inline text editor, and segment controls.
+ * It shows the titles of a client's edit as well (`titles`): those come with their special words (`special`) and number (`no`) worked out.
  */
 
 import { useEffect, useState } from 'react';
@@ -30,7 +31,9 @@ export default function CaptionsPanel({
   regrouping = false,
   onReplace,
   onJoin,
+  titles = false,
 }) {
+  const noun = titles ? 'title' : 'caption';
   const [searchTerm, setSearchTerm] = useState('');
   const [other, setOther] = useState('');
   const [adding, setAdding] = useState(false); // every click chooses one more word, for screens without a Shift key
@@ -55,34 +58,34 @@ export default function CaptionsPanel({
             Captions
           </h2>
           <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-emerald-400">
-            {safeCaptions.length} lines
+            {safeCaptions.length} {titles ? 'titles' : 'lines'}
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
             onClick={onSplitCaption}
-            title="Split Active Line at Playhead (C or S)"
+            title={titles ? 'Split the title at the playhead' : 'Split Active Line at Playhead (C or S)'}
             className="text-[11px] bg-slate-800 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 px-2 py-1 rounded-md border border-slate-700 font-semibold flex items-center gap-1 transition-all cursor-pointer"
           >
             <span>✂️</span> Split
           </button>
           <button
             onClick={onAddCaptionLine}
-            title="Add New Line (+)"
+            title={titles ? 'A new title at the playhead' : 'Add New Line (+)'}
             className="text-[11px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2.5 py-1 rounded-md font-bold flex items-center gap-1 transition-all cursor-pointer shadow-sm"
           >
-            <span>+</span> Add Line
+            <span>+</span> {titles ? 'Add title' : 'Add Line'}
           </button>
         </div>
       </div>
 
-      <div className="px-3 pt-2.5">
+      {!titles && <div className="px-3 pt-2.5">
         <button type="button" onClick={onRegroup} disabled={regrouping || !safeCaptions.length} title="Puts every complete thought on the screen as one caption. Ctrl + Z takes it back."
           className="w-full py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 cursor-pointer disabled:opacity-60 disabled:cursor-wait">
           {regrouping ? 'Reading the sentences...' : 'Group captions by meaning'}
         </button>
-      </div>
+      </div>}
 
       {/* Search Input */}
       <div className="p-2.5 border-b border-slate-800/80 bg-slate-950/20">
@@ -136,7 +139,7 @@ export default function CaptionsPanel({
                         : 'bg-emerald-500/20 text-emerald-400'
                     }`}
                   >
-                    {cap.id}
+                    {cap.no ?? cap.id}
                   </span>
 
                   {/* Start time with nudge */}
@@ -193,7 +196,7 @@ export default function CaptionsPanel({
                 </div>
 
                 <div className="flex items-center gap-1">
-                  <button onClick={(e) => { e.stopPropagation(); onJoin(cap.id); }} title="Join with the next caption" className="px-1.5 py-0.5 rounded font-sans font-semibold cursor-pointer text-slate-400 hover:text-slate-100">Join</button>
+                  <button onClick={(e) => { e.stopPropagation(); onJoin(cap.id); }} title={`Join with the next ${noun}`} className="px-1.5 py-0.5 rounded font-sans font-semibold cursor-pointer text-slate-400 hover:text-slate-100">Join</button>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -212,7 +215,7 @@ export default function CaptionsPanel({
                       e.stopPropagation();
                       onDeleteCaptionLine(cap.id);
                     }}
-                    title="Delete caption line"
+                    title={`Delete this ${noun}`}
                     className="p-1 hover:text-red-400 text-slate-500 rounded transition-colors"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -224,7 +227,7 @@ export default function CaptionsPanel({
 
               {/* Editable Translated Text */}
               <textarea
-                rows={2}
+                rows={Math.max(2, (cap.translated_text || '').split('\n').length)}
                 value={cap.translated_text}
                 onChange={(e) => onUpdateCaptionText(cap.id, e.target.value)}
                 onClick={(e) => e.stopPropagation()}
@@ -246,9 +249,16 @@ export default function CaptionsPanel({
 
                 {/* Highlighted Keyword Chips & Word Navigation Controls */}
               <div className="mt-2.5 flex flex-wrap gap-1.5 items-center">
-                <span className="text-[10px] uppercase font-bold text-slate-500 mr-1">Words:</span>
+                {(() => {
+                  const every = (cap.translated_text || '').split(/\s+/).filter(Boolean).flatMap((w, k) => (toCleanWord(w) ? [k] : []));
+                  const all = every.length > 0 && every.every((k) => chosen.includes(k));
+                  return every.length > 1 ? (
+                    <button type="button" aria-pressed={all} title={all ? 'Let go of all words' : `Choose all words of this ${noun}`} onClick={(e) => { e.stopPropagation(); onSelectWord(all ? null : { captionId: cap.id, list: every }); }}
+                      className={`text-[10px] px-2 py-0.5 rounded font-bold cursor-pointer border ${all ? 'bg-emerald-400 text-slate-950 border-emerald-300' : 'border-dashed border-slate-600 text-slate-300 hover:border-emerald-400 hover:text-emerald-300'}`}>All</button>
+                  ) : null;
+                })()}
                 {(cap?.translated_text || '').split(/\s+/).filter(Boolean).map((word, wIdx, all) => {
-                  const special = wIdx ? all.special : (all.special = specialNow(cap, cap.style || styleConfig, keysOf(cap)));
+                  const special = wIdx ? all.special : (all.special = cap.special || specialNow(cap, cap.style || styleConfig, keysOf(cap)));
                   const cleanWord = toCleanWord(word);
                   if (!cleanWord) return null;
                   const strong = special.includes(wIdx);
@@ -282,16 +292,16 @@ export default function CaptionsPanel({
                 })}
                 {chosen.length > 0 && (() => { // under the words, so it never hides one
                   const place = safeCaptions.findIndex((c) => c.id === cap.id);
-                  const special = specialNow(cap, cap.style || styleConfig, keysOf(cap));
+                  const special = cap.special || specialNow(cap, cap.style || styleConfig, keysOf(cap));
                   const on = chosen.every((k) => special.includes(k));
                   const them = chosen.length > 1 ? 'these words' : 'this word';
                   const move = 'h-8 px-1 whitespace-nowrap rounded-lg bg-slate-800 border border-slate-600 text-xs font-bold text-slate-100 enabled:hover:bg-slate-700 enabled:cursor-pointer disabled:opacity-35';
                   return (
                     <div data-word-menu role="toolbar" aria-label="The chosen words" onClick={(e) => e.stopPropagation()} className="basis-full mt-1 p-1 rounded-xl bg-slate-950 border border-emerald-500/80">
                       <div className="grid grid-cols-[1fr_auto_1fr] gap-1">
-                        <button type="button" disabled={place === 0} onClick={() => onMoveWord(cap.id, chosen, 'previous')} title={place === 0 ? 'This is the first caption' : `Move ${them}, and what stands before, to the caption before`} className={move}>← Previous</button>
-                        <button type="button" aria-pressed={on} onClick={() => onEmphasize(cap.id, chosen, !on)} title={on ? 'Back to the normal style of the template' : `Gives ${them} the special style of your template`} className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
-                        <button type="button" disabled={place === safeCaptions.length - 1} onClick={() => onMoveWord(cap.id, chosen, 'forward')} title={place === safeCaptions.length - 1 ? 'This is the last caption' : `Move ${them}, and what stands behind, to the next caption`} className={move}>Forward →</button>
+                        <button type="button" disabled={place === 0} onClick={() => onMoveWord(cap.id, chosen, 'previous')} title={place === 0 ? `This is the first ${noun}` : `Move ${them}, and what stands before, to the ${noun} before`} className={move}>← Previous</button>
+                        <button type="button" aria-pressed={on} onClick={() => onEmphasize(cap.id, chosen, !on)} title={on ? `Back to the normal style of the ${titles ? 'title' : 'template'}` : `Gives ${them} the special style of ${titles ? 'this title' : 'your template'}`} className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
+                        <button type="button" disabled={place === safeCaptions.length - 1} onClick={() => onMoveWord(cap.id, chosen, 'forward')} title={place === safeCaptions.length - 1 ? `This is the last ${noun}` : `Move ${them}, and what stands behind, to the next ${noun}`} className={move}>Forward →</button>
                       </div>
                       <button type="button" aria-pressed={adding} onClick={() => setAdding(!adding)} title="On a keyboard: hold Shift and click" className={`mt-1 w-full h-7 rounded-lg text-xs font-semibold cursor-pointer ${adding ? 'bg-emerald-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}`}>{adding ? 'Click more words, then press here' : chosen.length > 1 ? `${chosen.length} words chosen` : 'Shift + click for more words'}</button>
                     </div>

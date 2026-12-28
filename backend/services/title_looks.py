@@ -58,5 +58,15 @@ def chosen(element, options):
     return OWN
 
 
+def special(element, key, look):
+    """
+    Does this line wear the special style of its title (the lime, gold, yellow or red one) by itself? A word of it with "em" in its
+    settings wears the other style. frontend/src/lib/clientStage.js has the same rule.
+    """
+    if element["type"] in ("pair", "price"):
+        return key == "bottom"
+    return key != "top" or look != OWN  # "best": pale over gold in the client's look, one colour in the others
+
+
 def names():
     return [{"id": k, "name": v["name"] if v else "Ameen Classic"} for k, v in LOOKS.items()]
