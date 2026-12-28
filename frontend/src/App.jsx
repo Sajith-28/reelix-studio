@@ -25,7 +25,7 @@ import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
 import FilmScene from './components/FilmScene';
 import { isKinetic, specialNow } from './lib/kinetic';
-import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
+import { cleanWord, moveWords, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
 import { discarded, frameAt, lifted, marksAfterSplit, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
@@ -94,7 +94,7 @@ export default function App() {
       return saved ? parseInt(saved) : null;
     } catch { return null; }
   });
-  const [selectedWord, setSelectedWord] = useState(null); // { captionId, wordIndex, wordText }
+  const [selectedWord, setSelectedWord] = useState(null); // { captionId, list: numbers of its words }
   const [styleConfig, setStyleConfig] = useState(() => {
     try {
       const saved = sessionStorage.getItem('reelix_styleConfig') || sessionStorage.getItem('sublyx_styleConfig');
@@ -749,8 +749,9 @@ export default function App() {
       if (c.id !== id) return c;
       const style = c.style || styleConfig;
       const now = new Set(specialNow(c, style, keysOf(c)));
-      if (on && isKinetic(style) && style.kineticLayout === 'hero') now.clear();
-      indexes.forEach((i) => (on ? now.add(i) : now.delete(i)));
+      const one = on && isKinetic(style) && style.kineticLayout === 'hero';
+      if (one) now.clear();
+      (one ? indexes.slice(-1) : indexes).forEach((i) => (on ? now.add(i) : now.delete(i)));
       const words = withLook(c, -1, null).words.map((w, i) => { const { em: _, ...rest } = w; return now.has(i) ? { ...rest, em: true } : rest; });
       return { ...c, words, chosen: true, keywords: words.filter((w) => w.em).map((w) => cleanWord(w.word)).filter(Boolean) };
     });
@@ -1309,97 +1310,14 @@ export default function App() {
     return true;
   };
 
-  // Move selected word and its group (before/after) to previous or next caption line
-  const handleMoveWord = (captionId, wordIndex, direction) => {
-    if (!project || !project.captions.length) return;
-
-    const currIdx = project.captions.findIndex((c) => c.id === captionId);
-    if (currIdx === -1) return;
-
-    const targetIdx = direction === 'previous' ? currIdx - 1 : currIdx + 1;
-    if (targetIdx < 0 || targetIdx >= project.captions.length) return;
-
-    const currentCap = project.captions[currIdx];
-    const targetCap = project.captions[targetIdx];
-
-    const currentWords = (currentCap.translated_text || '').trim().split(/\s+/).filter(Boolean);
-    if (wordIndex < 0 || wordIndex >= currentWords.length) return;
-
-    const wordToMove = currentWords[wordIndex];
-    let movedWords = [];
-    let newCurrentWords = [];
-    let newTargetWords = [];
-    let newWordIndex = 0;
-
-    const targetWords = (targetCap.translated_text || '').trim().split(/\s+/).filter(Boolean);
-
-    if (direction === 'previous') {
-      // Move selected word AND every word before it in current caption
-      movedWords = currentWords.slice(0, wordIndex + 1);
-      newCurrentWords = currentWords.slice(wordIndex + 1);
-      newTargetWords = [...targetWords, ...movedWords];
-      newWordIndex = targetWords.length + wordIndex;
-    } else {
-      // Move selected word AND every word after it in current caption
-      movedWords = currentWords.slice(wordIndex);
-      newCurrentWords = currentWords.slice(0, wordIndex);
-      newTargetWords = [...movedWords, ...targetWords];
-      newWordIndex = 0;
-    }
-
-    const newCurrentText = newCurrentWords.join(' ');
-    const newTargetText = newTargetWords.join(' ');
-
-    // Move word timing objects if available
-    let newCurrentWordObjs = Array.isArray(currentCap.words) ? [...currentCap.words] : [];
-    let newTargetWordObjs = Array.isArray(targetCap.words) ? [...targetCap.words] : [];
-
-    if (newCurrentWordObjs.length > 0) {
-      if (direction === 'previous') {
-        const movedWordObjs = newCurrentWordObjs.slice(0, wordIndex + 1);
-        newCurrentWordObjs = newCurrentWordObjs.slice(wordIndex + 1);
-        newTargetWordObjs = [...newTargetWordObjs, ...movedWordObjs];
-      } else {
-        const movedWordObjs = newCurrentWordObjs.slice(wordIndex);
-        newCurrentWordObjs = newCurrentWordObjs.slice(0, wordIndex);
-        newTargetWordObjs = [...movedWordObjs, ...newTargetWordObjs];
-      }
-    }
-
-    // Update captions array
-    let updatedCaptions = project.captions.map((c, i) => {
-      if (i === currIdx) {
-        return {
-          ...c,
-          translated_text: newCurrentText,
-          words: newCurrentWordObjs,
-        };
-      }
-      if (i === targetIdx) {
-        return {
-          ...c,
-          translated_text: newTargetText,
-          words: newTargetWordObjs,
-        };
-      }
-      return c;
-    });
-
-    // Remove current caption if it became empty
-    if (newCurrentWords.length === 0) {
-      updatedCaptions = updatedCaptions.filter((_, i) => i !== currIdx);
-    }
-
-    // Re-index caption IDs cleanly
-    const reindexed = updatedCaptions.map((c, i) => ({ ...c, id: i + 1 }));
-
-    // Find destination caption object & ID
-    const destinationCap = reindexed.find((c) => c.translated_text === newTargetText) || reindexed[Math.min(targetIdx, reindexed.length - 1)];
-    const destinationId = destinationCap ? destinationCap.id : targetCap.id;
-
-    setProject({ ...project, captions: reindexed });
-    setSelectedCaptionId(destinationId);
-    setSelectedWord({ captionId: destinationId, wordIndex: newWordIndex, wordText: wordToMove });
+  /** The chosen words of a caption go over to the one before or after it, and stay chosen there. */
+  const handleMoveWord = (captionId, indexes, direction) => {
+    const got = moveWords(project.captions, project.captions.findIndex((c) => c.id === captionId), indexes, direction, (c) => specialNow(c, c.style || styleConfig, keysOf(c)));
+    if (!got) return;
+    setProject({ ...project, captions: got.captions });
+    const to = got.captions[got.at];
+    setSelectedCaptionId(to.id);
+    setSelectedWord({ captionId: to.id, list: got.picked });
   };
 
 

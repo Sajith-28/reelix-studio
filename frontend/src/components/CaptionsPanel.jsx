@@ -33,6 +33,8 @@ export default function CaptionsPanel({
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [other, setOther] = useState('');
+  const [adding, setAdding] = useState(false); // every click chooses one more word, for screens without a Shift key
+  useEffect(() => { if (!selectedWord) setAdding(false); }, [selectedWord]);
   // What is chosen on the timeline or on the video is brought into view here
   useEffect(() => { if (selectedCaptionId) document.getElementById(`caption-${selectedCaptionId}`)?.scrollIntoView({ block: 'nearest' }); }, [selectedCaptionId]);
 
@@ -108,6 +110,7 @@ export default function CaptionsPanel({
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
         {filteredCaptions.map((cap) => {
           const isSelected = cap.id === selectedCaptionId;
+          const chosen = selectedWord?.captionId === cap.id ? (selectedWord.list || []).filter((k) => k < (cap.translated_text || '').split(/\s+/).filter(Boolean).length) : []; // its words that are chosen
           const isCurrentlyActive = currentTime >= cap.start && currentTime <= cap.end;
 
           return (
@@ -225,26 +228,11 @@ export default function CaptionsPanel({
                 value={cap.translated_text}
                 onChange={(e) => onUpdateCaptionText(cap.id, e.target.value)}
                 onClick={(e) => e.stopPropagation()}
-                onSelect={(e) => {
-                  const text = e.target.value;
-                  const start = e.target.selectionStart;
-                  const end = e.target.selectionEnd;
-                  if (start < end) {
-                    const selText = text.substring(start, end).trim();
-                    if (selText && !selText.includes(' ')) {
-                      const words = text.split(/\s+/);
-                      let currIdx = 0;
-                      for (let i = 0; i < words.length; i++) {
-                        const w = words[i];
-                        const wPos = text.indexOf(w, currIdx);
-                        if (start >= wPos && end <= wPos + w.length + 1) {
-                          onSelectWord({ captionId: cap.id, wordIndex: i, wordText: w });
-                          break;
-                        }
-                        currIdx = wPos + w.length;
-                      }
-                    }
-                  }
+                onSelect={(e) => { // text marked in the field: the words it touches are chosen
+                  const { selectionStart: a, selectionEnd: b, value } = e.target;
+                  if (a >= b || !value.slice(a, b).trim()) return;
+                  const list = [...value.matchAll(/\S+/g)].flatMap((m, k) => (m.index < b && m.index + m[0].length > a ? [k] : []));
+                  onSelectWord({ captionId: cap.id, list });
                 }}
                 className="w-full bg-slate-900/90 border border-slate-700/60 rounded-lg p-2 text-xs text-slate-100 font-medium leading-relaxed resize-none focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
               />
@@ -264,19 +252,20 @@ export default function CaptionsPanel({
                   const cleanWord = toCleanWord(word);
                   if (!cleanWord) return null;
                   const strong = special.includes(wIdx);
-                  const isWordSelected = selectedWord?.captionId === cap.id && selectedWord?.wordIndex === wIdx;
+                  const isWordSelected = chosen.includes(wIdx);
 
                   return (
                     <div key={wIdx} className="relative inline-flex flex-col items-center">
                       {/* Word Chip */}
                       <button
+                        type="button"
+                        aria-pressed={isWordSelected}
+                        onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} // no text is marked by it
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (isWordSelected) {
-                            onSelectWord(null);
-                          } else {
-                            onSelectWord({ captionId: cap.id, wordIndex: wIdx, wordText: word });
-                          }
+                          const add = adding || e.shiftKey || e.ctrlKey || e.metaKey;
+                          const list = add ? (isWordSelected ? chosen.filter((x) => x !== wIdx) : [...chosen, wIdx]) : isWordSelected && chosen.length === 1 ? [] : [wIdx];
+                          onSelectWord(list.length ? { captionId: cap.id, list } : null);
                         }}
                         className={`text-[10px] px-2 py-0.5 rounded font-bold transition-all cursor-pointer border ${
                           isWordSelected
@@ -291,16 +280,20 @@ export default function CaptionsPanel({
                     </div>
                   );
                 })}
-                {selectedWord?.captionId === cap.id && (() => { // under the words, so it never hides one
-                  const at = selectedWord.wordIndex;
+                {chosen.length > 0 && (() => { // under the words, so it never hides one
                   const place = safeCaptions.findIndex((c) => c.id === cap.id);
-                  const on = specialNow(cap, cap.style || styleConfig, keysOf(cap)).includes(at);
+                  const special = specialNow(cap, cap.style || styleConfig, keysOf(cap));
+                  const on = chosen.every((k) => special.includes(k));
+                  const them = chosen.length > 1 ? 'these words' : 'this word';
                   const move = 'h-8 px-1 whitespace-nowrap rounded-lg bg-slate-800 border border-slate-600 text-xs font-bold text-slate-100 enabled:hover:bg-slate-700 enabled:cursor-pointer disabled:opacity-35';
                   return (
-                    <div data-word-menu role="toolbar" aria-label={`The word ${selectedWord.wordText}`} onClick={(e) => e.stopPropagation()} className="basis-full mt-1 grid grid-cols-[1fr_auto_1fr] gap-1 p-1 rounded-xl bg-slate-950 border border-emerald-500/80">
-                      <button type="button" disabled={place === 0} onClick={() => onMoveWord(cap.id, at, 'previous')} title={place === 0 ? 'This is the first caption' : 'Move the word to the caption before'} className={move}>← Previous</button>
-                      <button type="button" aria-pressed={on} onClick={() => onEmphasize(cap.id, [at], !on)} title={on ? 'Back to the normal style of the template' : 'Gives this word the special style of your template'} className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
-                      <button type="button" disabled={place === safeCaptions.length - 1} onClick={() => onMoveWord(cap.id, at, 'forward')} title={place === safeCaptions.length - 1 ? 'This is the last caption' : 'Move the word to the next caption'} className={move}>Forward →</button>
+                    <div data-word-menu role="toolbar" aria-label="The chosen words" onClick={(e) => e.stopPropagation()} className="basis-full mt-1 p-1 rounded-xl bg-slate-950 border border-emerald-500/80">
+                      <div className="grid grid-cols-[1fr_auto_1fr] gap-1">
+                        <button type="button" disabled={place === 0} onClick={() => onMoveWord(cap.id, chosen, 'previous')} title={place === 0 ? 'This is the first caption' : `Move ${them}, and what stands before, to the caption before`} className={move}>← Previous</button>
+                        <button type="button" aria-pressed={on} onClick={() => onEmphasize(cap.id, chosen, !on)} title={on ? 'Back to the normal style of the template' : `Gives ${them} the special style of your template`} className={`h-8 px-2.5 whitespace-nowrap rounded-lg border text-xs font-black cursor-pointer ${on ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/60 hover:bg-marigold/20'}`}>✦ Emphasize</button>
+                        <button type="button" disabled={place === safeCaptions.length - 1} onClick={() => onMoveWord(cap.id, chosen, 'forward')} title={place === safeCaptions.length - 1 ? 'This is the last caption' : `Move ${them}, and what stands behind, to the next caption`} className={move}>Forward →</button>
+                      </div>
+                      <button type="button" aria-pressed={adding} onClick={() => setAdding(!adding)} title="On a keyboard: hold Shift and click" className={`mt-1 w-full h-7 rounded-lg text-xs font-semibold cursor-pointer ${adding ? 'bg-emerald-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}`}>{adding ? 'Click more words, then press here' : chosen.length > 1 ? `${chosen.length} words chosen` : 'Shift + click for more words'}</button>
                     </div>
                   );
                 })()}

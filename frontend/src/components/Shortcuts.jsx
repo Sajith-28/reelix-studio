@@ -5,7 +5,7 @@ const GROUPS = [
   ['Play', [['Space', 'Play or pause'], ['J  K  L', 'Back, stop, forward. Press J or L again to go faster'], ['← / →', 'One frame back or forward'], ['Shift + ← / →', 'One second back or forward'], ['↑ / ↓', 'Previous or next cut'], ['Home / End', 'Start or end of the video'], ['M', 'Sound on or off']]],
   ['Cut', [['S', 'Split what is chosen at the playhead'], ['Shift + S', 'Split everything at the playhead'], ['B', 'Blade: click anywhere to cut there'], ['V', 'Back to the pointer'], ['Q / W', 'Trim the start or end to the playhead'], ['Del', 'Delete what is chosen']]],
   ['Move', [['Drag', 'Move a block, in time or to another line'], ['Alt + drag', 'Drag a copy away'], ['Alt + ← / →', 'Move it by one frame. With Shift by ten'], ['Alt + ↑ / ↓', 'One line up or down'], ['Shift + pull an edge', 'Move the cut between two blocks that touch'], ['N', 'Snapping on or off. Hold Ctrl to pause it']]],
-  ['Choose and copy', [['Shift + click', 'Choose more blocks, or more words on the video'], ['Drag on an empty place', 'Draw a box around blocks'], ['Ctrl + A', 'Choose all blocks'], ['Ctrl + C / X / V', 'Copy, cut out, paste'], ['Ctrl + D', 'Duplicate'], ['Ctrl + Z', 'Undo. With Shift: redo']]],
+  ['Choose and copy', [['Shift + click', 'Choose more blocks, or more words, in the list and on the video'], ['Drag on an empty place', 'Draw a box around blocks'], ['Ctrl + A', 'Choose all blocks'], ['Ctrl + C / X / V', 'Copy, cut out, paste'], ['Ctrl + D', 'Duplicate'], ['Ctrl + Z', 'Undo. With Shift: redo']]],
   ['See', [['+ / −', 'Zoom the timeline'], ['Ctrl + scroll', 'Zoom at the pointer. On the video: size of the text'], ['Shift + Z', 'Show the whole video'], ['?', 'This list']]],
 ];
 

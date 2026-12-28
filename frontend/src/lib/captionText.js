@@ -82,3 +82,43 @@ export function splitCaption(caption, index, time) {
 }
 
 const round3 = (v) => Math.round(v * 1000) / 1000;
+
+/**
+ * Words of caption `at` go over to the caption before or after it. The order of the talk stays, so everything in front of the last chosen
+ * word goes along to the caption before, and everything behind the first one to the caption after. Each caption is then on screen while its own
+ * words are said. `special(caption)`: the numbers of its special words now, which go along too.
+ * Returns { captions, at: where the words are now, picked: their numbers there }, or null when there is no such caption.
+ */
+export function moveWords(captions, at, chosen, direction, special = () => []) {
+  const back = direction === 'previous';
+  const to = at + (back ? -1 : 1);
+  if (!captions[at] || !captions[to] || !chosen.length) return null;
+  const count = (c) => splitWords(c.translated_text).length;
+  const own = [at, to].some((i) => captions[i].chosen || (captions[i].words || []).some((w) => w.em));
+  const [from, goal] = [at, to].map((i) => {
+    const c0 = captions[i];
+    const c1 = (c0.words || []).length === count(c0) ? c0 : withText({ ...c0, words: [] }, c0.translated_text);
+    const now = new Set(own ? special(c0) : []);
+    return own ? { ...c1, chosen: true, words: c1.words.map((w, k) => { const { em: _, ...rest } = w; return now.has(k) ? { ...rest, em: true } : rest; }) } : c1;
+  });
+  const cut = back ? Math.max(...chosen) + 1 : Math.min(...chosen);
+  const [first, last] = [from.words.slice(0, cut), from.words.slice(cut)];
+  const [moved, rest] = back ? [first, last] : [last, first];
+  if (!moved.length) return null;
+  const together = back ? [...goal.words, ...moved] : [...moved, ...goal.words];
+  const text = (words) => words.map((w) => w.word).join(' ');
+  const names = [...(from.keywords || []), ...(goal.keywords || [])];
+  const keys = (words) => [...new Set(own ? words.filter((w) => w.em).map((w) => cleanWord(w.word)).filter(Boolean) : names.filter((k) => words.some((w) => cleanWord(w.word).toLowerCase() === cleanWord(String(k)).toLowerCase())))];
+  const next = { ...goal, words: together, translated_text: text(together), keywords: keys(together) };
+  const left = { ...from, words: rest, translated_text: text(rest), keywords: keys(rest) };
+  // The caption that gets them begins earlier or stays longer; the other one makes room
+  if (back) {
+    const border = rest.length ? rest[0].start : from.end;
+    if (border > goal.start && border <= from.end) { next.end = Math.max(goal.end, border); left.start = Math.max(from.start, Math.min(border, from.end - 0.1)); }
+  } else {
+    const border = rest.length ? moved[0].start : from.start;
+    if (border < goal.end && border >= from.start) { next.start = Math.min(goal.start, border); left.end = Math.min(from.end, Math.max(border, from.start + 0.1)); }
+  }
+  const list = captions.map((c, i) => (i === to ? next : i === at ? left : c)).filter((_, i) => i !== at || rest.length);
+  return { captions: list.map((c, i) => (c.id === i + 1 ? c : { ...c, id: i + 1 })), at: list.indexOf(next), picked: [...chosen].sort((a, b) => a - b).map((i) => (back ? goal.words.length + i : i - cut)) };
+}
