@@ -12,7 +12,7 @@ const NAMES = { left: 'Left', center: 'Center', right: 'Right' };
 const Icon = ({ d }) => <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
 export default function CaptionTools({ area, frame, target, each, moving, style, x, y, sizeRange, grid, onGrid, onSize, onStyle, onPlace, onResizeStart, onStretchStart, onClose,
-  level, canWords, onLevel, word, adding, onAdding, onWordSize, onWordFont, onWordText, onWordCenter, onWordReset, onTurnStart }) {
+  level, canWords, onLevel, word, adding, onAdding, onWordSize, onWordFont, onWordText, onWordCenter, onWordReset, onTurnStart, em = false, onEmphasize }) {
   const panel = useRef(null);
   const [box, setBox] = useState(null); // the caption, in pixels of the player area
   const [marks, setMarks] = useState([]); // each word, when several are chosen
@@ -105,6 +105,7 @@ export default function CaptionTools({ area, frame, target, each, moving, style,
               {word.count > 1 ? <span className="h-8 px-2.5 grid place-items-center rounded-lg bg-emerald-400/15 text-sm font-bold text-emerald-200">{word.count} words chosen</span>
                 : <WordField key={word.text} value={word.text} onDone={onWordText} />}
               {word.all > 1 && <button type="button" aria-pressed={adding} title="Click more words to change them together. On a keyboard: hold Shift and click." className={chip(adding)} onClick={onAdding}>{adding ? 'Click a word' : 'Add word'}<span className="sr-only"> to the selection</span></button>}
+              <button type="button" aria-pressed={em} title="Makes it stand out in the way of this template: colour, glow or box" className={chip(em)} onClick={onEmphasize}>✦ Emphasize</button>
               <div className={group} role="group" aria-label="Size of this word">
                 <span className={label}>Size</span>
                 <button type="button" aria-label="Smaller word" className={chip(false)} onClick={() => onWordSize(-0.1)}>−</button>

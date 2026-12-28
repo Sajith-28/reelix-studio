@@ -24,7 +24,7 @@ import { askToNotify, notify } from './lib/notify';
 import AddMedia from './components/AddMedia';
 import { isSoundFile, placeOf, placeValues, sendAudio, sendPicture, soundsOf, startSize } from './lib/inserts';
 import FilmScene from './components/FilmScene';
-import { cleanWord, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
+import { cleanWord, lookOf, retimed, splitCaption, splitWords, withLook, withText, withWord } from './lib/captionText';
 import { pickHeroLines, rotoKey } from './lib/roto';
 import { eachWordOf, isBlank, layersKey, linesOf, onlyPart, retype, textOf } from './lib/clientStage';
 import { discarded, frameAt, lifted, marksAfterSplit, moveClip, pendingOf, piecesOf, quieter, renumber, setLevel, settle, shifted, soundOf, splitAt, timeOf, toEdit, toggleClip, trimClip, trimSound, wordsOf } from './lib/timeline';
@@ -729,6 +729,18 @@ export default function App() {
     const updated = project.captions.map((c) => (c.id !== id ? c : change.text !== undefined ? withWord(c, change.index, change.text)
       : Object.entries(change.looks).reduce((x, [i, look]) => withLook(x, Number(i), look), c)));
     setProject({ ...project, captions: updated });
+  };
+
+  /** Makes words stand out in the way of their template, or not any more. In a template with one huge word, that is the word. */
+  const handleEmphasize = (id, indexes, on) => {
+    const captions = project.captions.map((c) => {
+      if (c.id !== id) return c;
+      const next = indexes.reduce((x, i) => withLook(x, i, { dx: 0, dy: 0, size: 1, rot: 0, font: null, ...lookOf(x.words?.[i]), em: on }), c);
+      const names = indexes.map((i) => cleanWord(next.words[i].word)).filter(Boolean);
+      const others = (c.keywords || []).filter((k) => !names.some((n) => n.toLowerCase() === String(k).toLowerCase()));
+      return { ...next, keywords: on ? [...others, ...names] : others };
+    });
+    setProject({ ...project, captions });
   };
 
   // Update Caption Timestamps directly
@@ -1644,7 +1656,7 @@ export default function App() {
           onUpdateCaptionTiming={handleUpdateCaptionTiming}
           onAddCaptionLine={handleAddCaptionLine}
           onDeleteCaptionLine={handleDeleteCaptionLine}
-          onToggleKeyword={handleToggleKeyword}
+          onEmphasize={handleEmphasize}
           onSplitCaption={handleSplitCaption}
           onTrimStart={handleTrimStart}
           onTrimEnd={handleTrimEnd}
@@ -1718,6 +1730,7 @@ export default function App() {
           sounds={sounds}
           busy={busyWith || (picturesBehind && rotoJob ? { text: 'Cutting out the person', progress: rotoJob.progress } : null)}
           onWord={handleWord}
+          onEmphasize={handleEmphasize}
           onUpdateStyle={(key, val, id = null) => changeStyle({ [key]: val }, id)}
           onUpdateStyleBatch={(updates, id = null) => changeStyle(updates, id)}
           clipLook={clipLook}

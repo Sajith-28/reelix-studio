@@ -1738,6 +1738,23 @@ export function buildShadowFilter(style) {
  * CSS for one word span. `isActive` is the karaoke word currently being spoken,
  * `isKeyword` is a manually pinned emphasis word, `isLower` a word of the lower line of a 'duo' caption.
  */
+const tones = (c) => { const m = /^#?([0-9a-f]{6})/i.exec(String(c || '')); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : [255, 255, 255]; };
+const apart = (a, b) => { const [p, q] = [tones(a), tones(b)]; return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+/** A colour that stands out from `text`: the template's own when it does, else a warm yellow or a mint. */
+const standsOut = (hot, text) => [hot, '#ffc53d', '#2ee6c9'].find((c) => c && apart(c, text) > 95) || '#ff3d7f';
+
+/**
+ * How a word that the editor emphasised looks in this template: { box, under, colour, glow, glowSize: design px, grow }. It is the
+ * template's own highlight, made to be seen in every template. emphasis_of() in backend/services/rendering.py does the same.
+ */
+export function emphasisOf(style, text = style.color || '#ffffff') {
+  const box = style.highlightMode === 'box' && !isDuo(style);
+  const colour = standsOut(style.highlightColor || '#facc15', text);
+  return { box, under: style.highlightMode === 'underline', colour, glow: style.glowSize ? style.glowColor || colour : colour, glowSize: box ? 0 : Math.max(Number(style.glowSize) || 0, 9), grow: box ? 1.06 : 1.12 };
+}
+/** The light around it, as CSS. */
+export const emphasisGlow = (em) => (em.glowSize ? `drop-shadow(0 0 ${em.glowSize}px ${hexToRgba(em.glow, 0.9)}) drop-shadow(0 0 ${em.glowSize * 2}px ${hexToRgba(em.glow, 0.55)})` : 'none');
+
 export function buildWordStyle(style, { isActive = false, isKeyword = false, isLower = false } = {}) {
   const duo = isDuo(style);
   const mode = duo ? 'color' : style.highlightMode || 'color';

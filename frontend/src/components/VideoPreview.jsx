@@ -6,7 +6,7 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import { TAMIL_FONTS,
   buildShadowFilter,
-  buildWordStyle,
+  buildWordStyle, emphasisGlow, emphasisOf,
   applyTextTransform,
   captionRows,
   isDuo,
@@ -80,6 +80,7 @@ export default function VideoPreview({
   onTrimEnd,
   onOpenShortcuts,
   onUpdateStyle: updateBase,
+  onEmphasize,
   onWord,
   onUpdateStyleBatch: updateBaseBatch,
   selectedId = null, // the caption chosen in the list or on the timeline: it is the one that can be edited when several are on screen
@@ -347,7 +348,7 @@ export default function VideoPreview({
   const itemsOf = (list, rect) => list.map((i) => ({ i, box: spanOf(i)?.getBoundingClientRect(), look: lookFor(i) })).filter((w) => w.box)
     .map(({ i, box, look }) => ({ i, look, at: [box.left + box.width / 2 - rect.left, box.top + box.height / 2 - rect.top] }));
   const centerOf = (list, rect) => { const b = boxOf(list); return { center: b ? [b.left + b.width / 2 - rect.left, b.top + b.height / 2 - rect.top] : [0, 0] }; };
-  const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { font: q.font } : {}) });
+  const tidyLook = (q) => ({ dx: Math.round(q.dx * 1e4) / 1e4, dy: Math.round(q.dy * 1e4) / 1e4, size: Math.round(q.size * 100) / 100, rot: Math.round((((q.rot + 180) % 360) + 360) % 360 - 180), ...(q.font ? { em: q.em === true, font: q.font } : {}) });
   const tidyLooks = (looks) => Object.fromEntries(Object.entries(looks).map(([i, q]) => [i, tidyLook(q)]));
   const mirror = styleConfig.flipH ? -1 : 1;
   /** Moves, scales or turns the chosen words as one. */
@@ -680,9 +681,11 @@ export default function VideoPreview({
                       (kw) => typeof kw === 'string' && kw.toLowerCase() === cleanWord.toLowerCase()
                     );
 
-                  const css = buildWordStyle(fitStyle, { isActive, isKeyword, isLower: lower });
-                  const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
                   const look = canWords ? lookOf(live?.[first + i] ? { look: live[first + i] } : wObj) : null;
+                  const em = look?.em ? emphasisOf(styleConfig) : null;
+                  const css = buildWordStyle(fitStyle, { isActive, isKeyword: isKeyword || Boolean(em), isLower: lower });
+                  if (em) Object.assign(css, em.box ? {} : { color: em.colour, filter: emphasisGlow(em) });
+                  const shownText = applyTextTransform(rawWord, styleConfig.textTransform);
                   if (!look) return <span key={first + i} data-word={first + i} style={css}>{shownText}</span>;
                   // Its place in the line stays empty, so the other words do not move. own_word() in rendering.py does the same.
                   const own = look.font && (TAMIL_FONTS.includes(look.font) || !/[\u0B80-\u0BFF]/.test(rawWord))
@@ -691,7 +694,7 @@ export default function VideoPreview({
                     <span key={first + i} style={{ ...css, transform: 'none', visibility: 'hidden', position: 'relative' }}>
                       {shownText}
                       <span data-word={first + i} style={{ ...css, ...own, fontSize: '1em', position: 'absolute', left: '50%', top: '50%', visibility: effectiveNegative ? 'hidden' : 'visible', whiteSpace: 'nowrap', pointerEvents: 'auto', transition: 'none',
-                        transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size}) ${css.transform || ''}` }}>
+                        transform: `translate(-50%, -50%) translate(${(look.dx * displaySize.width) / k}px, ${(look.dy * displaySize.height) / k}px) rotate(${look.rot}deg) scale(${look.size * (em?.grow || 1)}) ${css.transform || ''}` }}>
                         {shownText}
                       </span>
                     </span>
@@ -797,6 +800,7 @@ export default function VideoPreview({
             onWordSize={(by) => changeWords({ scale: words.length === 1 ? Math.max(0.2, Math.min(5, lookFor(word).size + by)) / lookFor(word).size : 1 + by })}
             onWordFont={(font) => giveLooks((items) => tidyLooks(Object.fromEntries(items.map(({ i, look }) => [i, { ...look, font }]))))}
             onWordText={(text) => onWord?.(currentCaption.id, { index: word, text })} onWordCenter={centerWords}
+            em={words.length > 0 && words.every((i) => lookFor(i).em)} onEmphasize={() => onEmphasize?.(currentCaption.id, words, !words.every((i) => lookFor(i).em))}
             onWordReset={() => onWord?.(currentCaption.id, { looks: Object.fromEntries(words.map((i) => [i, null])) })} onTurnStart={handleTurn}
             moving={turning && live ? `${turnRef.current?.shown ?? 0}°` : isDragging && moved && word !== null ? (words.length > 1 ? `Moving ${words.length} words` : 'Moving this word') : isResizing && live ? (words.length > 1 ? `Sizing ${words.length} words` : `${Math.round(live[word].size * 100)}%`)
               : isDragging && moved ? `${Math.round(xPercent)}% across, ${Math.round(yPercent)}% down${snapGuides.x != null || snapGuides.y != null ? ', on the guide' : ''}`

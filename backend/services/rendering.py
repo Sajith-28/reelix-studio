@@ -161,7 +161,7 @@ def transform_text(text: str, mode: str) -> str:
 
 def word_look(word):
     """
-    {dx, dy, size, rot, font} of a word the editor moved or restyled on its own, or None when it stands where the line puts it.
+    {dx, dy, size, rot, font, em: emphasised} of a word the editor moved or restyled on its own, or None when it stands where the line puts it.
     dx and dy are shares of the video's width and height, away from its place in the line. Mirrors lookOf() in captionText.js.
     """
     q = word.get("look") if isinstance(word, dict) else None
@@ -174,8 +174,22 @@ def word_look(word):
         except (KeyError, TypeError, ValueError):
             return usual
     out = {"dx": num("dx", 0.0, -1.5, 1.5), "dy": num("dy", 0.0, -1.5, 1.5), "size": num("size", 1.0, 0.2, 5.0), "rot": num("rot", 0.0, -360.0, 360.0),
-           "font": q.get("font") if isinstance(q.get("font"), str) else None}
-    return out if out["font"] or (out["dx"], out["dy"], out["size"], out["rot"]) != (0.0, 0.0, 1.0, 0.0) else None
+           "font": q.get("font") if isinstance(q.get("font"), str) else None, "em": q.get("em") is True}
+    return out if out["em"] or out["font"] or (out["dx"], out["dy"], out["size"], out["rot"]) != (0.0, 0.0, 1.0, 0.0) else None
+
+
+def _apart(a, b):
+    return sum((p - q) ** 2 for p, q in zip(hex_to_rgb(a, (255, 255, 255)), hex_to_rgb(b, (255, 255, 255)))) ** 0.5
+
+
+def emphasis_of(style, text=None):
+    """How a word that the editor emphasised looks in this template. Mirrors emphasisOf() in captionStyle.js."""
+    text = text or style.get("color") or "#ffffff"
+    box = style.get("highlightMode") == "box" and not is_duo(style)
+    colour = next((c for c in (style.get("highlightColor") or "#facc15", "#ffc53d", "#2ee6c9") if _apart(c, text) > 95), "#ff3d7f")
+    size = float(style.get("glowSize") or 0)
+    return {"box": box, "under": style.get("highlightMode") == "underline", "colour": colour, "glow": (style.get("glowColor") or colour) if size else colour,
+            "glow_size": 0.0 if box else max(size, 9.0), "grow": 1.06 if box else 1.12}
 
 
 def caption_words(caption: dict, style: dict) -> list:
@@ -1060,7 +1074,7 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
 
     HIDDEN = "\\alpha&HFF&"  # keeps its place in the line, so the other words stay where they are
 
-    def own_word(when, word, cx, cy, own_face, size, own_spacing, colour, first, active=False, boxed=False, under=False):
+    def own_word(when, word, cx, cy, own_face, size, own_spacing, colour, first, active=False, boxed=False, under=False, em=None):
         """
         A word with a look of its own, drawn apart from its line. (cx, cy) is the middle of its CSS box in the line; like the
         browser's transform it grows and turns around that middle and is then moved.
@@ -1070,7 +1084,8 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
         f = own_face
         if q["font"] and (q["font"] in TAMIL_FONTS or not re.search(r"[\u0B80-\u0BFF]", word["text"])):
             f = resolve_face(q["font"], style_config.get("fontWeight"), False)
-        size, own_spacing, turn = size * q["size"], own_spacing * q["size"], math.radians(q["rot"] * flip)
+        grown = q["size"] * (em["grow"] if em else 1.0)
+        size, own_spacing, turn = size * grown, own_spacing * grown, math.radians(q["rot"] * flip)
         x, y = cx + q["dx"] * vid_w * flip, cy + q["dy"] * vid_h
         pil = ImageFont.truetype(f["path"], 200)
         asc, desc = (m * size / 200 for m in pil.getmetrics())
@@ -1091,17 +1106,21 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
             scaled = scale_ramp_tags(plan, pct, first) if pct != 100 or (first and plan["pops"]) else ""
             ass_lines.append(f"Dialogue: {layer},{when},{style_name},,0,0,0,,{{\\an5\\q2{move}{look}{scaled}{extra}}}{word['text']}")
 
-        edge = f"\\bord{ass_stroke * q['size']:.1f}"
+        edge = f"\\bord{ass_stroke * grown:.1f}"
         if is_soft:
             for k, sp in enumerate(soft_passes):
                 put(20 + k, "ShadowSoft", sp["dy"], f"{edge}\\blur{sp['blur']}\\alpha&H{sp['alpha']}&")
         elif is_glow:
             put(20, "GlowOuter", 0, f"\\blur{blur_outer}\\alpha&H{outer_alpha_hex}&")
             put(21, "GlowInner", 0, f"\\blur{blur_inner}\\alpha&H{inner_alpha_hex}&")
+        if em and em["glow_size"]:  # the light around an emphasised word, like two drop-shadow filters
+            tint, wide = hex_to_ass_color(em["glow"]), em["glow_size"] * scale * grown * 1.18
+            for blur, alpha in ((wide * 2, "73"), (wide, "1A")):
+                put(22, "Default", 0, f"{edge}\\1c{tint}\\3c{tint}\\blur{min(100.0, blur):.1f}\\alpha&H{alpha}&")
         if boxed:
             wide = (measure.textlength(word["text"], font=pil) * size / 200 + own_spacing * len(word["text"]) + 0.26 * size) * pct / 100
             ass_lines.append(f"Dialogue: 22,{when},HiBox,,0,0,0,," + rounded_box(
-                pos_x, y, x - pos_x, wide, (line_height + 0.04) * size * pct / 100, float(style_config.get("bgRadius", 8) or 0) * scale * q["size"],
+                pos_x, y, x - pos_x, wide, (line_height + 0.04) * size * pct / 100, float(style_config.get("bgRadius", 8) or 0) * scale * grown,
                 box_color, first, f"\\frz{-math.degrees(turn):.2f}"))
             put(23, "HiBox")
         else:
@@ -1247,7 +1266,7 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
                     text = word["text"]
                     active = style_config.get("karaoke", True) and li * per_line + wi == seg["active"]
                     if word.get("look"):  # stays in the line unseen and at rest; drawn below by own_word()
-                        strong = active or is_keyword(text, keywords)
+                        strong = active or word["look"]["em"] or is_keyword(text, keywords)
                         marks[-1].append((False, strong))
                         on, off = (accent_on, accent_off) if strong else ("", "")
                         parts.append(f"{{{on}{HIDDEN}}}{text}{{{off}\\alpha&H00&}}")
@@ -1303,10 +1322,11 @@ def _ass_script(captions, style_config, vid_w, vid_h, fps=30.0) -> str:
                 for wi, (word, (left, width), (_, strong)) in enumerate(zip(line_words, offsets, marks[li])):
                     if word.get("look"):
                         paired = strong and accent_face is not None
+                        em = emphasis_of(style_config) if word["look"]["em"] else None
                         own_word(f"{t_start},{t_end}", word, line_x + (-1 if style_config.get("flipH") else 1) * (left + width / 2), vid_h * y_pct / 100.0 + step,
                                  accent_face if paired else face, em_px * shrink * (accent_scale if paired else 1.0), spacing * shrink,
-                                 highlight_color if strong and highlight_mode not in ("none", "box") else text_color, first,
-                                 style_config.get("karaoke", True) and li * per_line + wi == seg["active"], strong and highlight_mode == "box", strong and highlight_mode == "underline")
+                                 hex_to_ass_color(em["colour"]) if em and not em["box"] else highlight_color if strong and highlight_mode not in ("none", "box") else text_color, first,
+                                 style_config.get("karaoke", True) and li * per_line + wi == seg["active"], strong and highlight_mode == "box", strong and highlight_mode == "underline", em)
                 if all(w.get("look") for w in line_words):
                     continue
 

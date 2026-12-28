@@ -313,7 +313,7 @@ def clock(cs):
 
 def ass_script(captions, style, vid_w, vid_h):
     """The whole subtitle file for captions drawn in a kinetic style."""
-    from services.rendering import TAMIL_FONTS, caption_words, max_width, transition_plan
+    from services.rendering import TAMIL_FONTS, caption_words, emphasis_of, max_width, transition_plan
 
     k = (vid_h / 520.0) if vid_h >= vid_w else (vid_w / 640.0)  # one design pixel, in pixels of the video
     em = number(style.get("fontSize"), 28) * k
@@ -385,7 +385,10 @@ def ass_script(captions, style, vid_w, vid_h):
                 size, small = row_size * r["sizes"][j], r["small"][j]
                 info = {"start": times[i][0], "next": times[i][1], "row": row_times, "hero": r["role"] == "hero", "pick": small, "key": is_key(word["text"], keywords), "last": i == len(words) - 1}
                 wide_px = r["widths"][j] * row_size
-                look = word.get("look") or {"dx": 0.0, "dy": 0.0, "size": 1.0, "rot": 0.0, "font": None}
+                look = word.get("look") or {"dx": 0.0, "dy": 0.0, "size": 1.0, "rot": 0.0, "font": None, "em": False}
+                stress = emphasis_of(style, (style.get("accentColor") if small else None) or style.get("color") or "#ffffff") if look["em"] else None
+                if stress and r["role"] != "hero" and not (style.get("kineticLayout") == "mix" and small):
+                    look = {**look, "size": look["size"] * stress["grow"]}
                 f, own_w = face, wide_px
                 if look["font"] and (look["font"] in TAMIL_FONTS or not TAMIL.search(text)):
                     f = resolve_face(look["font"], style.get("fontWeight"), False)
@@ -401,6 +404,8 @@ def ass_script(captions, style, vid_w, vid_h):
                 spans = []
                 for a, b in zip(cuts, cuts[1:]):
                     ends = [{**word_state(style, info, cap_start, cap_end, t), "block": block_state(t, cap_start)} for t in (a / 100 + 1e-4, b / 100 - 1e-4)]
+                    if stress:
+                        ends = [{**e, "strong": True, **({"boxed": True, "lit": 1} if stress["box"] else {})} for e in ends]
                     if max(e["opacity"] for e in ends) < 0.004:
                         continue
                     rest = {n: (round(v, 3) if isinstance(v, float) else v) for n, v in ends[0].items()} == {n: (round(v, 3) if isinstance(v, float) else v) for n, v in ends[1].items()}
@@ -453,12 +458,13 @@ def ass_script(captions, style, vid_w, vid_h):
                     edge = 0.0 if now["boxed"] else stroke
                     for n, (dx, dy, blur, strength) in enumerate(shadows):
                         put(base + n, ass_colour(sh_col), dx, dy, blur, strength, edge)
-                    if now["strong"] and glow_size and not now["boxed"]:
-                        tint = ass_colour(rgba(style.get("glowColor") or style.get("highlightColor") or "#facc15")[0])
+                    light = stress["glow_size"] * k if stress else glow_size
+                    if now["strong"] and light and not now["boxed"]:
+                        tint = ass_colour(rgba(stress["glow"] if stress else style.get("glowColor") or style.get("highlightColor") or "#facc15")[0])
                         for dx, dy, blur, strength in shadows[-1:]:  # on the page the light itself casts the wide shade too
-                            put(base + 1, ass_colour(sh_col), dx, dy, math.hypot(glow_size * 1.5, blur * 0.5), strength * 1.3)
-                        put(base + 2, tint, 0, 0, glow_size * 2, 0.55)
-                        put(base + 3, tint, 0, 0, glow_size, 0.9)
+                            put(base + 1, ass_colour(sh_col), dx, dy, math.hypot(light * 1.5, blur * 0.5), strength * 1.3)
+                        put(base + 2, tint, 0, 0, light * 2, 0.55)
+                        put(base + 3, tint, 0, 0, light, 0.9)
                     if now["boxed"]:
                         box = rounded(own_w + 0.34 * size, (line + 0.06) * size, number(style.get("bgRadius"), 8) * k)
                         for n, (dx, dy, blur, strength) in enumerate(shadows):
@@ -489,7 +495,7 @@ def ass_script(captions, style, vid_w, vid_h):
                         put(base + 6, ass_colour(rgba(style.get("strokeColor") or "#000000", (0, 0, 0))[0]), border=edge)
 
                     if now["strong"]:
-                        steps = highlight_steps(style)
+                        steps = highlight_steps(style) if not stress or stress["colour"] == (style.get("highlightColor") or "#facc15") else [stress["colour"]]
                     else:
                         first = style["futureColor"] if not now["said"] and style.get("futureColor") else style["pastColor"] if now["past"] and style.get("pastColor") else (style.get("accentColor") if small else None) or style.get("color") or white
                         steps = [first, *([style["color2"]] if style.get("color2") and not small else [])]

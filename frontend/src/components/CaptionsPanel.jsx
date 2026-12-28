@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { cleanWord as toCleanWord } from '../lib/captionText';
+import { cleanWord as toCleanWord, lookOf } from '../lib/captionText';
 
 export default function CaptionsPanel({
   captions = [],
@@ -18,7 +18,7 @@ export default function CaptionsPanel({
   onUpdateCaptionTiming,
   onAddCaptionLine,
   onDeleteCaptionLine,
-  onToggleKeyword,
+  onEmphasize,
   onSplitCaption,
   onTrimStart,
   onTrimEnd,
@@ -260,6 +260,7 @@ export default function CaptionsPanel({
                   const cleanWord = toCleanWord(word);
                   if (!cleanWord) return null;
                   const isKeyword = Array.isArray(cap?.keywords) && cap.keywords.includes(cleanWord);
+                  const strong = Boolean(lookOf(cap.words?.[wIdx])?.em);
                   const isWordSelected = selectedWord?.captionId === cap.id && selectedWord?.wordIndex === wIdx;
                   const capIndex = safeCaptions.findIndex((c) => c.id === cap.id);
                   const isFirstCaption = capIndex === 0;
@@ -281,7 +282,15 @@ export default function CaptionsPanel({
                           >
                             <span>←</span> Previous
                           </button>
-                          <div className="w-px h-3.5 bg-slate-800" />
+                          <button
+                            type="button"
+                            aria-pressed={strong}
+                            onClick={(e) => { e.stopPropagation(); onEmphasize(cap.id, [wIdx], !strong); }}
+                            title="Makes this word stand out in the way of your template: colour, glow or box"
+                            className={`px-2.5 py-1 text-xs font-black rounded cursor-pointer border ${strong ? 'bg-marigold text-slate-950 border-marigold' : 'bg-slate-800 text-marigold border-marigold/50 hover:bg-marigold/20'}`}
+                          >
+                            ✦ Emphasize
+                          </button>
                           <button
                             disabled={isLastCaption}
                             onClick={(e) => {
@@ -301,7 +310,7 @@ export default function CaptionsPanel({
                         onClick={(e) => {
                           e.stopPropagation();
                           if (isWordSelected) {
-                            onToggleKeyword(cap.id, cleanWord);
+                            onSelectWord(null);
                           } else {
                             onSelectWord({ captionId: cap.id, wordIndex: wIdx, wordText: word });
                           }
@@ -309,12 +318,14 @@ export default function CaptionsPanel({
                         className={`text-[10px] px-2 py-0.5 rounded font-bold transition-all cursor-pointer border ${
                           isWordSelected
                             ? 'bg-emerald-400 text-slate-950 border-emerald-300 ring-2 ring-emerald-400/50 shadow-md scale-105 z-10'
+                            : strong
+                            ? 'bg-marigold text-slate-950 border-marigold'
                             : isKeyword
                             ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40 shadow-sm hover:border-amber-300'
                             : 'bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/50 hover:border-slate-600'
                         }`}
                       >
-                        {word}
+                        {strong ? `✦ ${word}` : word}
                       </button>
                     </div>
                   );

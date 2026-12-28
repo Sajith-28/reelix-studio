@@ -42,14 +42,14 @@ export function retimed(caption) {
 const number = (v, usual, lo, hi) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : usual);
 
 /**
- * { dx, dy, size, rot, font } of a word that was moved or restyled on its own, or null when it stands where the line puts it.
+ * { dx, dy, size, rot, font, em: emphasised } of a word that was moved or restyled on its own, or null when it stands where the line puts it.
  * dx and dy are shares of the video's width and height, away from that place. Mirrors word_look() in rendering.py.
  */
 export function lookOf(word) {
   const q = word?.look;
   if (!q || typeof q !== 'object') return null;
-  const look = { dx: number(q.dx, 0, -1.5, 1.5), dy: number(q.dy, 0, -1.5, 1.5), size: number(q.size, 1, 0.2, 5), rot: number(q.rot, 0, -360, 360), font: typeof q.font === 'string' && q.font ? q.font : null };
-  return look.font || look.dx || look.dy || look.rot || look.size !== 1 ? look : null;
+  const look = { dx: number(q.dx, 0, -1.5, 1.5), dy: number(q.dy, 0, -1.5, 1.5), size: number(q.size, 1, 0.2, 5), rot: number(q.rot, 0, -360, 360), font: typeof q.font === 'string' && q.font ? q.font : null, em: q.em === true };
+  return look.em || look.font || look.dx || look.dy || look.rot || look.size !== 1 ? look : null;
 }
 
 /** The caption with a look for one word; null puts it back into its line. */
