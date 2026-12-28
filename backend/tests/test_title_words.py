@@ -194,3 +194,21 @@ def test_a_wrong_name_is_replaced_and_keeps_its_look():
     e = {**PLAN[2], "parts": {"bottom.0": {"font": "Anton:400"}}}
     next_, n = card("t.replaceWords(d.e, ['nishanth'], ['Kaushik', 'Raj'], (w) => w.replace(/[.,]/g, ''))", e=e)
     assert n == 1 and next_["bottom"] == "Kaushik Raj Bro" and next_["parts"]["bottom.0"]["font"] == next_["parts"]["bottom.1"]["font"] == "Anton:400"
+
+
+def test_the_gap_between_lines_can_be_chosen(pack):
+    """Tight, normal, loose and airy, as for ordinary captions; the lower line stays where it is."""
+    two = {**PAIR, "bottom": "Nishanth Bro"}
+    tops = [draw(pack, {**two, "gap": g})[1] for g in (-0.008, None, 0.014, 0.028)]
+    assert [b["a/top.0"][1] for b in tops] == sorted((b["a/top.0"][1] for b in tops), reverse=True) and len({b["a/top.0"][1] for b in tops}) == 4
+    assert len({tuple(b["a/bottom"]) for b in tops}) == 1
+    lines = {"type": "specs", "lines": [{"text": "8GB RAM", "at": 0.0}, {"text": "512GB SSD", "at": 0.0}]}
+    near, far = (draw(pack, {**lines, "gap": g})[1] for g in (None, 0.028))
+    assert far["a/line1"][1] - far["a/line0"][3] > near["a/line1"][1] - near["a/line0"][3] + 0.015
+    assert js("t.layersKey([d.a], {}) === t.layersKey([d.b], {})", a=two, b={**two, "gap": 0.014}) is False
+
+
+def test_titles_that_share_the_screen_move_as_one():
+    items = [{"id": "a", "start": 0, "end": 1, "y": 700, "half": 50}, {"id": "b", "start": 3, "end": 5, "y": 600, "half": 40}, {"id": "c", "start": 4, "end": 5, "y": 700, "half": 40}]
+    assert js("t.togetherAt(d.items, 800, 1000)", items=items) == {"a": 100, "b": 150, "c": 150}
+    assert js("t.togetherAt(d.items, 950, 1000)", items=items) == {"a": 250, "b": 260, "c": 260}  # as far as the picture goes

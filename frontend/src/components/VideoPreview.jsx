@@ -791,7 +791,7 @@ export default function VideoPreview({
             <RotoCanvas videoRef={videoRef} matteUrl={matteUrl} active={isHero || backNow} width={displaySize.width} height={displaySize.height} />
           )}
 
-          {stage && displaySize.width > 0 && stage({ videoRef, width: displaySize.width, height: displaySize.height })}
+          {stage && displaySize.width > 0 && stage({ videoRef, width: displaySize.width, height: displaySize.height, area: areaRef, grid: showGrid, onGrid: () => setShowGrid((v) => !v) })}
 
           {busy && <p role="status" className="absolute z-40 left-1/2 -translate-x-1/2 bottom-3 px-3 py-1.5 rounded-xl bg-slate-950/90 text-xs font-bold text-slate-50 whitespace-nowrap pointer-events-none">{busy.text}{busy.progress > 0.01 ? ` ${Math.round(busy.progress * 100)}%` : '…'}</p>}
 

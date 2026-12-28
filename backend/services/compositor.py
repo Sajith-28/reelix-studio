@@ -614,6 +614,7 @@ class Studio:
         self.current, self.shift = e.get("id"), (float(e.get("dx") or 0), float(e.get("dy") or 0))
         self.grow = min(4.0, max(0.2, float(e.get("size") or 1)))
         self.pivot = self.anchor(e)[1]
+        gap = min(0.1, max(-0.02, float(e.get("gap") or 0))) * H  # more room between the lines, chosen in the editor
         if kind == "pair":
             # A white line, then the italic one that tucks under it.
             top, bottom, red, rise = e.get("top") or "", e.get("bottom") or "", e.get("red"), bool(e.get("rise"))
@@ -625,13 +626,13 @@ class Studio:
             # White may touch the coloured line; an emphasised word has its colour and would melt into it, so then the line stands clear.
             stressed = bottom.strip() and any(q.get("em") for k, q in (e.get("parts") or {}).items() if k.split(".")[0] == "top")
             clear = max(0.0, 0.84 * size * self.k - lead) if stressed else 0.0
-            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead - clear, shadow="hard" if red else "soft", climb=rise)
+            self.put(frame, e, "top", "Heavy", top, self.heavy_size(top), FLAME if red else SNOW, low - lead - clear - gap, shadow="hard" if red else "soft", climb=rise)
             self.put(frame, e, "bottom", role, bottom, size, LEAF, low, wait=(0.07 if rise else 0.14) * self.pace, climb=rise)
         elif kind == "accent":
             self.put(frame, e, "bottom", "Italic", e["bottom"], self.fit("Italic", e["bottom"], 171, 890), LEAF, 0.735 * H)
         elif kind == "price":
             y = 0.182 if e.get("behind") else 0.66
-            self.put(frame, e, "top", "ThinRoman", e["top"], 262, SNOW, y * H)
+            self.put(frame, e, "top", "ThinRoman", e["top"], 262, SNOW, y * H - gap)
             self.put(frame, e, "bottom", "Heavy", e["bottom"], self.fit("Heavy", e["bottom"], 226, 830), FLAME, (y + 0.105) * H, wait=0.12 * self.pace, shadow="hard")
         elif kind == "model":
             gold = self.o.get("spec_style") != "lime"
@@ -641,7 +642,7 @@ class Studio:
         elif kind == "specs":
             self.specs(frame, e, t)
         elif kind == "best":
-            self.put(frame, e, "top", "ThinSerif", e["top"], 225, PALE, 0.735 * H)
+            self.put(frame, e, "top", "ThinSerif", e["top"], 225, PALE, 0.735 * H - gap)
             self.put(frame, e, "bottom", "Wide", e["bottom"], self.fit("Wide", e["bottom"], 172, 800), GOLD, 0.808 * H, wait=0.12 * self.pace, shear=0.2)
         elif kind == "bye":
             self.put(frame, e, "text", "ThinSerif", e.get("text") or "Tata", 225, PALE, 0.69 * H, cx=0.29)
@@ -697,7 +698,7 @@ class Studio:
                 rows.append((f"line{i}", ("Heavy", txt, self.fit("Heavy", txt, 168 if i == 0 else 195, 830), LEAF), {}, ln["at"] - e["start"]))
         rows = [r for r in rows if r[1][1].strip()]
         lines = [self.make(*what, **how) for _, what, how, _ in rows]
-        gap = 0.012 * self.H * self.grow
+        gap = max(0.0, 0.012 + float(e.get("gap") or 0)) * self.H * self.grow
         shown = [glide((t - at) / 0.5) if t > at else 0.0 for *_, at in rows]
         total = sum((ln.bottom - ln.top) * s for ln, s in zip(lines, shown)) + gap * max(0.0, sum(shown) - 1)
         y = (self.pivot + self.shift[1]) * self.H - total / 2
@@ -1294,6 +1295,8 @@ def layers(p, video, tmap, quick=False):
         else:
             look = {k: e.get(k) for k in ("type", "top", "bottom", "text", "thin", "red", "rise", "size", "split")}
             look["style"] = title_looks.chosen(e, st.o)
+            if e.get("gap"):
+                look["gap"] = e["gap"]
             look["place"] = st.anchor(e)  # the only thing "behind" changes about the lettering itself
             lines = [(ln["text"], round(ln["at"] - e["start"], 3)) for ln in e.get("lines") or []]
             item["parts"] = []

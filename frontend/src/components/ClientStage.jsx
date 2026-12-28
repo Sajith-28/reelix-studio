@@ -9,16 +9,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch, resolveMediaUrl, runJob } from '../lib/api';
-import { canEmphasize, canSplit, clamp, drawStage, emphasize, flipped, isBack, isEmphasized, linesOf, lookOf, singles, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
+import { canEmphasize, canSplit, clamp, drawStage, emphasize, flipped, isBack, isEmphasized, linesOf, lookOf, moveTitleWords, singles, togetherAt, wordsOfTitle, loadImage, People, pictureTravel, piecesOf, poseOf, softened, splitLine, textOf, valuesFor, retype } from '../lib/clientStage';
 import { around, clicked, follow, sharedScale } from '../lib/wordGroup';
-import FontMenu from './FontMenu';
+import FontMenu, { fontName } from './FontMenu';
+import TitleTools, { GAPS, PLACES } from './TitleTools';
 
 const RAD = Math.PI / 180;
 const SNAP = 7; // screen pixels
-const HOME = { dx: 0, dy: 0, rot: 0, size: 1, px: 0, py: 0, pz: 1, h: null, cx: null, cy: null, cw: null };
+const HOME = { dx: 0, dy: 0, rot: 0, size: 1, px: 0, py: 0, pz: 1, h: null, cx: null, cy: null, cw: null, gap: null };
 /** Lines keep their font when they go back to their place. */
 const homeParts = (parts, key) => Object.fromEntries(Object.entries(parts || {}).map(([k, q]) => [k, key === undefined || k === key || k.startsWith(`${key}.`) ? { font: q.font, em: q.em } : q]));
-const LEVELS = [['word', 'Word'], ['line', 'Line'], ['title', 'Title']];
+const LEVELS = [['word', 'Word', 'Change one word'], ['line', 'Line', 'Change a whole line'], ['title', 'Title', 'Change this title'], ['all', 'All titles', 'Change every title of the video']];
 const baseId = (id) => id?.split('/')[0] ?? null;
 const partKey = (id) => id?.split('/')[1];
 const LOGO_HOME = { logo_x: null, logo_y: null, logo_w: null, logo_rot: 0 };
@@ -33,7 +34,7 @@ const reach = (p) => { // half width and height of the upright box around a turn
   return [(p.w * c + p.h * s) / 2, (p.w * s + p.h * c) / 2];
 };
 
-export default function ClientStage({ videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, also, onChoose, onElement, onOptions, onDuplicate, many, onDelete, onTogglePlay, onPause, onFontSaved }) {
+export default function ClientStage({ area, grid, onGrid, videoRef, width, height, isPlaying, project, layers: incoming, current: upToDate, plan, options, selected, onSelect, also, onChoose, onElement, onOptions, onDuplicate, many, onDelete, onTogglePlay, onPause, onFontSaved }) {
   const canvas = useRef(null);
   const root = useRef(null);
   const scratch = useRef(null);
@@ -213,7 +214,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
     const rank = (x) => (filling(x) ? -9 + (x.e.line || 0) / 100 : isBack(x.e) ? 0 : 3) + (x.e.type === 'media' ? 0 : 1);
     const order = full ? [full] : [...list].sort((a, b) => rank(a) - rank(b));
     const pieces = order.flatMap((x) => {
-      if (!(x.l.parts?.length > 1) || level === 'title') return [x];
+      if (!(x.l.parts?.length > 1) || level === 'title' || level === 'all') return [x];
       const keys = level === 'word' ? x.l.parts.map((p) => p.key) : [...new Set(x.l.parts.map((p) => p.key.split('.')[0]))];
       return keys.map((key) => ({ ...x, id: `${x.id}/${key}` }));
     });
@@ -477,7 +478,7 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   const takeLevel = (to) => {
     setLevel(to);
     const { e, l } = chosen;
-    if (to === 'title') { onSelect(e.id); return; }
+    if (to === 'title' || to === 'all') { onSelect(e.id); return; }
     const [x, y] = touched.current || [chosen.pose.x, chosen.pose.y];
     const near = (keys) => keys.map((key) => ({ key, p: poseOf(`${e.id}/${key}`, e, l, options, layers) })).filter((o) => o.p)
       .sort((a, b) => Math.hypot(a.p.x - x, (a.p.y - y) * 2) - Math.hypot(b.p.x - x, (b.p.y - y) * 2))[0]?.key;
@@ -498,6 +499,81 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
   };
 
   const flip = (target) => put(target, flipped(target.e));
+
+  // ── the options beside the selection ──
+  /** Every title that can be placed, also the ones that are not on screen now. */
+  const everyTitle = () => layers.elements.map((l) => ({ l, e: plan.find((x) => x.id === l.id) })).filter(({ l, e }) => canEmphasize(e) && e.enabled !== false && l.parts?.length)
+    .map((o) => ({ ...o, id: o.e.id, pose: poseOf(o.e.id, o.e, o.l, options, layers) })).filter((o) => o.pose?.kind === 'free');
+  const tools = () => {
+    const { W, H } = layers;
+    const [r, a] = [root.current.getBoundingClientRect(), (area?.current || root.current).getBoundingClientRect()];
+    const [rx, ry] = reach(pose);
+    const shared = {
+      video: r, area: { left: a.left, top: a.top, right: a.right, bottom: Math.max(a.bottom, r.bottom) }, onClose: () => { setEditing(false); onSelect(null); },
+      box: { left: r.left + (pose.x - rx) * k, right: r.left + (pose.x + rx) * k, top: r.top + (pose.y - ry) * k, bottom: r.top + (pose.y + ry) * k },
+      fontOpen: editing === 'font', onFont: () => setEditing(editing === 'font' ? false : 'font'),
+    };
+    const typeable = (list) => list.filter((o) => canType(o.e) && partKey(o.id) !== 'hands');
+    const menu = (list, value) => {
+      const { e } = list[0];
+      return (
+        <FontMenu client={project.client} clientName={project.clientName} value={value} slot={slotOf(e, partKey(list[0].id) ?? linesOf(e)[0])} slotName={slotName(e)} onSaved={onFontSaved}
+          onPick={(font) => { const next = {}; list.forEach((o) => { const key = partKey(o.id); const e_ = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], parts: withFont(e_, key === undefined ? linesOf(e_) : [key], font) }; }); putAll(next); }} />
+      );
+    };
+    const fontOf = (list) => { const all = new Set(list.flatMap((o) => { const key = partKey(o.id); return singles(o.e, key === undefined ? [] : [key]).map((n) => o.e.parts?.[n]?.font || o.e.parts?.[n.split('.')[0]]?.font || ''); })); return all.size > 1 ? null : [...all][0] || ''; };
+    const fonts = (list) => { const font = fontOf(list); return { fontName: font === null ? 'Different fonts' : font ? fontName(font) : 'Same as the style', children: editing === 'font' ? menu(list, font || '') : null }; };
+
+    if (several) {
+      const list = typeable(group);
+      const { on, toggle } = stressed(true) || {};
+      return { ...shared, count: group.length, adding, onAdding: () => setAdding((v) => !v), em: on, onEmphasize: toggle, onSize: (by) => putAll(together(group, { about: [pose.x, pose.y], scale: 1 + by })),
+        ...(list.length ? fonts(list) : { onFont: null }), onCenter: () => putAll(together(group, { dx: W / 2 - pose.x })), onDelete: deleteAll,
+        onReset: () => { const next = {}; group.forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], ...(key === undefined ? { ...HOME, parts: homeParts(e.parts) } : { parts: homeParts(e.parts, key) }) }; }); putAll(next); } };
+    }
+    const { id, e, l } = chosen;
+    const free = pose.kind === 'free';
+    const natural = id === 'logo' ? 0.215 : e.type === 'media' ? 0.76 : 1;
+    const sized = (o, by) => valuesFor(o.id, o.e, o.l, { ...o.pose, scale: clamp(Math.round((o.pose.scale + by * natural) * 1000) / 1000, o.pose.min, o.pose.max) }, layers);
+    const to = (o, x, y) => valuesFor(o.id, o.e, o.l, { ...o.pose, x: x ?? o.pose.x, y: y ?? o.pose.y }, layers);
+    const base = {
+      ...shared, size: free ? Math.round((pose.scale / natural) * 100) : undefined, onSize: free ? (by) => put(chosen, sized(chosen, by)) : null, onCenter: free ? () => put(chosen, to(chosen, W / 2)) : null, onReset: () => reset(chosen),
+      behind: Boolean(e?.behind), onBehind: (e?.type === 'media' ? e.layout === 'card' : e && e.type !== 'follow') ? () => flip(chosen) : null,
+      onDuplicate: id === 'logo' || part === 'hands' ? null : () => onDuplicate(id), onDelete: part === 'hands' ? null : () => onDelete(id), deleteName: id === 'logo' ? 'Hide' : 'Delete',
+    };
+    if (!typeable([chosen]).length) return { ...base, onFont: null };
+
+    const now = level === 'all' ? 'all' : part === undefined ? 'title' : part.includes('.') || !canSplit(e, part) ? (level === 'line' && !part.includes('.') ? 'line' : 'word') : 'line';
+    const split = l.parts?.length > 1 || linesOf(e).some((line) => canSplit(e, line));
+    const levels = LEVELS.filter(([name]) => split || name !== 'word').filter(([name]) => name !== 'line' || linesOf(e).length > 1 || split);
+    if (now === 'word' || now === 'line') {
+      const { on, toggle } = stressed(false) || {};
+      return { ...base, levels, level: now, onLevel: takeLevel, typing: editing === 'text', em: on, onEmphasize: toggle, adding, onAdding: () => setAdding((v) => !v), ...fonts([chosen]),
+        ...(now === 'word' && part.includes('.') ? { word: textOf(e, part), onWord: (v) => { setEditing(false); onElement(e.id, retype(e, part, v)); } }
+          : { fields: [{ key: part, value: textOf(e, part) }], onField: (key, v) => onElement(e.id, retype(e, key, v)), onFieldDone: () => setEditing(false) }) };
+    }
+    // the whole title, or all of them: like "All text" of an ordinary caption
+    const list = now === 'all' ? everyTitle() : [chosen];
+    const each = (make) => putAll(Object.fromEntries(list.map((o) => [o.e.id, make(o)])));
+    const near = (v, w) => Math.abs(v - w) < 1.5;
+    const side = (o, where) => (where === 'center' ? W / 2 : where === 'left' ? 0.05 * W + reach(o.pose)[0] : 0.95 * W - reach(o.pose)[0]);
+    const rows = linesOf(e).includes('top') && linesOf(e).includes('bottom') ? ['top', 'bottom'].map((line) => wordsOfTitle(e).filter((w) => w.line === line)) : null;
+    const { on, toggle } = stressed(false) || {};
+    // With all titles, the ones behind the person keep their place over the head
+    const standing = now === 'all' && list.some((o) => !o.e.behind) ? list.filter((o) => !o.e.behind) : list;
+    const moves = (v) => togetherAt(standing.map((o) => ({ id: o.id, start: o.l.start, end: o.l.end, y: o.pose.y, half: reach(o.pose)[1] })), v * H, H);
+    return {
+      ...base, levels, level: now, onLevel: takeLevel, typing: editing === 'text', ...fonts(list), onCenter: null, grid, onGrid,
+      ...(now === 'title' ? { em: on, onEmphasize: toggle, adding, onAdding: () => setAdding((v) => !v), fields: linesOf(e).map((key) => ({ key, value: textOf(e, key) })), onField: (key, v) => onElement(e.id, retype(e, key, v)), onFieldDone: () => setEditing(false) }
+        : { size: undefined, onDuplicate: null, onDelete: null, behind: list.every((o) => o.e.behind), onBehind: () => { const all = list.every((o) => o.e.behind); putAll(Object.fromEntries(list.filter((o) => Boolean(o.e.behind) === all).map((o) => [o.e.id, flipped(o.e)]))); } }),
+      onSize: (by) => each((o) => sized(o, by)), onReset: now === 'all' ? null : base.onReset,
+      align: Object.keys({ left: 1, center: 1, right: 1 }).find((where) => list.every((o) => near(o.pose.x, side(o, where)))) ?? null, onAlign: (where) => each((o) => to(o, side(o, where))),
+      place: PLACES.map(([, v]) => v).find((v) => Object.values(moves(v)).every((d) => near(d, 0))) ?? null,
+      onPlace: (v) => { const by = moves(v); putAll(Object.fromEntries(standing.map((o) => [o.id, to(o, null, o.pose.y + by[o.id])]))); },
+      ...(now === 'title' && rows ? { words: rows.map((row) => row.length), onWords: (by) => { const got = moveTitleWords(plan, [], e.id, [by < 0 ? rows[0].at(-1).key : rows[1][0].key], by < 0 ? 'forward' : 'previous', options); if (got) onElement(e.id, got.plan.find((x) => x.id === e.id)); } } : {}),
+      ...(now === 'all' || linesOf(e).filter((line) => textOf(e, line).trim()).length > 1 ? { gap: GAPS.map(([v]) => v).find((v) => list.every((o) => (o.e.gap || 0) === v)) ?? null, onGap: (v) => each(() => ({ gap: v || null })) } : {}),
+    };
+  };
 
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const wide = Math.round(clamp(width * ratio, 540, 1080));
@@ -545,74 +621,14 @@ export default function ClientStage({ videoRef, width, height, isPlaying, projec
             </Handle>
           )}
         </div>
-        </div>, document.body)}
+        </div>, document.fullscreenElement || document.body)}
 
       {moving && (
         <div className="absolute px-2 py-1 rounded-md bg-slate-950/90 text-white text-xs font-semibold tabular-nums whitespace-pre pointer-events-none"
           style={{ left: clamp(moving.x + 14, 4, Math.max(4, width - 110)), top: clamp(moving.y + 18, 4, height - 30) }}>{moving.label}</div>
       )}
 
-      {pose && !isPlaying && !moving && (
-        <Tools root={root} pose={pose} k={k} beside={editing === 'font' && window.innerWidth > 900}>
-          {several && (
-            <div className="p-1 w-max max-w-64" onWheel={(ev) => ev.stopPropagation()}>
-              <div className="flex items-center gap-1">
-                <span className="px-2 text-xs font-bold text-emerald-200 whitespace-nowrap">{group.length} words chosen</span>
-                <Tool label={adding ? 'Stop adding' : 'Add another word (or hold Shift and click)'} on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />
-                <Emphasize {...stressed(true)} />
-                <Tool label="Change the font of all" on={editing === 'font'} onClick={() => setEditing(editing === 'font' ? false : 'font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />
-                <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => putAll(together(group, { dx: layers.W / 2 - pose.x }))} />
-                <Tool label="Back to the original place" path="M4 4v6h6M4.5 10a8 8 0 1 1-.4 5" onClick={() => { const next = {}; group.forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], ...(key === undefined ? { ...HOME, parts: homeParts(e.parts) } : { parts: homeParts(e.parts, key) }) }; }); putAll(next); }} />
-                <Tool label="Delete all" path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" onClick={deleteAll} />
-              </div>
-              {editing === 'font' && group.some((o) => canType(o.e)) && (
-                <div className="p-1 w-60">
-                  <FontMenu client={project.client} clientName={project.clientName} value="" slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
-                    onPick={(font) => { const next = {}; group.filter((o) => canType(o.e)).forEach((o) => { const key = partKey(o.id); const e = { ...o.e, ...next[o.e.id] }; next[o.e.id] = { ...next[o.e.id], parts: withFont(e, key === undefined ? linesOf(e) : [key], font) }; }); putAll(next); }} />
-                </div>
-              )}
-            </div>
-          )}
-          {!several && editing === 'text' && canType(chosen.e) && (
-            <div className="p-2 w-56 space-y-1.5">
-              {(part !== undefined && part !== 'hands' ? [part] : linesOf(chosen.e)).map((key, i) => (
-                <Field key={key} first={i === 0} value={textOf(chosen.e, key)} onChange={(v) => onElement(chosen.e.id, retype(chosen.e, key, key.includes('.') ? v.replace(/\s+/g, '') || '_' : v))} onDone={() => setEditing(false)} />
-              ))}
-            </div>
-          )}
-          {!several && editing === 'font' && canType(chosen.e) && (
-            <div className="p-2 w-64" onWheel={(ev) => ev.stopPropagation()}>
-              <FontMenu client={project.client} clientName={project.clientName} value={chosen.e.parts?.[piecesOf(chosen.e, part ?? linesOf(chosen.e)[0])[0]]?.font || chosen.e.parts?.[part]?.font || ''} slot={slotOf(chosen.e, part ?? linesOf(chosen.e)[0])} slotName={slotName(chosen.e)} onSaved={onFontSaved}
-                onPick={(font) => onElement(chosen.e.id, { parts: withFont(chosen.e, part === undefined ? linesOf(chosen.e) : [part], font) })} />
-            </div>
-          )}
-          {!several && !(editing && canType(chosen.e)) && (
-            <div className="p-1">
-            {canType(chosen.e) && part !== 'hands' && (chosen.l.parts?.length > 1 || linesOf(chosen.e).some((l) => canSplit(chosen.e, l))) && (
-              <div className="flex gap-1 mb-1" role="group" aria-label="What to change">
-                {LEVELS.map(([id, name]) => {
-                  const on = id === (part === undefined ? 'title' : part.includes('.') || !canSplit(chosen.e, part) ? (level === 'line' && !part.includes('.') ? 'line' : 'word') : 'line');
-                  return <button key={id} type="button" aria-pressed={on} onClick={() => takeLevel(id)} className={`flex-1 h-7 px-2.5 rounded-md text-xs font-bold cursor-pointer ${on ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}>{name}</button>;
-                })}
-              </div>
-            )}
-            <div className="flex items-center justify-center">
-              {pose.kind === 'free' && chosen.id !== 'logo' && part !== 'hands' && <Tool label="Add another word (or hold Shift and click)" on={adding} path="M12 5v14M5 12h14" onClick={() => setAdding((v) => !v)} />}
-              {canType(chosen.e) && part !== 'hands' && <Tool label="Edit text" onClick={() => setEditing('text')} path="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4" />}
-              {canType(chosen.e) && part !== 'hands' && <Emphasize {...stressed(false)} />}
-              {canType(chosen.e) && part !== 'hands' && <Tool label="Change the font" onClick={() => setEditing('font')} path="M4 19 10 5h1l6 14M6.3 14h8.4M19 12v7" />}
-              {pose.kind === 'free' && <Tool label="Centre left to right" path="M12 3v18M6 9h12M8 15h8" onClick={() => put(chosen, valuesFor(chosen.id, chosen.e, chosen.l, { ...pose, x: layers.W / 2 }, layers))} />}
-              {(chosen.e?.type === 'media' ? chosen.e.layout === 'card' : chosen.e && chosen.e.type !== 'follow') && (
-                <Tool label={chosen.e.behind ? 'Bring in front of the person' : 'Put behind the person'} on={chosen.e.behind} path="M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" onClick={() => flip(chosen)} />
-              )}
-              <Tool label="Back to the original place" path="M4 4v6h6M4.5 10a8 8 0 1 1-.4 5" onClick={() => reset(chosen)} />
-              {chosen.id !== 'logo' && part !== 'hands' && <Tool label="Duplicate (Ctrl+D)" path="M9 9h11v11H9zM5 15H4V4h11v1" onClick={() => onDuplicate(chosen.id)} />}
-              {part !== 'hands' && <Tool label={chosen.id === 'logo' ? 'Hide the logo' : 'Delete'} path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" onClick={() => onDelete(chosen.id)} />}
-            </div>
-            </div>
-          )}
-        </Tools>
-      )}
+      {pose && !isPlaying && !moving && root.current && <TitleTools {...tools()} />}
 
       {(note || !ready) && <p role="status" className="absolute left-2 bottom-2 px-2 py-1 rounded-md bg-slate-950/85 text-slate-100 text-xs pointer-events-none">{note || 'Loading titles…'}</p>}
     </div>
@@ -639,54 +655,3 @@ function Handle({ name, label, style, onPointerDown, children }) {
   );
 }
 
-/** The small bar beside the selection: under it when there is room, else above, always inside the picture. */
-function Tools({ root, pose, k, beside, children }) {
-  const el = useRef(null);
-  const [size, setSize] = useState([200, 40]);
-  useEffect(() => {
-    const { offsetWidth: w, offsetHeight: h } = el.current;
-    setSize((s) => (s[0] === w && s[1] === h ? s : [w, h]));
-  });
-  // Measured on the screen, not in the picture: a narrow video must not cut the buttons off
-  const r = root.current.getBoundingClientRect();
-  const [W, H] = [window.innerWidth, window.innerHeight];
-  const [, ry] = reach(pose);
-  const turnBelow = pose.kind === 'free' && pose.y - pose.h / 2 < 40 / k;
-  const under = r.top + (pose.y + ry) * k + (turnBelow ? 44 : 14);
-  const over = r.top + (pose.y - ry) * k - size[1] - (turnBelow ? 14 : 44);
-  let left = r.left + pose.x * k - size[0] / 2;
-  let top = under + size[1] < r.bottom + 60 ? under : over > 60 ? over : r.bottom - size[1] - 6;
-  if (beside) { // a long list goes next to the video, so the title stays in view while fonts are tried
-    left = W - r.right > r.left ? r.right + 12 : r.left - size[0] - 12;
-    top = r.top + pose.y * k - size[1] / 2;
-  }
-  return createPortal(
-    <div ref={el} data-tools className="fixed z-[45] panel-3d rounded-xl" style={{ cursor: 'default', left: clamp(left, 6, Math.max(6, W - size[0] - 6)), top: clamp(top, 6, Math.max(6, H - size[1] - 6)) }}
-      onPointerDown={(ev) => ev.stopPropagation()}>
-      {children}
-    </div>, document.body);
-}
-
-function Emphasize({ on, toggle }) {
-  return toggle ? (
-    <button type="button" aria-label="Emphasize" aria-pressed={on} title={on ? 'Emphasized: back to the normal style of the title' : 'Emphasize: the special style of this title'} onClick={toggle}
-      className={`w-7 h-8 rounded-md text-base font-black cursor-pointer ${on ? 'bg-marigold text-slate-950' : 'text-marigold hover:bg-slate-700'}`}>✦</button>
-  ) : null;
-}
-
-function Tool({ label, path, on, onClick }) {
-  return (
-    <button type="button" aria-label={label} title={label} onClick={onClick}
-      className={`w-7 h-8 rounded-md flex items-center justify-center cursor-pointer ${on ? 'bg-sky-500 text-white' : 'text-slate-200 hover:bg-slate-700'}`}>
-      <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>
-    </button>
-  );
-}
-
-function Field({ value, onChange, onDone, first }) {
-  return (
-    <input autoFocus={first} value={value} maxLength={24} aria-label="Title text" onFocus={(ev) => ev.target.select()}
-      onChange={(ev) => onChange(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') onDone(); }}
-      className="w-full bg-slate-950 border border-slate-600 rounded-md px-2 py-1.5 text-sm text-white focus:outline-none focus:border-sky-400" />
-  );
-}

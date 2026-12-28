@@ -394,6 +394,23 @@ export function moveCardWords(plan, times, id, chosen, direction, options, join 
   return got && { plan: got.plan, id: got.id, picked: [...chosen].sort((p, q) => p - q).map((i) => (got.count > 1 ? `${line}.${got.first + (back ? i : i - cut)}` : line)) };
 }
 
+/**
+ * How far each title moves so that all stand at the height `to`: { id: distance }. Titles that share the screen for a while keep their
+ * arrangement and move as one. `items`: [{ id, start, end, y, half }] with half their height; nothing leaves the picture (0 … H).
+ */
+export function togetherAt(items, to, H) {
+  const groups = [];
+  [...items].sort((a, b) => a.start - b.start).forEach((o) => {
+    const last = groups[groups.length - 1];
+    if (last && o.start < last.end - 0.05) { last.list.push(o); last.end = Math.max(last.end, o.end); } else groups.push({ list: [o], end: o.end });
+  });
+  return Object.fromEntries(groups.flatMap(({ list }) => {
+    const [top, bottom] = [Math.min(...list.map((o) => o.y - o.half)), Math.max(...list.map((o) => o.y + o.half))];
+    const by = clamp(to - (top + bottom) / 2, -top, Math.max(-top, H - bottom));
+    return list.map((o) => [o.id, by]);
+  }));
+}
+
 /** What was typed on a card: one row per line of the title. Words that only change their row keep their looks. */
 export function typeCard(e, value) {
   const lines = linesOf(e);

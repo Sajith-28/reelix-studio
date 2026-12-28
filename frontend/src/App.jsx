@@ -1690,9 +1690,12 @@ export default function App() {
           styleConfig={styleConfig}
           captions={isClient ? NO_CAPTIONS : project.captions}
           matteUrl={matteReady ? matte.url : null}
-          stage={isClient ? ({ videoRef, width, height }) => (
+          stage={isClient ? ({ videoRef, width, height, area, grid, onGrid }) => (
             <>
             <ClientStage
+              area={area}
+              grid={grid}
+              onGrid={onGrid}
               videoRef={videoRef}
               width={width}
               height={height}

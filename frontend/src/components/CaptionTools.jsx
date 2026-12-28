@@ -171,11 +171,11 @@ export default function CaptionTools({ area, frame, target, each, moving, style,
 }
 
 /** Retypes the word when the field is left or Enter is pressed, so half-typed words never reach the caption. */
-function WordField({ value, onDone }) {
+export function WordField({ value, onDone, focus = false }) {
   const [text, setText] = useState(value);
   const done = () => { if (text.trim() && text !== value) onDone(text); else setText(value); };
   return (
-    <input aria-label="This word" value={text} maxLength={40} onChange={(e) => setText(e.target.value.replace(/\s+/g, ''))} onBlur={done}
+    <input aria-label="This word" autoFocus={focus} onFocus={(e) => focus && e.target.select()} value={text} maxLength={40} onChange={(e) => setText(e.target.value.replace(/\s+/g, ''))} onBlur={done}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); }}
       className="h-8 w-32 bg-slate-950 border border-slate-600 rounded-lg px-2.5 text-sm font-bold text-slate-50 focus:outline-none focus:border-marigold" />
   );
